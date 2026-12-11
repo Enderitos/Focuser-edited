@@ -89,6 +89,21 @@ cargo clippy --workspace             # Lint
 - If a change threatens either official extension, stop and report the conflict
   before proceeding. Both browsers must retain support.
 
+## Windows security (mandatory)
+
+- Keep Microsoft Defender enabled. Never add antivirus exclusions, bypass
+  security controls, manually allow detected threats, restore quarantined
+  installers, or use antivirus evasion or concealment.
+- Treat unresolved antivirus detections as release blockers, including
+  suspected false positives. Keep flagged binaries out of distribution.
+- Prefer standard Windows APIs, least privilege, and conventional installers.
+  Obtain approval before changing installer or application privilege behavior.
+- Run execution-based security tests only in isolated Windows environments
+  with Defender enabled. Keep static build comparisons separate from execution.
+- Pin test build inputs, verify external tools and dependency lockfiles, and
+  record the source SHA and installer SHA-256. Retain provenance attestations
+  where supported.
+
 ## Pre-commit Checks (MANDATORY)
 Before EVERY commit and push, run ALL three checks and ensure they pass:
 ```bash
