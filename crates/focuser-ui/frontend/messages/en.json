@@ -504,6 +504,8 @@
   "intentional_override_keep_answer": "Leave blank to keep the current answer",
   "intentional_override_protect_settings": "Lock override settings",
   "override_website": "Website or full address",
+  "override_answer": "Your answer",
+  "override_browser_address_missing": "The browser didn’t send the blocked tab’s address. Enter the full address if the site isn’t listed.",
   "override_invalid_site": "Enter a valid website address.",
   "override_incorrect": "That answer does not match. Try again.",
   "override_invalid_duration": "Enter a positive whole number of minutes.",

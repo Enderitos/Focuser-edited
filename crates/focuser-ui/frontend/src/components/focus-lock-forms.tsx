@@ -1,6 +1,7 @@
 import { Lock, Unlock } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { BlockList, Protection } from "@/bindings";
+import { ChallengeText } from "@/components/challenge-text";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Notice } from "@/components/ui/feedback";
@@ -229,26 +230,20 @@ export function UnlockForm({ list, onDone, overrideOnly }: LockFormProps) {
             {m.lists_unlock_random_text_instructions()}
           </p>
           {requestChallenge.data && (
-            <p className="mt-3 max-h-60 select-all overflow-y-auto break-all rounded-md border border-border bg-surface px-3 py-2 font-mono text-base text-foreground tracking-wide">
-              <span className="sr-only select-none">{requestChallenge.data}</span>
-              <span aria-hidden="true">
-                {challengeCharacters.map((character, index) => (
-                  <span
-                    // biome-ignore lint/suspicious/noArrayIndexKey: Challenge positions are fixed, stateless characters.
-                    key={`${index}-${character}`}
-                    className={
-                      index === mismatchIndex
-                        ? "text-destructive"
-                        : index < typedCount && (mismatchIndex === -1 || index < mismatchIndex)
-                          ? "text-success"
-                          : undefined
-                    }
-                  >
-                    {character}
-                  </span>
-                ))}
-              </span>
-            </p>
+            <div className="mt-3">
+              <ChallengeText
+                text={requestChallenge.data}
+                parts={challengeCharacters.map((text, index) => ({
+                  text,
+                  tone:
+                    index === mismatchIndex
+                      ? "destructive"
+                      : index < typedCount && (mismatchIndex === -1 || index < mismatchIndex)
+                        ? "success"
+                        : undefined,
+                }))}
+              />
+            </div>
           )}
           {requestChallenge.isPending && (
             <p className="mt-3 text-muted-foreground text-sm">

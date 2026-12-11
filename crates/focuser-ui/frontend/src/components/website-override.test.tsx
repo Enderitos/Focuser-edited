@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { listen } from "@tauri-apps/api/event";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { StrictMode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { WebsiteOverride } from "./website-override";
 
@@ -12,7 +14,7 @@ vi.mock("@/lib/transport", async (importOriginal) => ({
 
 beforeEach(() => vi.mocked(invoke).mockReset());
 
-it("preselects a single suggestion, then requires confirmation and a correct answer before duration", async () => {
+it("requires a site choice and a verified answer, showing visible word progress as the user types", async () => {
   vi.mocked(invoke)
     .mockResolvedValueOnce(["example.com"])
     .mockResolvedValueOnce({
@@ -25,15 +27,32 @@ it("preselects a single suggestion, then requires confirmation and a correct ans
     .mockResolvedValueOnce({ status: "verified", ticket: "verified" })
     .mockResolvedValueOnce({ status: "granted" });
   render(<WebsiteOverride />);
-  expect(await screen.findByLabelText("Website or full address")).toHaveValue("example.com");
+  expect(await screen.findByLabelText("Website or full address")).toHaveValue("");
   expect(invoke).toHaveBeenCalledTimes(1);
-  fireEvent.click(screen.getByRole("button", { name: "Confirm website" }));
+  fireEvent.click(screen.getByRole("button", { name: "example.com" }));
   expect(invoke).toHaveBeenLastCalledWith("website_override", {
     request: { url: "https://example.com/", action: "question" },
   });
-  const answer = await screen.findByLabelText("Why open this?");
-  fireEvent.change(answer, { target: { value: "wrong" } });
+  const answer = await screen.findByLabelText("Your answer");
+  expect(answer).toHaveAttribute("type", "text");
+  const dialog = within(screen.getByRole("dialog"));
+  const why = dialog.getByText("Why", { exact: true });
+  const open = dialog.getByText("open", { exact: true });
+  fireEvent.change(answer, { target: { value: "why op" } });
+  expect(why).toHaveClass("text-success");
+  expect(open).not.toHaveClass("text-success");
+  fireEvent.change(answer, { target: { value: "Why open this?" } });
+  expect(open).toHaveClass("text-success");
+  expect(invoke).toHaveBeenCalledTimes(2);
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  expect(invoke).toHaveBeenLastCalledWith("website_override", {
+    request: {
+      url: "https://example.com/",
+      action: "answer",
+      list_id: "list",
+      answer: "Why open this?",
+    },
+  });
   expect(await screen.findByRole("alert")).toHaveTextContent("That answer does not match");
   expect(screen.queryByLabelText("Duration in minutes")).toBeNull();
   fireEvent.change(answer, { target: { value: "Correct" } });
@@ -65,4 +84,27 @@ it("leaves the field empty for several suggestions and accepts a specific addres
     request: { url: "https://two.test/watch?v=42", action: "question" },
   });
   expect(await screen.findByRole("alert")).toHaveTextContent("no eligible override");
+});
+
+it("opens manual entry when the browser request arrives without a recent candidate", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(null).mockResolvedValueOnce([]);
+  render(<WebsiteOverride />);
+  expect(invoke).not.toHaveBeenCalled();
+  await act(async () => {});
+  expect(screen.queryByRole("dialog")).toBeNull();
+  const subscribed = vi.mocked(listen).mock.lastCall?.[1];
+  act(() => subscribed?.({ event: "website-override-offer", id: 1, payload: null }));
+  expect(await screen.findByLabelText("Website or full address")).toHaveValue("");
+  expect(invoke).toHaveBeenCalledTimes(2);
+});
+
+it("does not consume the pending offer through a listener that Strict Mode has cleaned up", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce([]);
+  render(
+    <StrictMode>
+      <WebsiteOverride />
+    </StrictMode>,
+  );
+  expect(await screen.findByLabelText("Website or full address")).toBeVisible();
+  expect(invoke).toHaveBeenCalledTimes(1);
 });

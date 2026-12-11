@@ -512,6 +512,8 @@
   "intentional_override_keep_answer": "Deixe em branco para manter a resposta atual",
   "intentional_override_protect_settings": "Bloquear configurações da exceção",
   "override_website": "Site ou endereço completo",
+  "override_answer": "Sua resposta",
+  "override_browser_address_missing": "O navegador não enviou o endereço da aba bloqueada. Digite o endereço completo se o site não estiver na lista.",
   "override_invalid_site": "Digite um endereço web válido.",
   "override_incorrect": "A resposta não corresponde. Tente novamente.",
   "override_invalid_duration": "Digite um número inteiro positivo de minutos.",

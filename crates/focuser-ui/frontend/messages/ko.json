@@ -496,6 +496,8 @@
   "intentional_override_keep_answer": "현재 정답을 유지하려면 비워 두세요",
   "intentional_override_protect_settings": "차단 해제 설정 잠금",
   "override_website": "웹사이트 또는 전체 주소",
+  "override_answer": "답변",
+  "override_browser_address_missing": "브라우저가 차단된 탭의 주소를 보내지 않았습니다. 목록에 사이트가 없으면 전체 주소를 입력하세요.",
   "override_invalid_site": "올바른 웹 주소를 입력하세요.",
   "override_incorrect": "답변이 일치하지 않습니다. 다시 시도하세요.",
   "override_invalid_duration": "시간을 양의 정수(분)로 입력하세요.",

@@ -496,6 +496,8 @@
   "intentional_override_keep_answer": "留空则保留当前答案",
   "intentional_override_protect_settings": "锁定临时解除设置",
   "override_website": "网站或完整地址",
+  "override_answer": "你的回答",
+  "override_browser_address_missing": "浏览器未发送被拦截标签页的网址。如果列表中没有该网站，请输入完整网址。",
   "override_invalid_site": "请输入有效的网址。",
   "override_incorrect": "答案不匹配，请重试。",
   "override_invalid_duration": "请输入大于零的整数分钟数。",

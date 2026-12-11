@@ -512,6 +512,8 @@
   "intentional_override_keep_answer": "Deja este campo vacío para conservar la respuesta actual",
   "intentional_override_protect_settings": "Bloquear los ajustes de excepción",
   "override_website": "Sitio web o dirección completa",
+  "override_answer": "Tu respuesta",
+  "override_browser_address_missing": "El navegador no envió la dirección de la pestaña bloqueada. Introduce la dirección completa si el sitio no está en la lista.",
   "override_invalid_site": "Introduce una dirección web válida.",
   "override_incorrect": "La respuesta no coincide. Inténtalo de nuevo.",
   "override_invalid_duration": "Introduce un número entero positivo de minutos.",

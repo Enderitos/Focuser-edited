@@ -512,6 +512,8 @@
   "intentional_override_keep_answer": "Laisser vide pour conserver la réponse actuelle",
   "intentional_override_protect_settings": "Verrouiller les réglages de dérogation",
   "override_website": "Site web ou adresse complète",
+  "override_answer": "Votre réponse",
+  "override_browser_address_missing": "Le navigateur n’a pas envoyé l’adresse de l’onglet bloqué. Saisissez l’adresse complète si le site ne figure pas dans la liste.",
   "override_invalid_site": "Saisissez une adresse web valide.",
   "override_incorrect": "La réponse est incorrecte. Réessayez.",
   "override_invalid_duration": "Saisissez un nombre entier positif de minutes.",

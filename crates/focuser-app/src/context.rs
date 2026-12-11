@@ -16,7 +16,7 @@ const MAX_RECENT_BLOCKS: usize = 8;
 #[derive(Default)]
 struct RecentWebsiteBlocks {
     hosts: Vec<(String, Instant)>,
-    open_request: Option<Instant>,
+    open_request: Option<(Instant, Vec<String>)>,
 }
 
 use focuser_core::BlockEngine;
@@ -186,7 +186,14 @@ impl AppContext {
     /// Only an explicit open request can ask the UI to offer an override.
     pub fn request_website_override_offer(&self) {
         if let Ok(mut recent) = self.recent_website_blocks.lock() {
-            recent.open_request = Some(Instant::now());
+            let now = Instant::now();
+            let hosts = recent
+                .hosts
+                .iter()
+                .filter(|(_, at)| now.duration_since(*at) < RECENT_BLOCK_WINDOW)
+                .map(|(host, _)| host.clone())
+                .collect();
+            recent.open_request = Some((now, hosts));
         }
     }
 
@@ -196,27 +203,26 @@ impl AppContext {
                 .recent_website_blocks
                 .lock()
                 .map_err(|err| FocuserError::Ipc(err.to_string()))?;
-            let Some(opened_at) = recent.open_request.take() else {
-                return Ok(None);
-            };
-            let now = Instant::now();
-            if now.duration_since(opened_at) >= RECENT_BLOCK_WINDOW {
-                return Ok(None);
+            match recent.open_request.take() {
+                Some((opened_at, hosts)) if opened_at.elapsed() < RECENT_BLOCK_WINDOW => hosts,
+                _ => return Ok(None),
             }
-            recent
-                .hosts
-                .iter()
-                .filter(|(_, at)| {
-                    *at <= opened_at && opened_at.duration_since(*at) < RECENT_BLOCK_WINDOW
-                })
-                .map(|(host, _)| host.clone())
-                .collect::<Vec<_>>()
         };
         let mut engine = self
             .engine
             .lock()
             .map_err(|err| FocuserError::Ipc(err.to_string()))?;
         engine.refresh()?;
+        if !engine.block_lists().iter().any(|list| {
+            list.is_effectively_active()
+                && list
+                    .intentional_override
+                    .as_ref()
+                    .is_some_and(|config| config.enabled)
+                && list.websites.iter().any(|rule| rule.enabled)
+        }) {
+            return Ok(None);
+        }
         let mut eligible = Vec::new();
         let allowances = self.allowance_exempt_domains(&engine);
         for host in hosts {
@@ -228,8 +234,9 @@ impl AppContext {
                 eligible.push(host);
             }
         }
-        // Without a candidate, preserve the usual Open Focuser behavior.
-        Ok((!eligible.is_empty()).then_some(eligible))
+        // /api/show does not carry the tab or URL. Open the picker even without
+        // a usable report so stale reports and path-only rules can use manual entry.
+        Ok(Some(eligible))
     }
 
     pub fn website_override(&self, request: OverrideRequest) -> Result<OverrideReply> {
@@ -298,6 +305,7 @@ mod tests {
             .push(("stale.test".into(), Instant::now() - RECENT_BLOCK_WINDOW));
         assert!(ctx.take_website_override_offer().unwrap().is_none());
         ctx.request_website_override_offer();
+        ctx.note_website_block("one.test");
         ctx.note_website_block("later.test");
         assert_eq!(
             ctx.take_website_override_offer().unwrap().unwrap(),

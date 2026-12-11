@@ -520,6 +520,8 @@
   "intentional_override_keep_answer": "Оставьте пустым, чтобы сохранить текущий ответ",
   "intentional_override_protect_settings": "Заблокировать настройки исключения",
   "override_website": "Сайт или полный адрес",
+  "override_answer": "Ваш ответ",
+  "override_browser_address_missing": "Браузер не передал адрес заблокированной вкладки. Введите полный адрес, если сайта нет в списке.",
   "override_invalid_site": "Введите действительный веб-адрес.",
   "override_incorrect": "Ответ не совпадает. Попробуйте ещё раз.",
   "override_invalid_duration": "Введите положительное целое число минут.",

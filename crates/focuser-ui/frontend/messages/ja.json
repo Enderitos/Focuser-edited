@@ -496,6 +496,8 @@
   "intentional_override_keep_answer": "現在の答えを保持するには空欄にしてください",
   "intentional_override_protect_settings": "一時解除の設定をロック",
   "override_website": "ウェブサイトまたは完全なアドレス",
+  "override_answer": "回答",
+  "override_browser_address_missing": "ブラウザーからブロックされたタブのアドレスが送信されませんでした。サイトが一覧にない場合は、完全なアドレスを入力してください。",
   "override_invalid_site": "有効なウェブアドレスを入力してください。",
   "override_incorrect": "回答が一致しません。もう一度お試しください。",
   "override_invalid_duration": "分数は正の整数で入力してください。",

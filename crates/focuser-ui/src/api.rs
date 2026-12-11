@@ -1163,6 +1163,12 @@ mod tests {
         });
         let state = ctx_with_extension(|db| db.create_block_list(&list).unwrap());
         let addr = start(Arc::clone(&state));
+        request(&addr, "GET", "/api/show", None);
+        assert!(state.take_website_override_offer().unwrap().is_none());
+        for origin in ["chrome-extension://official", "moz-extension://official"] {
+            request_from_origin(&addr, "POST", "/api/show", Some("{}"), Some(origin));
+            assert_eq!(state.take_website_override_offer().unwrap(), Some(vec![]));
+        }
         request(
             &addr,
             "POST",
