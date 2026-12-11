@@ -1,4 +1,4 @@
-param([ValidateSet('Retire', 'Register')] [string] $Operation)
+param([ValidateSet('Prepare', 'Retire', 'Register')] [string] $Operation)
 
 $ErrorActionPreference = 'Stop'
 $current = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -46,6 +46,109 @@ function Get-VerifiedTask($Task) {
     return $target
 }
 
+function Get-TaskGrantMasks($Descriptor) {
+    $grants = @{}
+    foreach ($ace in $Descriptor.DiscretionaryAcl) {
+        if ($ace.AceType -ne 'AccessAllowed' -or $ace.AceFlags -ne 'None') {
+            throw 'The startup ACL contains an unexpected access rule.'
+        }
+        $account = $ace.SecurityIdentifier.Value
+        $grants[$account] = [int] $grants[$account] -bor $ace.AccessMask
+    }
+    return $grants
+}
+
+function Assert-ProtectedTaskAcl([string] $Requested, [string] $ReadBack) {
+    $expected = [Security.AccessControl.RawSecurityDescriptor]::new($Requested)
+    $actual = [Security.AccessControl.RawSecurityDescriptor]::new($ReadBack)
+    $requiredFlags = [Security.AccessControl.ControlFlags] 'DiscretionaryAclPresent, DiscretionaryAclProtected'
+    if ($actual.Owner -ne $expected.Owner -or $null -eq $actual.DiscretionaryAcl -or
+        ($actual.ControlFlags -band $requiredFlags) -ne $requiredFlags) {
+        throw 'The startup task has an unexpected owner or an unprotected DACL.'
+    }
+
+    # Explicit allow ACEs commute. Compare the SID and effective mask of each
+    # grant independently of ACE order and the DACL auto-inheritance metadata.
+    $expectedGrants = Get-TaskGrantMasks $expected
+    $actualGrants = Get-TaskGrantMasks $actual
+    if ($actualGrants.Count -ne $expectedGrants.Count) {
+        throw 'The startup ACL grants access to an unexpected set of accounts.'
+    }
+    foreach ($account in $expectedGrants.Keys) {
+        if ($actualGrants[$account] -ne $expectedGrants[$account]) {
+            throw "The startup ACL has unexpected rights for $account."
+        }
+    }
+}
+
+$manifestDirectory = [IO.Path]::Combine($directory, 'native-messaging')
+$chromeManifest = [IO.Path]::Combine($manifestDirectory, 'com.focuser.native.json')
+$firefoxManifest = [IO.Path]::Combine($manifestDirectory, 'com.focuser.native.firefox.json')
+$hostManifests = @{
+    'Google\Chrome' = $chromeManifest
+    'Microsoft\Edge' = $chromeManifest
+    'BraveSoftware\Brave-Browser' = $chromeManifest
+    'Mozilla' = $firefoxManifest
+}
+
+function Set-MachineHostRegistrations([string] $Mode) {
+    $errors = @()
+    foreach ($view in 'Registry64', 'Registry32') {
+        $machineHive = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $view)
+        try {
+            foreach ($browser in $hostManifests.Keys) {
+                $path = 'Software\' + $browser + '\NativeMessagingHosts\com.focuser.native'
+                $manifest = $hostManifests[$browser]
+                $key = $null
+                try {
+                    $key = $machineHive.OpenSubKey($path, $Mode -eq 'Remove')
+                    $old = $null
+                    if ($null -ne $key) {
+                        $old = $key.GetValue('', $null, 'DoNotExpandEnvironmentNames')
+                    }
+                    if ($Mode -eq 'Remove') {
+                        if ($old -is [string] -and $old -ieq $manifest) {
+                            $key.DeleteValue('')
+                            if ($key.ValueCount -eq 0 -and $key.SubKeyCount -eq 0) {
+                                $key.Dispose()
+                                $key = $null
+                                $machineHive.DeleteSubKey($path, $false)
+                            }
+                        }
+                        continue
+                    }
+                    if ($null -ne $old -and $old -ine $manifest) {
+                        throw 'Another machine-wide Focuser native messaging host is registered.'
+                    }
+                    if ($Mode -eq 'Publish') {
+                        if ($null -ne $key) { $key.Dispose() }
+                        $key = $machineHive.CreateSubKey($path)
+                        $key.SetValue('', $manifest, 'String')
+                    }
+                } catch {
+                    $errors += "${view}:$path - $($_.Exception.Message)"
+                } finally {
+                    if ($null -ne $key) { $key.Dispose() }
+                }
+            }
+        } finally { $machineHive.Dispose() }
+    }
+    if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
+}
+
+function Write-NativeHostManifests {
+    $native = [IO.Path]::Combine($directory, 'focuser-native.exe')
+    if (-not [IO.File]::Exists($native)) { throw 'The Focuser native messaging host is missing.' }
+    [void] [IO.Directory]::CreateDirectory($manifestDirectory)
+    $path = $native.Replace('\', '/')
+    $manifest = '{"name":"com.focuser.native","description":"Focuser Native Messaging Host","path":"' +
+        $path + '","type":"stdio",'
+    [IO.File]::WriteAllText($chromeManifest,
+        $manifest + '"allowed_origins":["chrome-extension://kdkmjbjegdcjdlbciifigfkifookbppg/"]}')
+    [IO.File]::WriteAllText($firefoxManifest,
+        $manifest + '"allowed_extensions":["focuser@focuser-app"]}')
+}
+
 # The restart preference survives an interrupted upgrade. This key lives in
 # the installer-owned native HKLM view, not in the legacy profile.
 $journalPath = 'SOFTWARE\FocuserMachine\Startup'
@@ -53,7 +156,7 @@ $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
 $journal = $hklm.CreateSubKey($journalPath)
 try {
     $task = Find-FocuserTask
-    if ($Operation -eq 'Retire') {
+    if ($Operation -ne 'Register') {
         foreach ($process in [Diagnostics.Process]::GetProcessesByName('focuser-ui')) {
             try {
                 if ($process.MainModule.FileName -in $legacy, $installed) {
@@ -61,29 +164,39 @@ try {
                 }
             } finally { $process.Dispose() }
         }
-    }
-    if ($Operation -eq 'Retire' -and $null -ne $task) {
-        $target = Get-VerifiedTask $task
-        if ($task.State -in 2, 4) { throw 'Focuser startup is running or queued. Retry after Focuser has quit.' }
-        if ($null -eq $journal.GetValue($sid, $null)) {
-            $journal.SetValue($sid, [int] $task.Enabled, 'DWord')
+        if ($Operation -eq 'Prepare') { Set-MachineHostRegistrations Check }
+        if ($null -ne $task) {
+            $target = Get-VerifiedTask $task
+            if ($task.State -in 2, 4) { throw 'Focuser startup is running or queued. Retry after Focuser has quit.' }
         }
-        $task.Enabled = $false
-        if ((Get-VerifiedTask $task) -ine $target -or $task.Enabled -or $task.State -in 2, 4) {
-            throw 'The startup task changed during migration.'
+        # An interrupted install can leave registrations even when no task
+        # remains. Withdraw these before replacing any installed files.
+        Set-MachineHostRegistrations Remove
+        if ($null -ne $task) {
+            if ($null -eq $journal.GetValue($sid, $null)) {
+                $journal.SetValue($sid, [int] $task.Enabled, 'DWord')
+            }
+            $task.Enabled = $false
+            if ((Get-VerifiedTask $task) -ine $target -or $task.Enabled -or $task.State -in 2, 4) {
+                throw 'The startup task changed during migration.'
+            }
+            $root.DeleteTask($taskName, 0)
+            if ($null -ne (Find-FocuserTask)) { throw 'Could not retire the Focuser task.' }
         }
-        $root.DeleteTask($taskName, 0)
-        if ($null -ne (Find-FocuserTask)) { throw 'Could not retire the Focuser task.' }
     } elseif ($Operation -eq 'Register') {
         if ($null -ne $task) { throw 'Refusing to overwrite an existing Focuser task.' }
         if (-not [IO.File]::Exists($installed)) { throw 'Focuser has not been installed.' }
+
+        Set-MachineHostRegistrations Check
+        Write-NativeHostManifests
 
         $definition = $scheduler.NewTask(0)
         $definition.RegistrationInfo.Description = 'Launches Focuser from its machine installation.'
         $definition.Principal.UserId = $sid
         $definition.Principal.LogonType = 3
         $definition.Principal.RunLevel = 1
-        $definition.Settings.Enabled = $journal.GetValue($sid, 1) -eq 1
+        $enableStartup = $journal.GetValue($sid, 1) -eq 1
+        $definition.Settings.Enabled = $false
         $definition.Settings.ExecutionTimeLimit = 'PT0S'
         $trigger = $definition.Triggers.Create(9)
         $trigger.UserId = $sid
@@ -96,17 +209,49 @@ try {
         $sddl = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;$sid)"
         # CREATE | DONT_ADD_PRINCIPAL_ACE. Never overwrite a task in a race.
         $registered = $root.RegisterTaskDefinition($taskName, $definition, 18, $sid, $null, 3, $sddl)
-        $sections = [Security.AccessControl.AccessControlSections] 'Owner, Access'
-        $expected = ([Security.AccessControl.RawSecurityDescriptor]::new($sddl)).GetSddlForm($sections)
-        $actual = ([Security.AccessControl.RawSecurityDescriptor]::new($registered.GetSecurityDescriptor(5))).GetSddlForm($sections)
-        if ($actual -cne $expected) {
-            $registered.Enabled = $false
-            $root.DeleteTask($taskName, 0)
-            throw 'Task Scheduler did not preserve the requested protected startup ACL.'
+        try {
+            $initial = $registered.GetSecurityDescriptor(5)
+            $sections = [Security.AccessControl.AccessControlSections] 'Owner, Access'
+            $expected = ([Security.AccessControl.RawSecurityDescriptor]::new($sddl)).GetSddlForm($sections)
+            try {
+                Assert-ProtectedTaskAcl $sddl $initial
+            } catch {
+                # Reapply the descriptor to the registered object if creation
+                # applied different security. The task is still disabled.
+                $actual = $initial
+                try {
+                    $registered.SetSecurityDescriptor($sddl, 16)
+                    $actual = $registered.GetSecurityDescriptor(5)
+                    Assert-ProtectedTaskAcl $sddl $actual
+                } catch {
+                    throw "Startup ACL verification failed. Requested: $sddl; registered: $initial; after ACL update: $actual. $($_.Exception.Message)"
+                }
+            }
+            if ($initial -cne $expected) {
+                [Console]::WriteLine("Startup ACL requested: $expected; initially returned: $initial")
+            }
+            if ((Get-VerifiedTask $registered) -ine $installed -or $registered.Enabled) {
+                throw 'The new startup task does not match its disabled machine definition.'
+            }
+            Set-MachineHostRegistrations Publish
+            if ($enableStartup) { $registered.Enabled = $true }
+            Assert-ProtectedTaskAcl $sddl ($registered.GetSecurityDescriptor(5))
+            if ([bool] $registered.Enabled -ne $enableStartup) {
+                throw 'The startup task did not retain the saved enabled state.'
+            }
+            $journal.DeleteValue($sid, $false)
+        } catch {
+            $failure = $_.Exception.Message
+            try { $registered.Enabled = $false } catch { $failure += " Could not disable failed task: $($_.Exception.Message)" }
+            try {
+                $root.DeleteTask($taskName, 0)
+                if ($null -ne (Find-FocuserTask)) { throw 'Task is still present.' }
+            } catch { $failure += " Could not remove failed task: $($_.Exception.Message)" }
+            try { Set-MachineHostRegistrations Remove } catch { $failure += " Could not withdraw native hosts: $($_.Exception.Message)" }
+            throw $failure
         }
-        $journal.DeleteValue($sid, $false)
     }
-    if ($Operation -eq 'Retire') {
+    if ($Operation -ne 'Register') {
         $hku = [Microsoft.Win32.Registry]::CurrentUser
         $run = $hku.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run', $true)
         if ($null -ne $run) {

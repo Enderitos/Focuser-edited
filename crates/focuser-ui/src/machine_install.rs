@@ -1,18 +1,21 @@
 //! Installer-only maintenance. Never load the webview, user database, or
 //! desktop plugins for these commands.
 
-use std::process::Command;
+use std::{os::windows::process::CommandExt, process::Command};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub(crate) fn run(operation: &str) -> Result<(), String> {
-    let operation = match operation {
-        "--retire-startup-task" => "Retire",
-        "--register-machine-startup" => "Register",
+    let (operation, staged) = match operation {
+        "--prepare-machine-install" => ("Prepare", true),
+        "--retire-startup-task" => ("Retire", false),
+        "--register-machine-startup" => ("Register", false),
         _ => return Err("Unknown machine installer operation".into()),
     };
     if !crate::elevation_status().map_err(|err| err.to_string())? {
         return Err("Machine installer maintenance requires administrator privileges".into());
     }
-    require_machine_binary(operation == "Retire").map_err(|err| err.to_string())?;
+    require_machine_binary(staged).map_err(|err| err.to_string())?;
     focuser_common::windows_shell::verify_interactive_user().map_err(|err| err.to_string())?;
     let system = focuser_common::windows_paths::system_directory().map_err(|e| e.to_string())?;
     // All parameters are fixed at build time. No user-supplied path, shell
@@ -23,14 +26,23 @@ pub(crate) fn run(operation: &str) -> Result<(), String> {
     );
     let mut command = Command::new(system.join(r"WindowsPowerShell\v1.0\powershell.exe"));
     let result = command
+        .creation_flags(CREATE_NO_WINDOW)
         .current_dir(&system)
         .env("PATH", &system)
         .env_remove("PSModulePath")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
         .map_err(|err| err.to_string())?;
+    let diagnostics = String::from_utf8_lossy(&result.stdout);
+    if !diagnostics.trim().is_empty() {
+        println!("{}", diagnostics.trim());
+    }
     if !result.status.success() {
-        return Err(String::from_utf8_lossy(&result.stderr).trim().to_owned());
+        return Err(format!(
+            "Windows setup helper exited with {}: {}",
+            result.status,
+            String::from_utf8_lossy(&result.stderr).trim()
+        ));
     }
     Ok(())
 }

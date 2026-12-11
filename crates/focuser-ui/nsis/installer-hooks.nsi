@@ -4,9 +4,6 @@
 ; 3. On uninstall, takes Focuser's block out of the hosts file
 ; 4. On uninstall, removes the data directory the bundle identifier does not cover
 
-!include "StrFunc.nsh"
-${StrRep}
-
 !macro FocuserRequireSuccess
   Pop $0
   ${If} $0 != 0
@@ -36,41 +33,6 @@ ${StrRep}
 
 !define FOCUSER_WEBVIEW_RUNTIME "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 
-!macro FocuserRegisterHost KEY NAME
-  ClearErrors
-  WriteRegStr HKLM "${KEY}" "" "$INSTDIR\native-messaging\${NAME}"
-  ${If} ${Errors}
-    MessageBox MB_ICONSTOP "Could not register Focuser native messaging."
-    SetErrorLevel 1
-    Abort
-  ${EndIf}
-!macroend
-
-!macro FocuserCheckHost KEY NAME
-  ReadRegStr $0 HKLM "${KEY}" ""
-  ${If} $0 != ""
-  ${AndIf} $0 != "$INSTDIR\native-messaging\${NAME}"
-    MessageBox MB_ICONSTOP "Another machine-wide Focuser native messaging host is registered."
-    SetErrorLevel 1
-    Abort
-  ${EndIf}
-!macroend
-
-!macro FocuserRemoveHost KEY NAME
-  ReadRegStr $0 HKLM "${KEY}" ""
-  ${If} $0 == "$INSTDIR\native-messaging\${NAME}"
-    DeleteRegValue HKLM "${KEY}" ""
-    DeleteRegKey /ifempty HKLM "${KEY}"
-  ${EndIf}
-!macroend
-
-!macro FocuserNativeHosts OPERATION
-  !insertmacro ${OPERATION} "Software\Google\Chrome\NativeMessagingHosts\com.focuser.native" "com.focuser.native.json"
-  !insertmacro ${OPERATION} "Software\Microsoft\Edge\NativeMessagingHosts\com.focuser.native" "com.focuser.native.json"
-  !insertmacro ${OPERATION} "Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.focuser.native" "com.focuser.native.json"
-  !insertmacro ${OPERATION} "Software\Mozilla\NativeMessagingHosts\com.focuser.native" "com.focuser.native.firefox.json"
-!macroend
-
 !macro NSIS_HOOK_PREINSTALL
   !insertmacro FocuserVerifyInstallPath
   SetRegView 64
@@ -84,14 +46,10 @@ ${StrRep}
     Abort
   ${EndIf}
   SetOutPath "$INSTDIR"
-  !insertmacro FocuserNativeHosts FocuserCheckHost
-  SetRegView 32
-  !insertmacro FocuserNativeHosts FocuserCheckHost
-  SetRegView 64
   ; Use the new, verified package image to retire the task. Never invoke any
   ; legacy binary, even when the older application is still present.
   File /oname=focuser-migration.exe "${MAINBINARYSRCPATH}"
-  nsExec::ExecToLog '"$INSTDIR\focuser-migration.exe" --retire-startup-task'
+  nsExec::ExecToLog '"$INSTDIR\focuser-migration.exe" --prepare-machine-install'
   Pop $0
   Delete "$INSTDIR\focuser-migration.exe"
   Push $0
@@ -99,29 +57,6 @@ ${StrRep}
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
-  SetRegView 64
-
-  ; ─── Register Native Messaging Host for browsers ──────────────────
-
-  ; Build JSON-safe path (replace \ with /)
-  ${StrRep} $1 "$INSTDIR\focuser-native.exe" "\" "/"
-
-  ; Write Chrome/Edge native messaging manifest
-  CreateDirectory "$INSTDIR\native-messaging"
-  FileOpen $0 "$INSTDIR\native-messaging\com.focuser.native.json" w
-  FileWrite $0 '{"name":"com.focuser.native","description":"Focuser Native Messaging Host","path":"$1","type":"stdio","allowed_origins":["chrome-extension://kdkmjbjegdcjdlbciifigfkifookbppg/"]}'
-  FileClose $0
-
-  ; Write Firefox native messaging manifest
-  FileOpen $0 "$INSTDIR\native-messaging\com.focuser.native.firefox.json" w
-  FileWrite $0 '{"name":"com.focuser.native","description":"Focuser Native Messaging Host","path":"$1","type":"stdio","allowed_extensions":["focuser@focuser-app"]}'
-  FileClose $0
-
-  !insertmacro FocuserNativeHosts FocuserRegisterHost
-  SetRegView 32
-  !insertmacro FocuserNativeHosts FocuserRegisterHost
-  SetRegView 64
-
   nsExec::ExecToLog '"$INSTDIR\focuser-ui.exe" --register-machine-startup'
   !insertmacro FocuserRequireSuccess
 !macroend
@@ -137,11 +72,6 @@ ${StrRep}
     nsExec::ExecToLog '"$INSTDIR\focuser-ui.exe" --remove-hosts-blocks'
     !insertmacro FocuserRequireSuccess
   ${EndIf}
-
-  !insertmacro FocuserNativeHosts FocuserRemoveHost
-  SetRegView 32
-  !insertmacro FocuserNativeHosts FocuserRemoveHost
-  SetRegView 64
 
   ; Remove native messaging manifests
   Delete "$INSTDIR\native-messaging\com.focuser.native.json"
