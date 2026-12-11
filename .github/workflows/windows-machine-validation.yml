@@ -1,4 +1,4 @@
-name: Validate Windows machine startup ACL
+name: Rehearse Windows Scheduler ACL and recovery
 
 on:
   push:
@@ -29,6 +29,30 @@ jobs:
           ref: ${{ env.SOURCE_SHA }}
           path: machine
           persist-credentials: false
+
+      - name: Confirm active Defender protection on the disposable runner
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue) {
+              $status = Get-MpComputerStatus
+              $status | Select-Object AMRunningMode, AntivirusEnabled, RealTimeProtectionEnabled | Format-List
+              if (!$status.AntivirusEnabled -or !$status.RealTimeProtectionEnabled) {
+                  try {
+                      Start-Service WinDefend -ErrorAction Stop
+                      Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop
+                  } catch {
+                      Write-Warning "Defender activation was unavailable: $($_.Exception.Message)"
+                  }
+                  $status = Get-MpComputerStatus
+                  $status | Select-Object AMRunningMode, AntivirusEnabled, RealTimeProtectionEnabled | Format-List
+                  if (!$status.AntivirusEnabled -or !$status.RealTimeProtectionEnabled) {
+                      throw 'Live validation requires Defender real-time protection.'
+                  }
+              }
+          } else {
+              throw 'Defender commands are unavailable on this runner.'
+          }
 
       - name: Check ACL semantics and Scheduler readback
         shell: powershell
@@ -194,189 +218,3 @@ jobs:
               Write-Warning 'Interrupted migration recovery skipped because active Defender protection could not be confirmed.'
           }
 
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
-        with:
-          toolchain: ${{ env.RUST_VERSION }}
-          targets: ${{ env.WINDOWS_TARGET }}
-
-      - name: Fetch and verify build tools
-        run: |
-          function Get-VerifiedFile($Uri, $Path, $Algorithm, $Expected) {
-            Invoke-WebRequest -Uri $Uri -OutFile $Path
-            $hash = (Get-FileHash -Algorithm $Algorithm -LiteralPath $Path).Hash
-            if ($Algorithm -eq 'SHA512') {
-              $hash = [Convert]::ToBase64String([Convert]::FromHexString($hash))
-              if ($hash -cne $Expected) { throw "Integrity mismatch for $Uri" }
-            } elseif ($hash -ine $Expected) {
-              throw "Integrity mismatch for $Uri"
-            }
-          }
-
-          $tools = Join-Path $env:RUNNER_TEMP 'focuser-tools'
-          New-Item -ItemType Directory $tools | Out-Null
-          $nodeArchive = "node-v$env:NODE_VERSION-win-x64"
-          Get-VerifiedFile "https://nodejs.org/dist/v$env:NODE_VERSION/$nodeArchive.zip" "$tools/node.zip" SHA256 '4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3'
-          Expand-Archive "$tools/node.zip" $tools
-          "$tools/$nodeArchive" >> $env:GITHUB_PATH
-
-          $packages = "$tools/node_modules/@tauri-apps"
-          $tauriPackages = @(
-            @{ Name = 'cli'; Integrity = 'NhPUU24BnPfofhfPlPCJFPHVG9sVq7B4V9zGCRXFEhXFeNnLtjwnHSDoiR3IXoJUumsKd/q6sNLsMr/rr88GBQ==' },
-            @{ Name = 'cli-win32-x64-msvc'; Integrity = 'IPcIRMjzAXgYTH+rQxFQFwrHu4/3txIA2ONNmQpWUCHXQgukazrPYJrKaMJSjDh83ysbusjsQ16Z89qhtxFNJA==' }
-          )
-          foreach ($package in $tauriPackages) {
-            $name = $package.Name
-            $archive = "$tools/$name.tgz"
-            Get-VerifiedFile "https://registry.npmjs.org/@tauri-apps/$name/-/$name-$env:TAURI_CLI_VERSION.tgz" $archive SHA512 $package.Integrity
-            New-Item -ItemType Directory -Force "$packages/$name" | Out-Null
-            tar.exe -xf $archive --strip-components 1 -C "$packages/$name"
-            if ($LASTEXITCODE -ne 0) { throw "Could not unpack $name" }
-          }
-
-          Get-VerifiedFile 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip' "$tools/nsis.zip" SHA256 'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8'
-          Expand-Archive "$tools/nsis.zip" $tools
-          # Tauri CLI 2.13.0 independently pins and verifies the NSIS 0.6.1
-          # plugin archive and DLLs by SHA-256 before bundling.
-          "NSIS_PATH=$tools/nsis-3.13" >> $env:GITHUB_ENV
-          "TAURI_CLI=$packages/cli/tauri.js" >> $env:GITHUB_ENV
-
-          # Use the runner extractor only to unpack this verified tool.
-          # Neither the tool package nor a Focuser installer is executed.
-          Get-VerifiedFile 'https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe' "$tools/7zip-package.exe" SHA256 '9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec'
-          & "$env:ProgramFiles/7-Zip/7z.exe" x -y "-o$tools/7zip" "$tools/7zip-package.exe" '7z.exe' '7z.dll'
-          if ($LASTEXITCODE -ne 0 -or !(Test-Path "$tools/7zip/7z.exe") -or !(Test-Path "$tools/7zip/7z.dll")) {
-            throw 'Could not unpack the verified 7-Zip tool.'
-          }
-          "SEVEN_ZIP=$tools/7zip/7z.exe" >> $env:GITHUB_ENV
-
-      - name: Build and statically inspect the Windows x64 installer
-        env:
-          WORKFLOW_SHA: ${{ github.workflow_sha }}
-        run: |
-          $evidence = Join-Path $env:GITHUB_WORKSPACE 'comparison-evidence'
-          New-Item -ItemType Directory $evidence | Out-Null
-          $visualStudio = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-          $vsRoot = & $visualStudio -latest -property installationPath
-          $msvcVersion = (Get-Content "$vsRoot/VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt" -Raw).Trim()
-          $msvcBin = "$vsRoot/VC/Tools/MSVC/$msvcVersion/bin/Hostx64/x64"
-          $metadata = [ordered]@{
-            workflow_sha = $env:WORKFLOW_SHA
-            run_id = $env:GITHUB_RUN_ID
-            runner_image = $env:ImageOS
-            runner_image_version = $env:ImageVersion
-            visual_studio = (& $visualStudio -latest -property installationVersion)
-            msvc_default_toolset = $msvcVersion
-            msvc_cl_sha256 = (Get-FileHash "$msvcBin/cl.exe").Hash.ToLowerInvariant()
-            msvc_link_sha256 = (Get-FileHash "$msvcBin/link.exe").Hash.ToLowerInvariant()
-            windows_sdk_versions = @(Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin" -Directory | Select-Object -ExpandProperty Name)
-            rust = (& rustc -Vv | Out-String).Trim()
-            cargo = (& cargo -V)
-            node = (& node -v)
-            npm = (& npm -v)
-            tauri_cli = (& node $env:TAURI_CLI --version)
-            nsis = (& "$env:NSIS_PATH/makensis.exe" /VERSION)
-            extractor = '7-Zip 26.06'
-            restored_caches = $false
-          }
-          if ($metadata.node -cne "v$env:NODE_VERSION" -or
-              $metadata.npm -cne '10.9.9' -or
-              $metadata.rust -notmatch "^rustc $([regex]::Escape($env:RUST_VERSION)) " -or
-              $metadata.tauri_cli -notmatch "$([regex]::Escape($env:TAURI_CLI_VERSION))$" -or
-              $metadata.nsis -notmatch '^v?3\.13') {
-            throw 'Unexpected build tool version.'
-          }
-          $metadata | ConvertTo-Json -Depth 5 | Set-Content "$evidence/toolchain.json"
-          Get-Content "$evidence/toolchain.json"
-
-          $revisions = [ordered]@{ machine = $env:SOURCE_SHA }
-          foreach ($revision in $revisions.GetEnumerator()) {
-            $label = $revision.Key
-            $source = Join-Path $env:GITHUB_WORKSPACE $label
-            $cold = Join-Path $env:RUNNER_TEMP "cold-$label"
-            $env:CARGO_HOME = "$cold/cargo"
-            $env:CARGO_TARGET_DIR = "$cold/target"
-            $env:npm_config_cache = "$cold/npm"
-            $env:LOCALAPPDATA = "$cold/local-app-data"
-            $env:RUSTUP_TOOLCHAIN = "$env:RUST_VERSION-$env:WINDOWS_TARGET"
-            New-Item -ItemType Directory $env:LOCALAPPDATA | Out-Null
-
-            Push-Location $source
-            try {
-              $actual = git rev-parse HEAD
-              if ($LASTEXITCODE -ne 0 -or $actual -cne $revision.Value -or (git status --porcelain)) {
-                throw "Unexpected source checkout for $label"
-              }
-              $lockfiles = @('Cargo.lock', 'crates/focuser-ui/frontend/package-lock.json')
-              cargo build --locked --release --target $env:WINDOWS_TARGET -p focuser-cli -p focuser-native
-              if ($LASTEXITCODE -ne 0) { throw "Sidecar build failed for $label" }
-
-              New-Item -ItemType Directory -Force 'crates/focuser-ui/binaries' | Out-Null
-              foreach ($sidecar in 'focuser-cli', 'focuser-native') {
-                Copy-Item "$env:CARGO_TARGET_DIR/$env:WINDOWS_TARGET/release/$sidecar.exe" "crates/focuser-ui/binaries/$sidecar-$env:WINDOWS_TARGET.exe"
-              }
-
-              # The checked-in beforeBuildCommand runs npm ci. Override only
-              # updater packaging, exactly as the original test workflow did.
-              $config = Join-Path $cold 'test-bundle.json'
-              '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content $config
-              Push-Location 'crates/focuser-ui'
-              try {
-                node $env:TAURI_CLI build --ci --target $env:WINDOWS_TARGET --bundles nsis --config $config -- --locked
-                if ($LASTEXITCODE -ne 0) { throw "Installer build failed for $label" }
-              } finally {
-                Pop-Location
-              }
-              git diff --exit-code HEAD --
-              if ($LASTEXITCODE -ne 0) { throw "The build modified tracked source in $label" }
-              $locks = foreach ($lock in $lockfiles) {
-                @{ path = $lock; sha256 = (Get-FileHash -LiteralPath $lock).Hash.ToLowerInvariant() }
-              }
-            } finally {
-              Pop-Location
-            }
-
-            $files = @(Get-ChildItem "$env:CARGO_TARGET_DIR/$env:WINDOWS_TARGET/release/bundle/nsis" -Filter '*.exe' -File)
-            if ($files.Count -ne 1) { throw "Expected one installer for $label" }
-            $installer = $files[0]
-            $digest = (Get-FileHash -LiteralPath $installer.FullName).Hash.ToLowerInvariant()
-            "$digest  $($installer.Name)" | Set-Content "$evidence/$label-installer.sha256"
-            [ordered]@{
-              source_sha = $actual
-              source_tree = (git -C $source rev-parse 'HEAD^{tree}')
-              installer_sha256 = $digest
-              installer_bytes = $installer.Length
-              lockfiles = $locks
-            } | ConvertTo-Json -Depth 5 | Set-Content "$evidence/$label-build.json"
-
-            $unpacked = Join-Path $cold 'unpacked'
-            & $env:SEVEN_ZIP x -y "-o$unpacked" $installer.FullName
-            if ($LASTEXITCODE -ne 0) { throw "Static extraction failed for $label" }
-            $manifest = @(Get-ChildItem $unpacked -Recurse -File | ForEach-Object {
-              @{
-                path = [IO.Path]::GetRelativePath($unpacked, $_.FullName).Replace('\', '/')
-                sha256 = (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant()
-                bytes = $_.Length
-              }
-            } | Sort-Object { $_.path })
-            if (!$manifest.Count) { throw "Installer contents are missing for $label" }
-            ConvertTo-Json -InputObject $manifest -Depth 5 | Set-Content "$evidence/$label-contents.json"
-            Write-Output "$label $actual $digest"
-          }
-
-          "Source: $env:SOURCE_SHA" >> $env:GITHUB_STEP_SUMMARY
-          Get-Content "$evidence/machine-installer.sha256" >> $env:GITHUB_STEP_SUMMARY
-
-      - name: Attest installer digests and checked-out source
-        if: ${{ github.event.repository.visibility == 'public' }}
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
-        with:
-          subject-path: comparison-evidence/*.json
-          push-to-registry: false
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: Focuser-Windows-x64-machine-build-evidence
-          path: |
-            comparison-evidence/*.json
-            comparison-evidence/*.sha256
-          if-no-files-found: error
