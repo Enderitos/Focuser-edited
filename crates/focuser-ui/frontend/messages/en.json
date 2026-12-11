@@ -501,5 +501,6 @@
   "intentional_override_edit": "Edit Intentional Override",
   "intentional_override_question": "Question",
   "intentional_override_answer": "Correct answer",
-  "intentional_override_keep_answer": "Leave blank to keep the current answer"
+  "intentional_override_keep_answer": "Leave blank to keep the current answer",
+  "intentional_override_protect_settings": "Lock override settings"
 }

@@ -37,6 +37,8 @@ pub struct BlockList {
     pub shared_allowance: Option<crate::allowance::SharedAllowanceConfig>,
     #[serde(default)]
     pub intentional_override: Option<IntentionalOverride>,
+    #[serde(default)]
+    pub intentional_override_protection: Option<Box<IntentionalOverrideProtection>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -59,6 +61,7 @@ impl BlockList {
             breaks: None,
             shared_allowance: None,
             intentional_override: None,
+            intentional_override_protection: None,
             created_at: now,
             updated_at: now,
         }
@@ -71,6 +74,19 @@ pub struct IntentionalOverride {
     pub question: String,
     /// Uses the same salted password hash as the native lock.
     pub answer_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct IntentionalOverrideProtection {
+    pub id: EntityId,
+    pub protection: Protection,
+    pub lock: Option<Lock>,
+}
+
+impl IntentionalOverrideProtection {
+    pub fn is_active(&self) -> bool {
+        self.protection.is_active() && (self.protection.expires_at.is_some() || self.lock.is_some())
+    }
 }
 
 impl IntentionalOverride {

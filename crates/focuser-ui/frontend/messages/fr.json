@@ -509,5 +509,6 @@
   "intentional_override_edit": "Modifier la dérogation volontaire",
   "intentional_override_question": "Question",
   "intentional_override_answer": "Bonne réponse",
-  "intentional_override_keep_answer": "Laisser vide pour conserver la réponse actuelle"
+  "intentional_override_keep_answer": "Laisser vide pour conserver la réponse actuelle",
+  "intentional_override_protect_settings": "Verrouiller les réglages de dérogation"
 }

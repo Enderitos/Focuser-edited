@@ -493,5 +493,6 @@
   "intentional_override_edit": "一時解除の設定を編集",
   "intentional_override_question": "質問",
   "intentional_override_answer": "正しい答え",
-  "intentional_override_keep_answer": "現在の答えを保持するには空欄にしてください"
+  "intentional_override_keep_answer": "現在の答えを保持するには空欄にしてください",
+  "intentional_override_protect_settings": "一時解除の設定をロック"
 }

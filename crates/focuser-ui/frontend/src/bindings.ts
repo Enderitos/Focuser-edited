@@ -119,6 +119,7 @@ export type BlockList = {
 	/**  Optional shared budget per merged weekly schedule occurrence. */
 	shared_allowance?: SharedAllowanceConfig | null,
 	intentional_override?: IntentionalOverride | null,
+	intentional_override_protection?: IntentionalOverrideProtection | null,
 	created_at: string,
 	updated_at: string,
 };
@@ -315,6 +316,15 @@ export type Command =
 	question: string,
 	/**  A null answer keeps the currently configured answer. */
 	answer: string | null,
+} } | { cmd: "protect_intentional_override"; args: {
+	list_id: string,
+	duration_minutes: number | null,
+	lock: LockSetup | null,
+} } | { cmd: "request_intentional_override_unlock_challenge"; args: {
+	list_id: string,
+} } | { cmd: "unlock_intentional_override"; args: {
+	list_id: string,
+	response: string,
 } } | { cmd: "configure_scheduled_protection"; args: {
 	list_id: string,
 	enabled: boolean,
@@ -490,6 +500,12 @@ export type IntentionalOverride = {
 	question: string,
 	/**  Uses the same salted password hash as the native lock. */
 	answer_hash: string,
+};
+
+export type IntentionalOverrideProtection = {
+	id: string,
+	protection: Protection,
+	lock: Lock | null,
 };
 
 /**

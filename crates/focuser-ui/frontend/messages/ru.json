@@ -517,5 +517,6 @@
   "intentional_override_edit": "Изменить осознанное исключение",
   "intentional_override_question": "Вопрос",
   "intentional_override_answer": "Правильный ответ",
-  "intentional_override_keep_answer": "Оставьте пустым, чтобы сохранить текущий ответ"
+  "intentional_override_keep_answer": "Оставьте пустым, чтобы сохранить текущий ответ",
+  "intentional_override_protect_settings": "Заблокировать настройки исключения"
 }

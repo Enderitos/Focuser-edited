@@ -493,5 +493,6 @@
   "intentional_override_edit": "编辑主动临时解除设置",
   "intentional_override_question": "问题",
   "intentional_override_answer": "正确答案",
-  "intentional_override_keep_answer": "留空则保留当前答案"
+  "intentional_override_keep_answer": "留空则保留当前答案",
+  "intentional_override_protect_settings": "锁定临时解除设置"
 }

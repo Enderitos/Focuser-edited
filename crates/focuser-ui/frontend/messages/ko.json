@@ -493,5 +493,6 @@
   "intentional_override_edit": "의도적 차단 해제 설정 수정",
   "intentional_override_question": "질문",
   "intentional_override_answer": "정답",
-  "intentional_override_keep_answer": "현재 정답을 유지하려면 비워 두세요"
+  "intentional_override_keep_answer": "현재 정답을 유지하려면 비워 두세요",
+  "intentional_override_protect_settings": "차단 해제 설정 잠금"
 }

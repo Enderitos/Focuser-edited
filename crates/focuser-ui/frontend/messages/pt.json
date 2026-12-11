@@ -509,5 +509,6 @@
   "intentional_override_edit": "Editar exceção intencional",
   "intentional_override_question": "Pergunta",
   "intentional_override_answer": "Resposta correta",
-  "intentional_override_keep_answer": "Deixe em branco para manter a resposta atual"
+  "intentional_override_keep_answer": "Deixe em branco para manter a resposta atual",
+  "intentional_override_protect_settings": "Bloquear configurações da exceção"
 }

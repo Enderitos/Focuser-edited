@@ -1,6 +1,7 @@
 import { Settings2 } from "lucide-react";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useEffect, useId, useState } from "react";
 import type { BlockList } from "@/bindings";
+import { ProtectDialog, protectionActive, UnlockDialog } from "@/components/focus-lock-forms";
 import { Button } from "@/components/ui/button";
 import { Dialog, ErrorDialog } from "@/components/ui/dialog";
 import { InlineError } from "@/components/ui/feedback";
@@ -19,7 +20,18 @@ export function IntentionalOverrideSettings({
   const current = list.intentional_override;
   const [editing, setEditing] = useState<"enable" | "edit">();
   const mutation = useSetIntentionalOverride();
-  const disabled = locked || mutation.isPending;
+  const scope = list.intentional_override_protection;
+  const [lockDialog, setLockDialog] = useState<"protect" | "unlock">();
+  const [, setClock] = useState(0);
+  const protectedSettings = protectionActive(scope?.protection);
+  const disabled = locked || protectedSettings || mutation.isPending;
+  useEffect(() => {
+    if (!protectedSettings || !scope) return;
+    const remaining = new Date(scope.protection.expires_at).getTime() - Date.now();
+    if (remaining > 2_147_483_647) return;
+    const timer = setTimeout(() => setClock((value) => value + 1), Math.max(1, remaining));
+    return () => clearTimeout(timer);
+  }, [protectedSettings, scope]);
   const switchId = useId();
 
   return (
@@ -57,8 +69,30 @@ export function IntentionalOverrideSettings({
           <Settings2 />
         </Button>
       )}
+      <Switch
+        id={`${switchId}-protection`}
+        size="sm"
+        checked={protectedSettings}
+        disabled={protectedSettings ? !scope?.lock : locked}
+        onCheckedChange={(enabled) => setLockDialog(enabled ? "protect" : "unlock")}
+      />
+      <label htmlFor={`${switchId}-protection`} className="text-muted-foreground text-sm">
+        {m.intentional_override_protect_settings()}
+      </label>
+      <ProtectDialog
+        list={list}
+        open={lockDialog === "protect" && !locked && !protectedSettings}
+        overrideOnly
+        onClose={() => setLockDialog(undefined)}
+      />
+      <UnlockDialog
+        list={list}
+        open={lockDialog === "unlock" && protectedSettings}
+        overrideOnly
+        onClose={() => setLockDialog(undefined)}
+      />
       <Dialog
-        open={editing !== undefined && !locked}
+        open={editing !== undefined && !locked && !protectedSettings}
         title={m.intentional_override_title()}
         onClose={() => setEditing(undefined)}
       >

@@ -501,5 +501,6 @@
   "intentional_override_edit": "Bewusste Ausnahme bearbeiten",
   "intentional_override_question": "Frage",
   "intentional_override_answer": "Richtige Antwort",
-  "intentional_override_keep_answer": "Leer lassen, um die aktuelle Antwort beizubehalten"
+  "intentional_override_keep_answer": "Leer lassen, um die aktuelle Antwort beizubehalten",
+  "intentional_override_protect_settings": "Override-Einstellungen sperren"
 }

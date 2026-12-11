@@ -186,6 +186,18 @@ pub enum Command {
         /// A null answer keeps the currently configured answer.
         answer: Option<String>,
     },
+    ProtectIntentionalOverride {
+        list_id: EntityId,
+        duration_minutes: Option<u32>,
+        lock: Option<LockSetup>,
+    },
+    RequestIntentionalOverrideUnlockChallenge {
+        list_id: EntityId,
+    },
+    UnlockIntentionalOverride {
+        list_id: EntityId,
+        response: String,
+    },
     ConfigureScheduledProtection {
         list_id: EntityId,
         enabled: bool,

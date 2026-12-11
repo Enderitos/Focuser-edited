@@ -509,5 +509,6 @@
   "intentional_override_edit": "Modifica eccezione intenzionale",
   "intentional_override_question": "Domanda",
   "intentional_override_answer": "Risposta corretta",
-  "intentional_override_keep_answer": "Lascia vuoto per mantenere la risposta attuale"
+  "intentional_override_keep_answer": "Lascia vuoto per mantenere la risposta attuale",
+  "intentional_override_protect_settings": "Blocca le impostazioni dell’eccezione"
 }
