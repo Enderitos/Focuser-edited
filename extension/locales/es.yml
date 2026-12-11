@@ -115,3 +115,13 @@ welcome:
 locked:
   title: "Bloqueado por ahora"
   body: "Hay una lista de bloqueo bloqueada, así que Focuser mantiene cerrada la página de extensiones del navegador. Se abre de nuevo cuando termina el bloqueo."
+
+intentionalOverride:
+  title: "Excepción intencional"
+  minutes: "¿Cuántos minutos?"
+  continue: "Continuar"
+  start: "Iniciar excepción"
+  incorrect: "La respuesta no coincide. Inténtalo de nuevo."
+  invalidMinutes: "Ingresa un número entero positivo de minutos."
+  unavailable: "Esta excepción no está disponible. Inténtalo de nuevo o vuelve al sitio."
+  back: "Volver al sitio"

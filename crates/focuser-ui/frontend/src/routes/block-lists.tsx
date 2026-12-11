@@ -7,6 +7,7 @@ import {
   protectionActive,
   UnlockDialog,
 } from "@/components/focus-lock-forms";
+import { IntentionalOverrideSettings } from "@/components/intentional-override-settings";
 import { ListHoursOptions } from "@/components/list-hours-options";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,6 +23,7 @@ import {
   useBlockLists,
   useCreateBlockList,
   useDeleteBlockList,
+  usePomodoroStatus,
   useProtectionStatus,
   useToggleBlockList,
 } from "@/lib/commands";
@@ -32,6 +34,7 @@ export function BlockLists() {
   const [name, setName] = useState("");
   const lists = useBlockLists();
   const protection = useProtectionStatus();
+  const focus = usePomodoroStatus().data;
   const create = useCreateBlockList();
 
   const locks = protection.data ?? [];
@@ -83,6 +86,7 @@ export function BlockLists() {
                   key={list.id}
                   list={list}
                   lock={locks.find((p) => p.block_list_id === list.id) ?? null}
+                  focusLocked={focus?.block_list_id === list.id && focus.locked_rounds_left > 0}
                 />
               ))}
             </ul>
@@ -93,7 +97,15 @@ export function BlockLists() {
   );
 }
 
-function ListRow({ list, lock }: { list: BlockList; lock: ProtectionInfo | null }) {
+function ListRow({
+  list,
+  lock,
+  focusLocked,
+}: {
+  list: BlockList;
+  lock: ProtectionInfo | null;
+  focusLocked: boolean;
+}) {
   const toggle = useToggleBlockList();
   const remove = useDeleteBlockList();
   const [protecting, setProtecting] = useState(false);
@@ -189,6 +201,10 @@ function ListRow({ list, lock }: { list: BlockList; lock: ProtectionInfo | null 
         </div>
 
         <ListHoursOptions list={list} page="lists" />
+        <IntentionalOverrideSettings
+          list={list}
+          locked={focusLocked || !!lock?.prevent_modification}
+        />
 
         {/* The card shows state. Setting a lock, ending one, and anything that
             goes wrong each get a pop-up, so the list never grows a form. */}

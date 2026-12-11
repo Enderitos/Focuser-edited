@@ -512,5 +512,10 @@
   "shared_allowance_left": "Осталось {remaining} мин",
   "shared_allowance_used_up": "Израсходовано",
   "schedule_needs_gap_title": "Этому расписанию нужен перерыв",
-  "schedule_needs_gap_body": "{name} блокируется по расписанию или имеет общий лимит времени. Обоим нужен перерыв в неделе. Оставьте перерыв или сначала отключите их."
+  "schedule_needs_gap_body": "{name} блокируется по расписанию или имеет общий лимит времени. Обоим нужен перерыв в неделе. Оставьте перерыв или сначала отключите их.",
+  "intentional_override_title": "Осознанное исключение",
+  "intentional_override_edit": "Изменить осознанное исключение",
+  "intentional_override_question": "Вопрос",
+  "intentional_override_answer": "Правильный ответ",
+  "intentional_override_keep_answer": "Оставьте пустым, чтобы сохранить текущий ответ"
 }

@@ -252,6 +252,24 @@ async function postJson<T = unknown>(path: string, body: unknown): Promise<T | n
   }
 }
 
+type OverrideAction =
+  | { action: "question" }
+  | { action: "answer"; list_id: string; answer: string }
+  | { action: "grant"; list_id: string; ticket: string; minutes: string };
+
+export type OverrideReply =
+  | { status: "question"; list_id: string; list_name: string; question: string }
+  | { status: "verified"; ticket: string }
+  | { status: "unavailable" | "incorrect_answer" | "invalid_duration" | "granted" };
+
+export function requestOverride(url: string, channelUrl: string | undefined, action: OverrideAction) {
+  return postJson<OverrideReply>("/api/intentional-override", {
+    url,
+    channel_url: channelUrl,
+    ...action,
+  });
+}
+
 /** Where a site is listed, which is not the same as which list is selected. */
 export interface SiteStatus {
   domain: string;

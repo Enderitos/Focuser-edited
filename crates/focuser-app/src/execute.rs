@@ -60,6 +60,7 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
             list.scheduled_protection = stored.scheduled_protection;
             list.schedule_unlocked_until = stored.schedule_unlocked_until;
             list.shared_allowance = stored.shared_allowance;
+            list.intentional_override = stored.intentional_override;
             list.reconcile_schedule_bypass();
 
             engine.db().update_block_list(&list)?;
@@ -96,6 +97,42 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
             engine.db().update_block_list(&list)?;
             engine.refresh()?;
             ctx.sync_hosts(&engine);
+            Ok(CommandResult::Unit)
+        }
+
+        Command::SetIntentionalOverride {
+            list_id,
+            enabled,
+            question,
+            answer,
+        } => {
+            ensure_unprotected(&engine, list_id)?;
+            let mut list = engine.db().get_block_list(list_id)?;
+            let question = question.trim();
+            if question.is_empty() {
+                return Err(CommandError::Validation("enter a question".into()));
+            }
+            let answer_hash = match answer {
+                Some(answer) if !answer.trim().is_empty() => {
+                    focuser_common::types::IntentionalOverride::hash_answer(&answer)?
+                }
+                None => list
+                    .intentional_override
+                    .as_ref()
+                    .map(|config| config.answer_hash.clone())
+                    .ok_or_else(|| CommandError::Validation("enter a correct answer".into()))?,
+                Some(_) => {
+                    return Err(CommandError::Validation("enter a correct answer".into()));
+                }
+            };
+            list.intentional_override = Some(focuser_common::types::IntentionalOverride {
+                enabled,
+                question: question.into(),
+                answer_hash,
+            });
+            list.updated_at = chrono::Utc::now();
+            engine.db().update_block_list(&list)?;
+            engine.refresh()?;
             Ok(CommandResult::Unit)
         }
 
@@ -1724,6 +1761,55 @@ mod tests {
 
     fn protect(ctx: &AppContext, id: EntityId) -> CommandOutcome<CommandResult> {
         protect_with_lock(ctx, id, None)
+    }
+
+    #[test]
+    fn protected_list_rejects_override_settings_but_still_accepts_its_answer() {
+        let ctx = ctx();
+        let id = create(&ctx, "Committed").id;
+        let configure = |enabled, question: &str, answer: Option<String>| {
+            execute(
+                &ctx,
+                Command::SetIntentionalOverride {
+                    list_id: id,
+                    enabled,
+                    question: question.into(),
+                    answer,
+                },
+            )
+        };
+        configure(true, "Why?", Some("Reading".into())).unwrap();
+        execute(
+            &ctx,
+            Command::AddWebsiteRule {
+                list_id: id,
+                rule: WebsiteMatchType::Domain("example.com".into()),
+            },
+        )
+        .unwrap();
+        protect(&ctx, id).unwrap();
+        assert_eq!(
+            configure(false, "Why?", None).unwrap_err().code(),
+            "protected"
+        );
+        assert_eq!(
+            configure(true, "New question", Some("Another answer".into()))
+                .unwrap_err()
+                .code(),
+            "protected"
+        );
+        let mut engine = ctx.engine.lock().unwrap();
+        let request = serde_json::from_value(serde_json::json!({
+            "url": "https://example.com/",
+            "action": "answer",
+            "list_id": id,
+            "answer": "reading"
+        }))
+        .unwrap();
+        assert!(matches!(
+            engine.intentional_override(request, &[]).unwrap(),
+            focuser_core::intentional_override::OverrideReply::Verified { .. }
+        ));
     }
 
     fn protect_with_lock(

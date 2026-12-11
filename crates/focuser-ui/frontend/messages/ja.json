@@ -488,5 +488,10 @@
   "shared_allowance_left": "残り {remaining} 分",
   "shared_allowance_used_up": "使い切りました",
   "schedule_needs_gap_title": "このスケジュールには空き時間が必要です",
-  "schedule_needs_gap_body": "{name} はスケジュール中にロックされるか、共有時間枠があります。どちらも週に空き時間が必要です。空き時間を作るか、先にそれらをオフにしてください。"
+  "schedule_needs_gap_body": "{name} はスケジュール中にロックされるか、共有時間枠があります。どちらも週に空き時間が必要です。空き時間を作るか、先にそれらをオフにしてください。",
+  "intentional_override_title": "一時解除",
+  "intentional_override_edit": "一時解除の設定を編集",
+  "intentional_override_question": "質問",
+  "intentional_override_answer": "正しい答え",
+  "intentional_override_keep_answer": "現在の答えを保持するには空欄にしてください"
 }

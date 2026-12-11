@@ -16,6 +16,7 @@ export interface BlockContext {
   category: string;
   /** How many times this target has been blocked. Drives the message tier. */
   count: number;
+  intentionalOverride?: { channelUrl?: string };
 }
 
 export type Message =
@@ -25,6 +26,8 @@ export type Message =
   // Both are sent by the block page, which is a content script and so cannot
   // close its own tab or reach the desktop app directly.
   | { type: "close-tab" }
+  | { type: "override-available"; channelUrl?: string }
+  | { type: "open-override"; channelUrl?: string }
   | { type: "open-app" };
 
 export type MessageReply =
@@ -38,6 +41,8 @@ export type MessageReply =
     }
   | { type: "refresh"; ok: boolean }
   | { type: "close-tab"; ok: boolean }
+  | { type: "override-available"; ok: boolean }
+  | { type: "open-override"; ok: boolean }
   | { type: "open-app"; ok: boolean };
 
 /** Send a message and get the reply narrowed to its request type. */

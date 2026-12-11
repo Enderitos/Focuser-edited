@@ -496,5 +496,10 @@
   "shared_allowance_left": "{remaining} min left",
   "shared_allowance_used_up": "Used up",
   "schedule_needs_gap_title": "This schedule needs a gap",
-  "schedule_needs_gap_body": "{name} locks during its schedule or has a shared allowance. Both need a gap in the week. Leave a gap, or turn those off first."
+  "schedule_needs_gap_body": "{name} locks during its schedule or has a shared allowance. Both need a gap in the week. Leave a gap, or turn those off first.",
+  "intentional_override_title": "Intentional Override",
+  "intentional_override_edit": "Edit Intentional Override",
+  "intentional_override_question": "Question",
+  "intentional_override_answer": "Correct answer",
+  "intentional_override_keep_answer": "Leave blank to keep the current answer"
 }

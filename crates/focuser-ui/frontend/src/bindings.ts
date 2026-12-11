@@ -118,6 +118,7 @@ export type BlockList = {
 	breaks: BreakConfig | null,
 	/**  Optional shared budget per merged weekly schedule occurrence. */
 	shared_allowance?: SharedAllowanceConfig | null,
+	intentional_override?: IntentionalOverride | null,
 	created_at: string,
 	updated_at: string,
 };
@@ -308,6 +309,12 @@ export type Command =
 	 *  pure-commitment mode where nothing can end it before it expires.
 	 */
 	lock: LockSetup | null,
+} } | { cmd: "set_intentional_override"; args: {
+	list_id: string,
+	enabled: boolean,
+	question: string,
+	/**  A null answer keeps the currently configured answer. */
+	answer: string | null,
 } } | { cmd: "configure_scheduled_protection"; args: {
 	list_id: string,
 	enabled: boolean,
@@ -477,6 +484,13 @@ export type ExceptionType =
 ({ Wildcard: string }) & { Domain?: never; UrlPath?: never } | 
 /**  Allow local file:// URLs */
 "LocalFiles";
+
+export type IntentionalOverride = {
+	enabled: boolean,
+	question: string,
+	/**  Uses the same salted password hash as the native lock. */
+	answer_hash: string,
+};
 
 /**
  *  How a protection window can be ended early — Cold Turkey calls this a

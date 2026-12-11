@@ -115,3 +115,13 @@ welcome:
 locked:
   title: "Verrouillé pour l'instant"
   body: "Une liste de blocage est verrouillée, donc Focuser garde fermée la page des extensions du navigateur. Elle se rouvre à la fin du verrouillage."
+
+intentionalOverride:
+  title: "Dérogation volontaire"
+  minutes: "Combien de minutes ?"
+  continue: "Continuer"
+  start: "Activer la dérogation"
+  incorrect: "La réponse ne correspond pas. Réessayez."
+  invalidMinutes: "Saisissez un nombre entier positif de minutes."
+  unavailable: "Cette dérogation est indisponible. Réessayez ou revenez au site."
+  back: "Revenir au site"

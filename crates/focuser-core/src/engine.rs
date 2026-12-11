@@ -11,6 +11,7 @@ use crate::db::Database;
 ///
 /// It loads block lists from the database and determines what should be blocked.
 pub struct BlockEngine {
+    pub(crate) override_challenges: crate::intentional_override::OverrideChallenges,
     db: Database,
     /// Cached block lists for fast evaluation (refreshed periodically).
     cached_lists: Vec<BlockList>,
@@ -25,6 +26,7 @@ impl BlockEngine {
         let locked_session = locked_session(&db)?;
         info!(count = cached_lists.len(), "Block engine initialized");
         Ok(Self {
+            override_challenges: Default::default(),
             db,
             cached_lists,
             locked_session,
@@ -34,6 +36,11 @@ impl BlockEngine {
     /// Reload block lists from the database.
     pub fn refresh(&mut self) -> Result<()> {
         self.cached_lists = self.db.list_block_lists()?;
+        self.override_challenges.retain(|(id, _), challenge| {
+            self.cached_lists.iter().any(|list| {
+                list.id == *id && list.intentional_override.as_ref() == Some(&challenge.config)
+            })
+        });
         self.locked_session = locked_session(&self.db)?;
         debug!(count = self.cached_lists.len(), "Refreshed block lists");
         Ok(())
@@ -261,57 +268,10 @@ impl BlockEngine {
             .iter()
             .any(|l| crate::shared_allowance::occurrence(l, chrono::Local::now()).is_some())
         {
-            for list in self
-                .cached_lists
-                .iter()
-                .filter(|l| l.is_effectively_active())
-            {
-                let mut scoped = ExtensionRuleSet::empty();
-                for r in list.websites.iter().filter(|r| r.enabled) {
-                    match &r.match_type {
-                        WebsiteMatchType::Domain(d) => {
-                            scoped.blocked_domains.push(d.clone());
-                            scoped
-                                .blocked_wildcards
-                                .extend(name_patterns(d).into_iter().flatten());
-                        }
-                        WebsiteMatchType::Keyword(k) => scoped.blocked_keywords.push(k.clone()),
-                        WebsiteMatchType::Wildcard(w) => scoped.blocked_wildcards.push(w.clone()),
-                        WebsiteMatchType::UrlPath(p) => scoped.blocked_url_paths.push(p.clone()),
-                        WebsiteMatchType::EntireInternet => scoped.block_entire_internet = true,
-                    }
-                }
-                for e in list.exceptions.iter().filter(|e| e.enabled) {
-                    match &e.exception_type {
-                        ExceptionType::Domain(d) | ExceptionType::UrlPath(d) => {
-                            match e.exception_type.page() {
-                                Some((host, page)) => {
-                                    scoped.allowed_url_paths.push(format!("{host}{page}"));
-                                }
-                                None => {
-                                    scoped.allowed_domains.push(d.clone());
-                                    scoped
-                                        .allowed_wildcards
-                                        .extend(name_patterns(d).into_iter().flatten());
-                                }
-                            }
-                        }
-                        ExceptionType::Wildcard(w) => scoped.allowed_wildcards.push(w.clone()),
-                        ExceptionType::LocalFiles => {}
-                    }
-                }
-                rules
-                    .scopes
-                    .push(focuser_common::extension::ExtensionListScope {
-                        rules: scoped,
-                        shared_permits: crate::shared_allowance::occurrence(
-                            list,
-                            chrono::Local::now(),
-                        )
-                        .map(|_| self.db.shared_permits_at(list, chrono::Local::now())),
-                        scheduled: has_hours(list),
-                    });
-            }
+            rules.scopes = self
+                .website_scopes_at(chrono::Local::now())
+                .map(|(_, scope)| scope)
+                .collect();
             // Scoped matching keeps each list's exceptions to that list, so the
             // allowances travel on their own instead of in the flat exceptions.
             rules.allowance_domains = extra_allowed_domains.to_vec();
@@ -351,6 +311,24 @@ impl BlockEngine {
         rules.version = hasher.finish();
 
         rules
+    }
+
+    pub(crate) fn website_scopes_at(
+        &self,
+        now: chrono::DateTime<chrono::Local>,
+    ) -> impl Iterator<Item = (&BlockList, focuser_common::extension::ExtensionListScope)> {
+        self.cached_lists
+            .iter()
+            .filter(move |list| list.is_effectively_active_at(now))
+            .map(move |list| {
+                let scope = focuser_common::extension::ExtensionListScope {
+                    rules: website_rules(list),
+                    shared_permits: crate::shared_allowance::occurrence(list, now)
+                        .map(|_| self.db.shared_permits_at(list, now)),
+                    scheduled: has_hours(list),
+                };
+                (list, scope)
+            })
     }
 
     /// Check if any active rules require the browser extension to be enforced.
@@ -448,6 +426,42 @@ fn upgrade_exceptions(db: &Database) -> Result<()> {
 }
 
 /// A list with no time slots is always on, not scheduled.
+fn website_rules(list: &BlockList) -> ExtensionRuleSet {
+    let mut scoped = ExtensionRuleSet::empty();
+    for r in list.websites.iter().filter(|r| r.enabled) {
+        match &r.match_type {
+            WebsiteMatchType::Domain(d) => {
+                scoped.blocked_domains.push(d.clone());
+                scoped
+                    .blocked_wildcards
+                    .extend(name_patterns(d).into_iter().flatten());
+            }
+            WebsiteMatchType::Keyword(k) => scoped.blocked_keywords.push(k.clone()),
+            WebsiteMatchType::Wildcard(w) => scoped.blocked_wildcards.push(w.clone()),
+            WebsiteMatchType::UrlPath(p) => scoped.blocked_url_paths.push(p.clone()),
+            WebsiteMatchType::EntireInternet => scoped.block_entire_internet = true,
+        }
+    }
+    for e in list.exceptions.iter().filter(|e| e.enabled) {
+        match &e.exception_type {
+            ExceptionType::Domain(d) | ExceptionType::UrlPath(d) => match e.exception_type.page() {
+                Some((host, page)) => {
+                    scoped.allowed_url_paths.push(format!("{host}{page}"));
+                }
+                None => {
+                    scoped.allowed_domains.push(d.clone());
+                    scoped
+                        .allowed_wildcards
+                        .extend(name_patterns(d).into_iter().flatten());
+                }
+            },
+            ExceptionType::Wildcard(w) => scoped.allowed_wildcards.push(w.clone()),
+            ExceptionType::LocalFiles => {}
+        }
+    }
+    scoped
+}
+
 fn has_hours(list: &BlockList) -> bool {
     list.schedule
         .as_ref()

@@ -115,3 +115,13 @@ welcome:
 locked:
   title: "지금은 잠겨 있음"
   body: "차단 목록이 잠겨 있어서 Focuser가 브라우저의 확장 프로그램 페이지를 닫아 둡니다. 잠금이 끝나면 다시 열 수 있습니다."
+
+intentionalOverride:
+  title: "의도적 차단 해제"
+  minutes: "몇 분 동안 해제할까요?"
+  continue: "계속"
+  start: "해제 시작"
+  incorrect: "정답과 일치하지 않습니다. 다시 시도하세요."
+  invalidMinutes: "분 단위로 양의 정수를 입력하세요."
+  unavailable: "차단을 해제할 수 없습니다. 다시 시도하거나 사이트로 돌아가세요."
+  back: "사이트로 돌아가기"

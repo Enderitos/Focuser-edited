@@ -504,5 +504,10 @@
   "shared_allowance_left": "Restam {remaining} min",
   "shared_allowance_used_up": "Esgotado",
   "schedule_needs_gap_title": "Este horário precisa de um intervalo",
-  "schedule_needs_gap_body": "{name} é bloqueada durante o horário ou tem tempo compartilhado. Ambos precisam de um intervalo na semana. Deixe um intervalo ou desative-os primeiro."
+  "schedule_needs_gap_body": "{name} é bloqueada durante o horário ou tem tempo compartilhado. Ambos precisam de um intervalo na semana. Deixe um intervalo ou desative-os primeiro.",
+  "intentional_override_title": "Exceção intencional",
+  "intentional_override_edit": "Editar exceção intencional",
+  "intentional_override_question": "Pergunta",
+  "intentional_override_answer": "Resposta correta",
+  "intentional_override_keep_answer": "Deixe em branco para manter a resposta atual"
 }

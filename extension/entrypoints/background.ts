@@ -9,6 +9,7 @@ import {
   POLL_INTERVAL_MS,
   profileId,
   reportBlocked,
+  requestOverride,
   sendAllowanceTick,
   sendHeartbeat,
   showApp,
@@ -47,6 +48,8 @@ import { SharedActivity } from "@/lib/shared-activity";
 const ALLOWANCE_TICK_MS = 30_000;
 const INJECTION_DEDUP_MS = 1_500;
 const REPORT_DEDUP_MS = 5_000;
+const OVERRIDE_ALARM = "focuser-override-expiry";
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 export default defineBackground(() => {
   const browserName: BrowserName = detectBrowser();
@@ -54,6 +57,9 @@ export default defineBackground(() => {
   let rules: CompiledRules = EMPTY_RULES;
   let rawRules: RuleSet | null = null;
   let connected = false;
+  let overrideTimer: ReturnType<typeof setTimeout> | undefined;
+  let nextRefresh = 0;
+  let appliedRefresh = 0;
   // What the browser was last told to open on removal: null until the first
   // fetch, so an address left by an earlier session is replaced either way.
   let removalAddressFor: boolean | null = null;
@@ -129,7 +135,10 @@ export default defineBackground(() => {
   }
 
   async function refreshRules() {
+    const refresh = ++nextRefresh;
     const next = await fetchRules(browserName);
+    if (refresh < appliedRefresh) return;
+    appliedRefresh = refresh;
     const wasConnected = connected;
     connected = next !== null;
     if (connected !== removalAddressFor) {
@@ -140,10 +149,34 @@ export default defineBackground(() => {
     if (next && JSON.stringify(next) !== JSON.stringify(rawRules)) {
       rawRules = next;
       rules = compile(next);
+      scheduleOverrideExpiry();
       await enforceOnOpenTabs();
     }
     if (connected !== wasConnected) updateBadge();
     else if (connected) updateBadge();
+  }
+
+  function scheduleOverrideExpiry() {
+    clearTimeout(overrideTimer);
+    const now = Date.now();
+    let earliest = Infinity;
+    for (const scope of rules.overrideScopes ?? []) {
+      for (const expiresAt of scope.grants.values()) {
+        if (expiresAt > now) earliest = Math.min(earliest, expiresAt);
+      }
+    }
+    if (earliest === Infinity) return;
+    // The timer covers an awake worker. An alarm can wake a suspended one,
+    // and every navigation checks the absolute expiry even before either runs.
+    const delay = Math.min(earliest - now, MAX_TIMEOUT_MS);
+    const when = now + delay;
+    overrideTimer = setTimeout(restoreExpiredBlocks, delay);
+    void browser.alarms.create(OVERRIDE_ALARM, { when });
+  }
+
+  function restoreExpiredBlocks() {
+    scheduleOverrideExpiry();
+    void enforceOnOpenTabs();
   }
 
   /**
@@ -181,7 +214,11 @@ export default defineBackground(() => {
   // ─── Enforcement ──────────────────────────────────────────────────
 
   /** Everything the block page needs, resolved once in the background. */
-  async function buildContext(hit: BlockMatch, hostname: string): Promise<BlockContext> {
+  async function buildContext(
+    hit: BlockMatch,
+    hostname: string,
+    channelUrl?: string,
+  ): Promise<BlockContext> {
     const category =
       hit.reason === "keyword" || hit.reason === "wildcard" || hit.reason === "url-path"
         ? categoryForKeyword(index, hit.target)
@@ -189,7 +226,14 @@ export default defineBackground(() => {
 
     const key = trackingKey(hit);
     const count = await reportBlocked(hostname, key);
-    return { hostname, target: hit.target, reason: hit.reason, category, count };
+    return {
+      hostname,
+      target: hit.target,
+      reason: hit.reason,
+      category,
+      count,
+      intentionalOverride: connected && rawRules?.intentional_override ? { channelUrl } : undefined,
+    };
   }
 
   function shouldInject(tabId: number, key: string): boolean {
@@ -208,14 +252,16 @@ export default defineBackground(() => {
   }
 
   async function blockTab(tabId: number, hostname: string, url: string) {
-    const hit = match(rules, hostname, url) ?? (await channelMatch(url));
+    const direct = match(rules, hostname, url);
+    const channel = direct ? null : await channelMatch(url);
+    const hit = direct ?? channel?.hit;
     if (!hit) return;
     if (!shouldInject(tabId, trackingKey(hit))) return;
     // Marked before anything is awaited: the site runs while the app is asked
     // for the count, and a URL rewrite in that gap would reload the tab.
     showingBlock.add(tabId);
 
-    const context = await buildContext(hit, hostname);
+    const context = await buildContext(hit, hostname, channel?.url);
     try {
       await browser.scripting.executeScript({
         target: { tabId },
@@ -243,11 +289,12 @@ export default defineBackground(() => {
    * The rule a YouTube video falls under through its channel (#48). Its own
    * address names only the video, so the channel is looked up.
    */
-  async function channelMatch(url: string): Promise<BlockMatch | null> {
+  async function channelMatch(url: string): Promise<{ hit: BlockMatch; url: string } | null> {
     const video = youtubeVideoId(url);
     if (!video || !namesChannel(rules)) return null;
     const channel = await channelOf(video);
-    return channel ? match(rules, new URL(channel).hostname, channel) : null;
+    const hit = channel ? match(rules, new URL(channel).hostname, channel, new URL(url).hostname) : null;
+    return channel && hit ? { hit, url: channel } : null;
   }
 
   async function enforceOnOpenTabs() {
@@ -394,6 +441,32 @@ export default defineBackground(() => {
           void showApp().then((ok) => sendResponse({ type: "open-app", ok }));
           return true;
         }
+        case "override-available":
+        case "open-override": {
+          const reply = (ok: boolean) => sendResponse({ type: message.type, ok });
+          const tabId = sender.tab?.id;
+          const url = sender.url;
+          if (tabId === undefined || sender.frameId !== 0 || !url || !/^https?:\/\//.test(url)) {
+            reply(false);
+            return false;
+          }
+          if (message.type === "override-available") {
+            void requestOverride(url, message.channelUrl, { action: "question" }).then((result) =>
+              reply(result?.status === "question"),
+            );
+            return true;
+          }
+          const destination = new URL(browser.runtime.getURL("/intentional-override.html" as never));
+          destination.hash = new URLSearchParams({
+            url,
+            channel: message.channelUrl ?? "",
+          }).toString();
+          void browser.tabs
+            .update(tabId, { url: destination.href })
+            .then(() => reply(true))
+            .catch(() => reply(false));
+          return true;
+        }
         case "check-url": {
           const hit = match(rules, message.hostname, message.url);
           if (hit && noteReport(message.hostname)) {
@@ -439,6 +512,10 @@ export default defineBackground(() => {
   // the window before the first alarm fires.
   browser.alarms.create("focuser-tick", { periodInMinutes: 0.5 });
   browser.alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name === OVERRIDE_ALARM) {
+      restoreExpiredBlocks();
+      return;
+    }
     if (alarm.name !== "focuser-tick") return;
     void heartbeat();
     void refreshRules();

@@ -504,5 +504,10 @@
   "shared_allowance_left": "{remaining} min restantes",
   "shared_allowance_used_up": "Épuisé",
   "schedule_needs_gap_title": "Cet horaire a besoin d'une pause",
-  "schedule_needs_gap_body": "{name} se verrouille pendant son horaire ou a un temps partagé. Les deux ont besoin d'une pause dans la semaine. Laissez une pause, ou désactivez-les d'abord."
+  "schedule_needs_gap_body": "{name} se verrouille pendant son horaire ou a un temps partagé. Les deux ont besoin d'une pause dans la semaine. Laissez une pause, ou désactivez-les d'abord.",
+  "intentional_override_title": "Dérogation volontaire",
+  "intentional_override_edit": "Modifier la dérogation volontaire",
+  "intentional_override_question": "Question",
+  "intentional_override_answer": "Bonne réponse",
+  "intentional_override_keep_answer": "Laisser vide pour conserver la réponse actuelle"
 }

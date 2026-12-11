@@ -488,5 +488,10 @@
   "shared_allowance_left": "{remaining}분 남음",
   "shared_allowance_used_up": "모두 사용함",
   "schedule_needs_gap_title": "이 일정에는 빈 시간이 필요합니다",
-  "schedule_needs_gap_body": "{name}은(는) 일정 중에 잠기거나 공유 허용 시간이 있습니다. 둘 다 주중에 빈 시간이 필요합니다. 빈 시간을 두거나 먼저 그 기능을 끄세요."
+  "schedule_needs_gap_body": "{name}은(는) 일정 중에 잠기거나 공유 허용 시간이 있습니다. 둘 다 주중에 빈 시간이 필요합니다. 빈 시간을 두거나 먼저 그 기능을 끄세요.",
+  "intentional_override_title": "의도적 차단 해제",
+  "intentional_override_edit": "의도적 차단 해제 설정 수정",
+  "intentional_override_question": "질문",
+  "intentional_override_answer": "정답",
+  "intentional_override_keep_answer": "현재 정답을 유지하려면 비워 두세요"
 }

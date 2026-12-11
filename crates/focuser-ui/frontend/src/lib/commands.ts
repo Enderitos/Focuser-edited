@@ -126,6 +126,17 @@ export const useDeleteBlockList = () =>
 export const useUpdateBlockList = () =>
   useBlockListMutation<BlockList>((list) => ({ cmd: "update_block_list", args: { list } }));
 
+export const useSetIntentionalOverride = () =>
+  useBlockListMutation<{
+    listId: string;
+    enabled: boolean;
+    question: string;
+    answer: string | null;
+  }>(({ listId, enabled, question, answer }) => ({
+    cmd: "set_intentional_override",
+    args: { list_id: listId, enabled, question, answer },
+  }));
+
 // ─── Website rules ──────────────────────────────────────────────────
 
 export const useAddWebsiteRule = () =>
