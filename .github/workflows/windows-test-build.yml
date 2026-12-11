@@ -1,0 +1,52 @@
+name: Windows x64 test build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  WINDOWS_TARGET: x86_64-pc-windows-msvc
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: native-win32-migration
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/focuser-ui/frontend/package-lock.json
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build CLI and native messaging sidecars
+        shell: bash
+        run: |
+          cargo build --locked --release --target "$WINDOWS_TARGET" -p focuser-cli -p focuser-native
+          mkdir -p crates/focuser-ui/binaries
+          cp "target/$WINDOWS_TARGET/release/focuser-cli.exe" "crates/focuser-ui/binaries/focuser-cli-$WINDOWS_TARGET.exe"
+          cp "target/$WINDOWS_TARGET/release/focuser-native.exe" "crates/focuser-ui/binaries/focuser-native-$WINDOWS_TARGET.exe"
+
+      - name: Build unsigned NSIS installer
+        shell: bash
+        working-directory: crates/focuser-ui
+        run: |
+          npx --yes @tauri-apps/cli@2 build --target "$WINDOWS_TARGET" --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Focuser-Windows-x64-test
+          path: target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+          if-no-files-found: error
