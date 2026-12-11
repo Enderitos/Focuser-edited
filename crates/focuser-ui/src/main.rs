@@ -106,7 +106,7 @@ fn main() {
     if let Some(operation) = std::env::args().nth(1)
         && matches!(
             operation.as_str(),
-            "--retire-startup-task" | "--register-machine-startup"
+            "--prepare-machine-install" | "--retire-startup-task" | "--register-machine-startup"
         )
     {
         std::process::exit(match machine_install::run(&operation) {
