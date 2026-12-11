@@ -53,12 +53,12 @@ jobs:
           $original = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;$sid)"
           Assert-ProtectedTaskAcl $original "O:BAD:PAI(A;;FR;;;$sid)(A;;FA;;;BA)(A;;FA;;;SY)"
           foreach ($bad in @(
-              $original.Replace('O:BA', 'O:SY'),
-              $original.Replace('D:P', 'D:'),
-              $original.Replace('(A;;FR', '(A;;FA'),
-              $original + '(A;;FR;;;BU)',
-              $original.Replace('(A;;FR', '(A;ID;FR'),
-              $original.Replace('(A;;FA;;;SY)', '')
+              ($original.Replace('O:BA', 'O:SY'))
+              ($original.Replace('D:P', 'D:'))
+              ($original.Replace('(A;;FR', '(A;;FA'))
+              ($original + '(A;;FR;;;BU)')
+              ($original.Replace('(A;;FR', '(A;ID;FR'))
+              ($original.Replace('(A;;FA;;;SY)', ''))
           )) {
               $rejected = $false
               try { Assert-ProtectedTaskAcl $original $bad } catch { $rejected = $true }
