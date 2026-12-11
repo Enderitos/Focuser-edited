@@ -216,3 +216,14 @@ jobs:
             comparison-evidence/*.json
             comparison-evidence/*.sha256
           if-no-files-found: error
+
+      - name: Upload machine installer for isolated testing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Focuser-Windows-x64-machine-test
+          path: |
+            ${{ runner.temp }}/cold-machine/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+            comparison-evidence/*.json
+            comparison-evidence/*.sha256
+          if-no-files-found: error
+          retention-days: 7
