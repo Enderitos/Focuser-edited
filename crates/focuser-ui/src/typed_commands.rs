@@ -46,6 +46,27 @@ pub fn run_command(
     execute(&state, command).map_err(CommandErrorPayload::from)
 }
 
+#[tauri::command(async)]
+pub fn take_website_override_offer(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<Vec<String>>, CommandErrorPayload> {
+    state
+        .take_website_override_offer()
+        .map_err(focuser_app::CommandError::from)
+        .map_err(CommandErrorPayload::from)
+}
+
+#[tauri::command(async)]
+pub fn website_override(
+    state: State<'_, Arc<AppState>>,
+    request: focuser_core::intentional_override::OverrideRequest,
+) -> Result<focuser_core::intentional_override::OverrideReply, CommandErrorPayload> {
+    state
+        .website_override(request)
+        .map_err(focuser_app::CommandError::from)
+        .map_err(CommandErrorPayload::from)
+}
+
 /// The specta builder, used both to export bindings and to document the surface.
 ///
 /// Kept in one place so the export path and the registered commands cannot drift.

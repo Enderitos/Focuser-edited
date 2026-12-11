@@ -502,5 +502,15 @@
   "intentional_override_question": "Question",
   "intentional_override_answer": "Correct answer",
   "intentional_override_keep_answer": "Leave blank to keep the current answer",
-  "intentional_override_protect_settings": "Lock override settings"
+  "intentional_override_protect_settings": "Lock override settings",
+  "override_website": "Website or full address",
+  "override_invalid_site": "Enter a valid website address.",
+  "override_incorrect": "That answer does not match. Try again.",
+  "override_invalid_duration": "Enter a positive whole number of minutes.",
+  "override_unavailable": "This website has no eligible override. For a page-specific rule, enter the full address.",
+  "override_granted": "Override granted for this list. Return to your browser and reload if needed. Other lists may still block the site.",
+  "override_minutes": "Duration in minutes",
+  "override_start": "Start override",
+  "override_continue": "Continue",
+  "override_confirm_site": "Confirm website"
 }

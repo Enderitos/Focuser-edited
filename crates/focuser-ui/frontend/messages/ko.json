@@ -494,5 +494,15 @@
   "intentional_override_question": "질문",
   "intentional_override_answer": "정답",
   "intentional_override_keep_answer": "현재 정답을 유지하려면 비워 두세요",
-  "intentional_override_protect_settings": "차단 해제 설정 잠금"
+  "intentional_override_protect_settings": "차단 해제 설정 잠금",
+  "override_website": "웹사이트 또는 전체 주소",
+  "override_invalid_site": "올바른 웹 주소를 입력하세요.",
+  "override_incorrect": "답변이 일치하지 않습니다. 다시 시도하세요.",
+  "override_invalid_duration": "시간을 양의 정수(분)로 입력하세요.",
+  "override_unavailable": "이 사이트에는 적용할 수 있는 예외가 없습니다. 특정 페이지의 규칙인 경우 전체 주소를 입력하세요.",
+  "override_granted": "이 목록에서 예외가 적용되었습니다. 브라우저로 돌아가 필요한 경우 새로고침하세요. 다른 목록은 사이트를 계속 차단할 수 있습니다.",
+  "override_minutes": "기간(분)",
+  "override_start": "예외 시작",
+  "override_continue": "계속",
+  "override_confirm_site": "웹사이트 확인"
 }

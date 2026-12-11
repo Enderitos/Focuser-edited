@@ -494,5 +494,15 @@
   "intentional_override_question": "问题",
   "intentional_override_answer": "正确答案",
   "intentional_override_keep_answer": "留空则保留当前答案",
-  "intentional_override_protect_settings": "锁定临时解除设置"
+  "intentional_override_protect_settings": "锁定临时解除设置",
+  "override_website": "网站或完整地址",
+  "override_invalid_site": "请输入有效的网址。",
+  "override_incorrect": "答案不匹配，请重试。",
+  "override_invalid_duration": "请输入大于零的整数分钟数。",
+  "override_unavailable": "此网站没有可用的例外。如果规则针对特定页面，请输入完整地址。",
+  "override_granted": "已为此列表启用例外。请返回浏览器，并在需要时刷新页面。其他列表仍可能阻止此网站。",
+  "override_minutes": "时长（分钟）",
+  "override_start": "启用例外",
+  "override_continue": "继续",
+  "override_confirm_site": "确认网站"
 }

@@ -502,5 +502,15 @@
   "intentional_override_question": "Frage",
   "intentional_override_answer": "Richtige Antwort",
   "intentional_override_keep_answer": "Leer lassen, um die aktuelle Antwort beizubehalten",
-  "intentional_override_protect_settings": "Override-Einstellungen sperren"
+  "intentional_override_protect_settings": "Override-Einstellungen sperren",
+  "override_website": "Website oder vollständige Adresse",
+  "override_invalid_site": "Gib eine gültige Website-Adresse ein.",
+  "override_incorrect": "Die Antwort stimmt nicht. Versuche es erneut.",
+  "override_invalid_duration": "Gib eine positive ganze Zahl von Minuten ein.",
+  "override_unavailable": "Für diese Website ist keine Ausnahme verfügbar. Gib für eine seitenbezogene Regel die vollständige Adresse ein.",
+  "override_granted": "Ausnahme für diese Liste aktiv. Kehre zum Browser zurück und lade die Seite bei Bedarf neu. Andere Listen können die Website weiterhin blockieren.",
+  "override_minutes": "Dauer in Minuten",
+  "override_start": "Ausnahme starten",
+  "override_continue": "Weiter",
+  "override_confirm_site": "Website bestätigen"
 }

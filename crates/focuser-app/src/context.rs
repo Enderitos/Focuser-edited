@@ -5,6 +5,19 @@
 //! their own `BlockEngine`.
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use focuser_common::error::{FocuserError, Result};
+use focuser_core::intentional_override::{OverrideReply, OverrideRequest};
+
+const RECENT_BLOCK_WINDOW: Duration = Duration::from_secs(60);
+const MAX_RECENT_BLOCKS: usize = 8;
+
+#[derive(Default)]
+struct RecentWebsiteBlocks {
+    hosts: Vec<(String, Instant)>,
+    open_request: Option<Instant>,
+}
 
 use focuser_core::BlockEngine;
 use focuser_core::allowance::AllowanceTracker;
@@ -76,6 +89,7 @@ pub struct AppContext {
     pub engine: Mutex<BlockEngine>,
     pub allowance_tracker: AllowanceTracker,
     pomodoro_events: Mutex<Vec<PomodoroEvent>>,
+    recent_website_blocks: Mutex<RecentWebsiteBlocks>,
     system: Arc<dyn SystemSync>,
 }
 
@@ -86,6 +100,7 @@ impl AppContext {
             engine: Mutex::new(engine),
             allowance_tracker: AllowanceTracker::new(),
             pomodoro_events: Mutex::new(Vec::new()),
+            recent_website_blocks: Mutex::default(),
             system,
         }
     }
@@ -144,6 +159,89 @@ impl AppContext {
         self.allowance_tracker.active_allowance_domains(engine)
     }
 
+    /// A statistics report is a hint only. Store a bounded set of hostnames
+    /// in memory, separately from stats deduplication.
+    pub fn note_website_block(&self, domain: &str) {
+        if domain.len() > 253
+            || !domain
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
+        {
+            return;
+        }
+        let host = focuser_common::host::canonical_host(domain);
+        if host.is_empty() {
+            return;
+        }
+        if let Ok(mut recent) = self.recent_website_blocks.lock() {
+            let now = Instant::now();
+            recent
+                .hosts
+                .retain(|(old, at)| old != &host && now.duration_since(*at) < RECENT_BLOCK_WINDOW);
+            recent.hosts.insert(0, (host, now));
+            recent.hosts.truncate(MAX_RECENT_BLOCKS);
+        }
+    }
+
+    /// Only an explicit open request can ask the UI to offer an override.
+    pub fn request_website_override_offer(&self) {
+        if let Ok(mut recent) = self.recent_website_blocks.lock() {
+            recent.open_request = Some(Instant::now());
+        }
+    }
+
+    pub fn take_website_override_offer(&self) -> Result<Option<Vec<String>>> {
+        let hosts = {
+            let mut recent = self
+                .recent_website_blocks
+                .lock()
+                .map_err(|err| FocuserError::Ipc(err.to_string()))?;
+            let Some(opened_at) = recent.open_request.take() else {
+                return Ok(None);
+            };
+            let now = Instant::now();
+            if now.duration_since(opened_at) >= RECENT_BLOCK_WINDOW {
+                return Ok(None);
+            }
+            recent
+                .hosts
+                .iter()
+                .filter(|(_, at)| {
+                    *at <= opened_at && opened_at.duration_since(*at) < RECENT_BLOCK_WINDOW
+                })
+                .map(|(host, _)| host.clone())
+                .collect::<Vec<_>>()
+        };
+        let mut engine = self
+            .engine
+            .lock()
+            .map_err(|err| FocuserError::Ipc(err.to_string()))?;
+        engine.refresh()?;
+        let mut eligible = Vec::new();
+        let allowances = self.allowance_exempt_domains(&engine);
+        for host in hosts {
+            let request = OverrideRequest::question(format!("https://{host}/"));
+            if matches!(
+                engine.intentional_override(request, &allowances)?,
+                OverrideReply::Question { .. }
+            ) {
+                eligible.push(host);
+            }
+        }
+        // Without a candidate, preserve the usual Open Focuser behavior.
+        Ok((!eligible.is_empty()).then_some(eligible))
+    }
+
+    pub fn website_override(&self, request: OverrideRequest) -> Result<OverrideReply> {
+        let mut engine = self
+            .engine
+            .lock()
+            .map_err(|err| FocuserError::Ipc(err.to_string()))?;
+        engine.refresh()?;
+        let allowances = self.allowance_exempt_domains(&engine);
+        engine.intentional_override(request, &allowances)
+    }
+
     pub fn push_pomodoro_event(&self, event: PomodoroEvent) {
         if let Ok(mut buf) = self.pomodoro_events.lock() {
             buf.push(event);
@@ -167,6 +265,45 @@ mod tests {
     fn ctx() -> AppContext {
         let db = Database::open_in_memory().unwrap();
         AppContext::new_headless(BlockEngine::new(db).unwrap())
+    }
+
+    #[test]
+    fn website_offer_filters_stale_ambiguous_and_ineligible_reports() {
+        use focuser_common::types::{BlockList, IntentionalOverride, WebsiteRule};
+        let ctx = ctx();
+        let mut list = BlockList::new("Focus");
+        for host in ["one.test", "two.test", "stale.test", "later.test"] {
+            list.websites.push(WebsiteRule::domain(host));
+        }
+        list.websites
+            .push(WebsiteRule::wildcard("path.test/watch*"));
+        list.intentional_override = Some(IntentionalOverride {
+            enabled: true,
+            question: "Why?".into(),
+            answer_hash: IntentionalOverride::hash_answer("work").unwrap(),
+        });
+        ctx.engine
+            .lock()
+            .unwrap()
+            .db()
+            .create_block_list(&list)
+            .unwrap();
+        for host in ["one.test", "www.two.test", "elsewhere.test", "path.test"] {
+            ctx.note_website_block(host);
+        }
+        ctx.recent_website_blocks
+            .lock()
+            .unwrap()
+            .hosts
+            .push(("stale.test".into(), Instant::now() - RECENT_BLOCK_WINDOW));
+        assert!(ctx.take_website_override_offer().unwrap().is_none());
+        ctx.request_website_override_offer();
+        ctx.note_website_block("later.test");
+        assert_eq!(
+            ctx.take_website_override_offer().unwrap().unwrap(),
+            ["two.test", "one.test"]
+        );
+        assert!(ctx.take_website_override_offer().unwrap().is_none());
     }
 
     #[test]

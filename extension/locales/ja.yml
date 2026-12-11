@@ -115,13 +115,3 @@ welcome:
 locked:
   title: "現在ロック中"
   body: "ブロックリストがロックされているため、Focuser はブラウザの拡張機能ページを閉じたままにしています。ロックが終わると再び開けます。"
-
-intentionalOverride:
-  title: "一時解除"
-  minutes: "何分間解除しますか？"
-  continue: "続ける"
-  start: "一時解除を開始"
-  incorrect: "答えが一致しません。もう一度お試しください。"
-  invalidMinutes: "分数を正の整数で入力してください。"
-  unavailable: "一時解除できません。もう一度試すか、サイトに戻ってください。"
-  back: "サイトに戻る"

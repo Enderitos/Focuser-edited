@@ -63,7 +63,6 @@ beforeEach(() => {
   // own worker. Left there, an earlier worker would answer these events too.
   fakeBrowser.webNavigation.onCommitted.removeAllListeners();
   fakeBrowser.webNavigation.onHistoryStateUpdated.removeAllListeners();
-  fakeBrowser.alarms.onAlarm.removeAllListeners();
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -407,34 +406,4 @@ describe("time on a page under a shared allowance", () => {
 
     expect(ticks().filter((t) => t.shared_only)).toEqual([]);
   });
-});
-
-it("reblocks an open tab when a grant expires without a rules refresh", async () => {
-  const url = "https://www.youtube.com/watch?v=abc";
-  const now = 2_000_000;
-  const expiresAt = now + 30_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-  vi.spyOn(fakeBrowser.tabs, "query").mockResolvedValue([{ id: 7, url }] as never);
-  const fetched = await start({
-    ...RULES,
-    intentional_override: {
-      scopes: [{
-        rules: RULES,
-        shared_permits: null,
-        scheduled: false,
-        grants: [{ hostname: "youtube.com", expires_at: expiresAt }],
-      }],
-      allowance_domains: [],
-    },
-  });
-  expect(blockPages()).toHaveLength(0);
-
-  clock.mockReturnValue(expiresAt);
-  await fakeBrowser.alarms.onAlarm.trigger({
-    name: "focuser-override-expiry",
-    scheduledTime: expiresAt,
-    persistAcrossSessions: true,
-  });
-  await vi.waitFor(() => expect(blockPages()).toHaveLength(1));
-  expect(fetched.mock.calls.filter(([url]) => String(url).endsWith("/api/rules"))).toHaveLength(1);
 });

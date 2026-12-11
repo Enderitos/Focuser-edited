@@ -72,13 +72,16 @@ cargo clippy --workspace             # Lint
 
 ## Chrome and Firefox compatibility (mandatory)
 
-- Changes to website blocking, Intentional Override, blocked pages, Native
-  Messaging or extension communication must support both official extensions.
-  Preserve both extension identities, the Native Messaging manifests and the
-  existing connection mechanisms. Keep protocol additions backward compatible.
-- Use shared extension code by default. Account for differences in browser APIs,
-  background lifecycles and manifests. A browser-specific feature needs a
-  compatible implementation for the other browser.
+- The unmodified Chrome Web Store and Firefox Add-ons extensions are the
+  primary supported clients. New features should use the desktop and the
+  existing protocol first. Keep installation simple and preserve upstream
+  compatibility, extension IDs, manifests, and communication contracts.
+- Ordinary blocking compatibility and feature compatibility must be verified
+  separately. Users must not need developer mode, a custom extension, a
+  sideload, a temporary add-on, or an extension update from store maintainers.
+- Investigate desktop-side alternatives before proposing extension changes.
+  Report any unavoidable conflict and get explicit approval before proceeding.
+  A custom extension is a last resort.
 - Run extension typechecking and relevant compatibility tests, then build both
   packages with `npm run build` and `npm run build:firefox` in `extension/`.
   Report automated checks and live browser testing separately, naming the

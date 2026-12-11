@@ -510,5 +510,15 @@
   "intentional_override_question": "Pergunta",
   "intentional_override_answer": "Resposta correta",
   "intentional_override_keep_answer": "Deixe em branco para manter a resposta atual",
-  "intentional_override_protect_settings": "Bloquear configurações da exceção"
+  "intentional_override_protect_settings": "Bloquear configurações da exceção",
+  "override_website": "Site ou endereço completo",
+  "override_invalid_site": "Digite um endereço web válido.",
+  "override_incorrect": "A resposta não corresponde. Tente novamente.",
+  "override_invalid_duration": "Digite um número inteiro positivo de minutos.",
+  "override_unavailable": "Não há exceção disponível para este site. Se a regra for específica de uma página, digite o endereço completo.",
+  "override_granted": "Exceção concedida para esta lista. Volte ao navegador e recarregue a página, se necessário. Outras listas ainda podem bloquear o site.",
+  "override_minutes": "Duração em minutos",
+  "override_start": "Iniciar exceção",
+  "override_continue": "Continuar",
+  "override_confirm_site": "Confirmar site"
 }

@@ -125,13 +125,3 @@ welcome:
 locked:
   title: "Locked for now"
   body: "A block list is locked, so Focuser keeps the browser's extensions page closed. It opens again when the lock ends."
-
-intentionalOverride:
-  title: "Intentional Override"
-  minutes: "How many minutes?"
-  continue: "Continue"
-  start: "Start override"
-  incorrect: "That answer doesn’t match. Try again."
-  invalidMinutes: "Enter a positive whole number of minutes."
-  unavailable: "This override is unavailable. Try again or return to the site."
-  back: "Return to site"

@@ -16,7 +16,7 @@ use focuser_common::types::AppMatchType;
 use focuser_core::{BlockEngine, Database};
 use std::sync::Arc;
 use tauri::{
-    Manager,
+    Emitter, Manager,
     menu::{MenuBuilder, MenuItemBuilder},
     tray::TrayIconBuilder,
 };
@@ -164,6 +164,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             // Everything the application can do goes through one command.
             typed_commands::run_command,
+            typed_commands::take_website_override_offer,
+            typed_commands::website_override,
             // Native shims that need a Tauri handle or OS process access.
             native::pick_app_file,
             native::pick_import_file,
@@ -295,7 +297,9 @@ fn main() {
                         && let Some(window) = show_handle.get_webview_window("main")
                     {
                         let _ = window.show();
+                        let _ = window.unminimize();
                         let _ = window.set_focus();
+                        let _ = window.emit("website-override-offer", ());
                     }
 
                     // Apps a block closes in a few minutes (#65).

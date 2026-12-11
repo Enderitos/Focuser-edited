@@ -494,5 +494,15 @@
   "intentional_override_question": "質問",
   "intentional_override_answer": "正しい答え",
   "intentional_override_keep_answer": "現在の答えを保持するには空欄にしてください",
-  "intentional_override_protect_settings": "一時解除の設定をロック"
+  "intentional_override_protect_settings": "一時解除の設定をロック",
+  "override_website": "ウェブサイトまたは完全なアドレス",
+  "override_invalid_site": "有効なウェブアドレスを入力してください。",
+  "override_incorrect": "回答が一致しません。もう一度お試しください。",
+  "override_invalid_duration": "分数は正の整数で入力してください。",
+  "override_unavailable": "このサイトでは一時解除を利用できません。特定のページに適用されるルールの場合は、完全なアドレスを入力してください。",
+  "override_granted": "このリストで一時解除が有効になりました。ブラウザーに戻り、必要に応じて再読み込みしてください。他のリストで引き続きブロックされる場合があります。",
+  "override_minutes": "時間（分）",
+  "override_start": "一時解除を開始",
+  "override_continue": "続行",
+  "override_confirm_site": "ウェブサイトを確認"
 }

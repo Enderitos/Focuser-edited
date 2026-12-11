@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   canonicalHost,
   compile,
@@ -159,77 +159,6 @@ describe("match", () => {
   it("treats a domain rule as beating a keyword when both apply", () => {
     const r = rules({ blocked_domains: ["casino.test"], blocked_keywords: ["casino"] });
     expect(match(r, "casino.test", "https://casino.test/")?.reason).toBe("domain");
-  });
-});
-
-describe("intentional website overrides", () => {
-  const block: RuleSet = {
-    blocked_domains: ["example.com"],
-    blocked_keywords: [],
-    blocked_wildcards: [],
-    blocked_url_paths: [],
-    block_entire_internet: false,
-    allowed_domains: [],
-  };
-  const primary = {
-    rules: block,
-    shared_permits: null,
-    scheduled: false,
-    grants: [{ hostname: "example.com", expires_at: 2_000 }],
-  };
-  const secondary = {
-    rules: { ...block, blocked_domains: [], blocked_keywords: ["watch"] },
-    shared_permits: null,
-    scheduled: false,
-    grants: [],
-  };
-
-  it("opens only the authorized hostname and still applies independent lists", () => {
-    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
-    try {
-      const combined = compile({
-        ...block,
-        blocked_keywords: ["watch"],
-        intentional_override: { scopes: [primary, secondary], allowance_domains: [] },
-      });
-      expect(match(combined, "www.example.com", "https://www.example.com/")).toBeNull();
-      expect(match(combined, "mail.example.com", "https://mail.example.com/")?.reason).toBe("domain");
-      expect(match(combined, "example.com", "https://example.com/watch")?.reason).toBe("keyword");
-    } finally {
-      clock.mockRestore();
-    }
-  });
-
-  it("restores the old rules at expiry even without a new desktop response", () => {
-    const clock = vi.spyOn(Date, "now").mockReturnValue(1_999);
-    try {
-      const granted = compile({
-        ...block,
-        intentional_override: { scopes: [primary], allowance_domains: [] },
-      });
-      expect(match(granted, "example.com", "https://example.com/")).toBeNull();
-      clock.mockReturnValue(2_000);
-      expect(match(granted, "example.com", "https://example.com/")?.reason).toBe("domain");
-      expect(match(compile(block), "example.com", "https://example.com/")?.reason).toBe("domain");
-    } finally {
-      clock.mockRestore();
-    }
-  });
-
-  it("keeps an exhausted individual allowance blocking at the same time", () => {
-    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
-    try {
-      const combined = compile({
-        ...block,
-        intentional_override: {
-          scopes: [primary, { ...primary, grants: [], scheduled: true }],
-          allowance_domains: [],
-        },
-      });
-      expect(match(combined, "example.com", "https://example.com/")?.reason).toBe("domain");
-    } finally {
-      clock.mockRestore();
-    }
   });
 });
 

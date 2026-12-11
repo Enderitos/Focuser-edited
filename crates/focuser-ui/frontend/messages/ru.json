@@ -518,5 +518,15 @@
   "intentional_override_question": "Вопрос",
   "intentional_override_answer": "Правильный ответ",
   "intentional_override_keep_answer": "Оставьте пустым, чтобы сохранить текущий ответ",
-  "intentional_override_protect_settings": "Заблокировать настройки исключения"
+  "intentional_override_protect_settings": "Заблокировать настройки исключения",
+  "override_website": "Сайт или полный адрес",
+  "override_invalid_site": "Введите действительный веб-адрес.",
+  "override_incorrect": "Ответ не совпадает. Попробуйте ещё раз.",
+  "override_invalid_duration": "Введите положительное целое число минут.",
+  "override_unavailable": "Для этого сайта нет доступного исключения. Если правило относится к конкретной странице, введите полный адрес.",
+  "override_granted": "Исключение включено для этого списка. Вернитесь в браузер и при необходимости обновите страницу. Другие списки могут по-прежнему блокировать сайт.",
+  "override_minutes": "Длительность в минутах",
+  "override_start": "Включить исключение",
+  "override_continue": "Продолжить",
+  "override_confirm_site": "Подтвердить сайт"
 }

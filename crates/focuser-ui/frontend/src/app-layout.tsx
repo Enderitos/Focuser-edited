@@ -14,6 +14,7 @@ import { TitleBar } from "@/components/title-bar";
 import { AppIcon } from "@/components/ui/app-icon";
 import { LiveBadge } from "@/components/ui/badge";
 import { UpdatePill } from "@/components/update-pill";
+import { WebsiteOverride } from "@/components/website-override";
 import { usePomodoroStatus } from "@/lib/commands";
 import { formatCountdown } from "@/lib/duration";
 import { useApplySavedLanguage } from "@/lib/language";
@@ -110,6 +111,7 @@ function Sidebar() {
         <UpdatePill />
         <SessionPill />
       </div>
+      <WebsiteOverride />
     </nav>
   );
 }

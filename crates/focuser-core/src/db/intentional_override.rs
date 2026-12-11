@@ -1,33 +1,24 @@
 use super::Database;
-use crate::intentional_override::SiteGrant;
 use focuser_common::error::{FocuserError, Result};
 use focuser_common::types::{BlockList, EntityId, IntentionalOverride};
 use rusqlite::{OptionalExtension, params};
 use std::collections::HashMap;
 
 impl Database {
-    pub(crate) fn active_site_grants(&self, now: i64) -> Result<HashMap<String, Vec<SiteGrant>>> {
+    pub(crate) fn active_site_grants(&self, now: i64) -> Result<HashMap<String, Vec<String>>> {
         let conn = self
             .conn
             .lock()
             .map_err(|e| FocuserError::Database(e.to_string()))?;
         let mut stmt = conn
             .prepare(
-                "SELECT list_id, hostname, expires_at FROM intentional_overrides
+                "SELECT list_id, hostname FROM intentional_overrides
                  WHERE expires_at > ?1 ORDER BY list_id, hostname",
             )
             .map_err(db_error)?;
-        let mut grants: HashMap<String, Vec<SiteGrant>> = HashMap::new();
+        let mut grants: HashMap<String, Vec<String>> = HashMap::new();
         let rows = stmt
-            .query_map([now], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    SiteGrant {
-                        hostname: row.get(1)?,
-                        expires_at: row.get::<_, i64>(2)?,
-                    },
-                ))
-            })
+            .query_map([now], |row| Ok((row.get(0)?, row.get(1)?)))
             .map_err(db_error)?;
         for row in rows {
             let (list, grant) = row.map_err(db_error)?;

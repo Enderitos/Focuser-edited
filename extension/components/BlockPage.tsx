@@ -15,7 +15,7 @@ import {
   Target,
   X,
 } from "lucide-react";
-import { type ComponentType, Fragment, type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ComponentType, Fragment, type ReactNode, useCallback, useEffect } from "react";
 import { categoryInfo, messageFor, resolveCategory } from "@/lib/categories";
 import { type BlockContext, send } from "@/lib/messages";
 
@@ -67,18 +67,6 @@ export function BlockPage({ context }: { context: BlockContext }) {
   const message = messageFor(category, context.count, context.hostname);
   const accent = info.color;
   const long = context.hostname.length > LONG_HOSTNAME;
-  const [canOverride, setCanOverride] = useState(false);
-
-  useEffect(() => {
-    let mounted = true;
-    const options = context.intentionalOverride;
-    if (options) {
-      void send({ type: "override-available", channelUrl: options.channelUrl }).then((reply) => {
-        if (mounted) setCanOverride(reply?.ok === true);
-      });
-    }
-    return () => { mounted = false; };
-  }, [context.intentionalOverride]);
 
   const closeTab = useCallback(async () => {
     // A content script cannot close its own tab — `window.close()` only works
@@ -225,20 +213,6 @@ export function BlockPage({ context }: { context: BlockContext }) {
                 {i18n.t("block.closeTab")}
               </button>
             </div>
-            {canOverride && (
-              <button
-                type="button"
-                onClick={() =>
-                  void send({
-                    type: "open-override",
-                    channelUrl: context.intentionalOverride?.channelUrl,
-                  })
-                }
-                className="relative mt-4 rounded text-muted-foreground text-sm underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-primary"
-              >
-                {i18n.t("intentionalOverride.title")}
-              </button>
-            )}
           </article>
         </div>
 

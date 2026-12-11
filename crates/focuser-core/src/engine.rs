@@ -165,6 +165,15 @@ impl BlockEngine {
         extra_allowed_domains: &[String],
         spent_domains: &[String],
     ) -> ExtensionRuleSet {
+        self.compile_extension_rules_at(extra_allowed_domains, spent_domains, chrono::Local::now())
+    }
+
+    pub(crate) fn compile_extension_rules_at(
+        &self,
+        extra_allowed_domains: &[String],
+        spent_domains: &[String],
+        now: chrono::DateTime<chrono::Local>,
+    ) -> ExtensionRuleSet {
         let mut rules = ExtensionRuleSet::empty();
         rules.locked = self.locked_session.is_some()
             || self
@@ -173,7 +182,7 @@ impl BlockEngine {
                 .any(|l| l.is_modification_protected());
 
         for list in &self.cached_lists {
-            if !list.is_effectively_active() {
+            if !list.is_effectively_active_at(now) {
                 continue;
             }
 
@@ -266,10 +275,10 @@ impl BlockEngine {
         if self
             .cached_lists
             .iter()
-            .any(|l| crate::shared_allowance::occurrence(l, chrono::Local::now()).is_some())
+            .any(|l| crate::shared_allowance::occurrence(l, now).is_some())
         {
             rules.scopes = self
-                .website_scopes_at(chrono::Local::now())
+                .website_scopes_at(now)
                 .map(|(_, scope)| scope)
                 .collect();
             // Scoped matching keeps each list's exceptions to that list, so the
