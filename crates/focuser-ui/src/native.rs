@@ -134,12 +134,20 @@ pub async fn check_for_update(app: tauri::AppHandle) -> Result<serde_json::Value
             "available": true,
             "version": update.version,
             "body": update.body.unwrap_or_default(),
+            "manualInstall": cfg!(windows),
         })),
         Ok(None) => Ok(serde_json::json!({ "available": false })),
         Err(e) => Err(e.to_string()),
     }
 }
 
+#[cfg(windows)]
+#[tauri::command]
+pub async fn do_update() -> Result<(), String> {
+    Err("Windows updates require a verified Focuser Machine installer launched from an administrator-protected location.".into())
+}
+
+#[cfg(not(windows))]
 #[tauri::command]
 pub async fn do_update(app: tauri::AppHandle) -> Result<(), String> {
     let updater = app.updater_builder().build().map_err(|e| e.to_string())?;
@@ -159,11 +167,21 @@ pub async fn do_update(app: tauri::AppHandle) -> Result<(), String> {
 /// store page in the browser that actually needs it.
 #[tauri::command]
 pub fn open_browser_url(browser: String, url: String) -> Result<(), String> {
-    let exe_path = resolve_browser_exe(&browser);
-    std::process::Command::new(&exe_path)
+    #[cfg(windows)]
+    {
+        if !crate::is_extension_browser_destination(&browser, &url) {
+            return Err("Unrecognized browser or extension destination".into());
+        }
+        // The interactive shell, not this process, launches the browser.
+        let exe_path = resolve_browser_exe(&browser);
+        focuser_common::windows_shell::open_as_interactive_user(&exe_path, &url)
+            .map_err(|err| err.to_string())?;
+    }
+    #[cfg(not(windows))]
+    std::process::Command::new(&browser)
         .arg(&url)
         .spawn()
-        .map_err(|e| format!("Failed to open {browser} at {exe_path}: {e}"))?;
+        .map_err(|e| format!("Failed to open {browser}: {e}"))?;
     Ok(())
 }
 
@@ -193,7 +211,7 @@ fn resolve_browser_exe(browser: &str) -> String {
     );
     let wide_key: Vec<u16> = sub_key.encode_utf16().chain(std::iter::once(0)).collect();
 
-    for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
         let mut hkey = HKEY::default();
         let status =
             unsafe { RegOpenKeyExW(root, PCWSTR(wide_key.as_ptr()), 0, KEY_READ, &mut hkey) };
@@ -220,7 +238,10 @@ fn resolve_browser_exe(browser: &str) -> String {
         }
 
         if status.is_ok() && buf_len > 2 {
-            let wide_buf: Vec<u16> = buf[..buf_len as usize]
+            let Some(bytes) = buf.get(..buf_len as usize) else {
+                continue;
+            };
+            let wide_buf: Vec<u16> = bytes
                 .as_chunks::<2>()
                 .0
                 .iter()
@@ -231,7 +252,14 @@ fn resolve_browser_exe(browser: &str) -> String {
                 .position(|&c| c == 0)
                 .unwrap_or(wide_buf.len());
             let path = String::from_utf16_lossy(&wide_buf[..len]);
-            if !path.is_empty() && std::path::Path::new(&path).exists() {
+            let candidate = std::path::Path::new(&path);
+            if matches!(candidate.components().next(), Some(std::path::Component::Prefix(prefix))
+                if matches!(prefix.kind(), std::path::Prefix::Disk(_)))
+                && candidate.is_absolute()
+                && candidate
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            {
                 return path;
             }
         }
@@ -276,9 +304,4 @@ fn find_exe_in_user_dirs(exe_name: &str) -> Option<String> {
         .into_iter()
         .find(|p| p.exists())
         .map(|p| p.to_string_lossy().into_owned())
-}
-
-#[cfg(not(windows))]
-fn resolve_browser_exe(browser: &str) -> String {
-    browser.to_string()
 }

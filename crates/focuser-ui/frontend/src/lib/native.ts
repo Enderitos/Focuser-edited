@@ -56,6 +56,7 @@ export interface UpdateCheck {
   available: boolean;
   version?: string;
   body?: string;
+  manualInstall?: boolean;
 }
 
 export function checkForUpdate(): Promise<UpdateCheck> {

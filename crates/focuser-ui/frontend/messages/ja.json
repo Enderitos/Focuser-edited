@@ -504,5 +504,6 @@
   "override_minutes": "時間（分）",
   "override_start": "一時解除を開始",
   "override_continue": "続行",
-  "override_confirm_site": "ウェブサイトを確認"
+  "override_confirm_site": "ウェブサイトを確認",
+  "update_windows_manual": "Windows で更新するには、管理者が保護した場所に検証済みの Focuser Machine インストーラーが必要です。"
 }

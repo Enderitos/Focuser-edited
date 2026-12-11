@@ -504,5 +504,6 @@
   "override_minutes": "时长（分钟）",
   "override_start": "启用例外",
   "override_continue": "继续",
-  "override_confirm_site": "确认网站"
+  "override_confirm_site": "确认网站",
+  "update_windows_manual": "Windows 更新需要使用位于管理员保护目录中的已验证 Focuser Machine 安装程序。"
 }

@@ -528,5 +528,6 @@
   "override_minutes": "Длительность в минутах",
   "override_start": "Включить исключение",
   "override_continue": "Продолжить",
-  "override_confirm_site": "Подтвердить сайт"
+  "override_confirm_site": "Подтвердить сайт",
+  "update_windows_manual": "Для обновления в Windows нужен проверенный установщик Focuser Machine в защищённой администратором папке."
 }

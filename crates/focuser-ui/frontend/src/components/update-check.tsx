@@ -37,7 +37,9 @@ export function UpdateCheck() {
         </span>
       )}
 
-      {available ? (
+      {available && update.data?.manualInstall ? (
+        <span className="text-muted-foreground text-sm">{m.update_windows_manual()}</span>
+      ) : available ? (
         <Button size="sm" onClick={() => install.mutate()} disabled={install.isPending}>
           {install.isPending ? m.update_installing() : m.update_install_restart()}
         </Button>

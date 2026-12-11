@@ -150,7 +150,10 @@ mod imp {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     fn schtasks(args: &[&str]) -> Option<std::process::Output> {
-        Command::new("schtasks")
+        let directory = focuser_common::windows_paths::system_directory()
+            .map_err(|err| warn!("Could not locate Windows task scheduler: {err}"))
+            .ok()?;
+        Command::new(directory.join("schtasks.exe"))
             .args(args)
             .creation_flags(CREATE_NO_WINDOW)
             .output()

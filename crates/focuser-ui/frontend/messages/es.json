@@ -520,5 +520,6 @@
   "override_minutes": "Duración en minutos",
   "override_start": "Iniciar excepción",
   "override_continue": "Continuar",
-  "override_confirm_site": "Confirmar sitio web"
+  "override_confirm_site": "Confirmar sitio web",
+  "update_windows_manual": "Las actualizaciones de Windows requieren un instalador verificado de Focuser Machine en una ubicación protegida por el administrador."
 }

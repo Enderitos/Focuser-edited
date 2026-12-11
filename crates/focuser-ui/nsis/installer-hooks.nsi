@@ -7,11 +7,99 @@
 !include "StrFunc.nsh"
 ${StrRep}
 
+!macro FocuserRequireSuccess
+  Pop $0
+  ${If} $0 != 0
+    MessageBox MB_ICONSTOP "Focuser machine installation could not verify or update a protected Windows resource. See the installer details."
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+!macroend
+
+; Verify the fixed destination before extracting or starting any app code.
+; The System32 PowerShell command uses only fixed input and .NET APIs.
+!macro FocuserVerifyInstallPath
+  ${If} $INSTDIR != "$PROGRAMFILES64\Focuser Machine"
+    MessageBox MB_ICONSTOP "Focuser Machine must be installed in the default Program Files location."
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+  SetOutPath "$WINDIR\System32"
+  StrCpy $1 "$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
+  IfFileExists "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" 0 +2
+    StrCpy $1 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+  ; Mask: write/append/attributes, delete or delete-child, write DACL/owner,
+  ; and generic write/all. On the volume root, only replacement rights matter.
+  nsExec::ExecToLog `"$1" -NoP -NonI -C "$$ErrorActionPreference='Stop';$$s=[Security.Principal.SecurityIdentifier];$$t=@('S-1-5-18','S-1-5-32-544','S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464');function v($$f,$$m){if($$f.Attributes-band 1024){throw 'Reparse point'};$$a=$$f.GetAccessControl();if($$a.GetOwner($$s).Value-notin $$t){throw 'Unsafe owner'};foreach($$r in $$a.GetAccessRules(1,1,$$s)){if($$r.AccessControlType-eq 0-and !($$r.PropagationFlags-band 2)-and ($$r.FileSystemRights-band $$m)-and $$r.IdentityReference.Value-notin $$t){throw 'Unsafe ACL'}}};function walk($$d){v $$d 0x500D0156;if($$d-is [IO.DirectoryInfo]){foreach($$f in $$d.GetFileSystemInfos()){walk $$f}}};$$p=[IO.DirectoryInfo][Environment]::GetFolderPath('ProgramFiles');v $$p.Parent 0x500C0040;v $$p 0x500D0156;walk ([IO.DirectoryInfo]::new($$p.FullName+'\Focuser Machine'))"`
+  !insertmacro FocuserRequireSuccess
+!macroend
+
+!define FOCUSER_WEBVIEW_RUNTIME "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+
+!macro FocuserRegisterHost KEY NAME
+  ClearErrors
+  WriteRegStr HKLM "${KEY}" "" "$INSTDIR\native-messaging\${NAME}"
+  ${If} ${Errors}
+    MessageBox MB_ICONSTOP "Could not register Focuser native messaging."
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+!macroend
+
+!macro FocuserCheckHost KEY NAME
+  ReadRegStr $0 HKLM "${KEY}" ""
+  ${If} $0 != ""
+  ${AndIf} $0 != "$INSTDIR\native-messaging\${NAME}"
+    MessageBox MB_ICONSTOP "Another machine-wide Focuser native messaging host is registered."
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+!macroend
+
+!macro FocuserRemoveHost KEY NAME
+  ReadRegStr $0 HKLM "${KEY}" ""
+  ${If} $0 == "$INSTDIR\native-messaging\${NAME}"
+    DeleteRegValue HKLM "${KEY}" ""
+    DeleteRegKey /ifempty HKLM "${KEY}"
+  ${EndIf}
+!macroend
+
+!macro FocuserNativeHosts OPERATION
+  !insertmacro ${OPERATION} "Software\Google\Chrome\NativeMessagingHosts\com.focuser.native" "com.focuser.native.json"
+  !insertmacro ${OPERATION} "Software\Microsoft\Edge\NativeMessagingHosts\com.focuser.native" "com.focuser.native.json"
+  !insertmacro ${OPERATION} "Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.focuser.native" "com.focuser.native.json"
+  !insertmacro ${OPERATION} "Software\Mozilla\NativeMessagingHosts\com.focuser.native" "com.focuser.native.firefox.json"
+!macroend
+
+!macro NSIS_HOOK_PREINSTALL
+  !insertmacro FocuserVerifyInstallPath
+  SetRegView 64
+  ; The installer must not download and elevate a bootstrapper from temp.
+  ; Require the machine runtime before retiring any working startup task.
+  ReadRegStr $0 HKLM "${FOCUSER_WEBVIEW_RUNTIME}" "pv"
+  ${If} $0 == ""
+  ${OrIf} $0 == "0.0.0.0"
+    MessageBox MB_ICONSTOP "Install the Microsoft WebView2 Evergreen Runtime for all users before installing Focuser Machine."
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+  SetOutPath "$INSTDIR"
+  !insertmacro FocuserNativeHosts FocuserCheckHost
+  SetRegView 32
+  !insertmacro FocuserNativeHosts FocuserCheckHost
+  SetRegView 64
+  ; Use the new, verified package image to retire the task. Never invoke any
+  ; legacy binary, even when the older application is still present.
+  File /oname=focuser-migration.exe "${MAINBINARYSRCPATH}"
+  nsExec::ExecToLog '"$INSTDIR\focuser-migration.exe" --retire-startup-task'
+  Pop $0
+  Delete "$INSTDIR\focuser-migration.exe"
+  Push $0
+  !insertmacro FocuserRequireSuccess
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
-  ; Create a scheduled task that runs Focuser at logon with admin rights,
-  ; starting in the tray like the Run entry does. The binary is named after
-  ; the crate, not the product.
-  nsExec::ExecToLog 'schtasks /create /tn "Focuser" /tr "\"$INSTDIR\focuser-ui.exe\" --autostart" /sc onlogon /rl highest /f'
+  SetRegView 64
 
   ; ─── Register Native Messaging Host for browsers ──────────────────
 
@@ -19,58 +107,46 @@ ${StrRep}
   ${StrRep} $1 "$INSTDIR\focuser-native.exe" "\" "/"
 
   ; Write Chrome/Edge native messaging manifest
-  CreateDirectory "$LOCALAPPDATA\Focuser\native-messaging"
-  FileOpen $0 "$LOCALAPPDATA\Focuser\native-messaging\com.focuser.native.json" w
+  CreateDirectory "$INSTDIR\native-messaging"
+  FileOpen $0 "$INSTDIR\native-messaging\com.focuser.native.json" w
   FileWrite $0 '{"name":"com.focuser.native","description":"Focuser Native Messaging Host","path":"$1","type":"stdio","allowed_origins":["chrome-extension://kdkmjbjegdcjdlbciifigfkifookbppg/"]}'
   FileClose $0
 
   ; Write Firefox native messaging manifest
-  FileOpen $0 "$LOCALAPPDATA\Focuser\native-messaging\com.focuser.native.firefox.json" w
+  FileOpen $0 "$INSTDIR\native-messaging\com.focuser.native.firefox.json" w
   FileWrite $0 '{"name":"com.focuser.native","description":"Focuser Native Messaging Host","path":"$1","type":"stdio","allowed_extensions":["focuser@focuser-app"]}'
   FileClose $0
 
-  ; Chrome registry
-  WriteRegStr HKCU "Software\Google\Chrome\NativeMessagingHosts\com.focuser.native" "" "$LOCALAPPDATA\Focuser\native-messaging\com.focuser.native.json"
+  !insertmacro FocuserNativeHosts FocuserRegisterHost
+  SetRegView 32
+  !insertmacro FocuserNativeHosts FocuserRegisterHost
+  SetRegView 64
 
-  ; Edge registry
-  WriteRegStr HKCU "Software\Microsoft\Edge\NativeMessagingHosts\com.focuser.native" "" "$LOCALAPPDATA\Focuser\native-messaging\com.focuser.native.json"
-
-  ; Brave registry (uses Chrome path)
-  WriteRegStr HKCU "Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.focuser.native" "" "$LOCALAPPDATA\Focuser\native-messaging\com.focuser.native.json"
-
-  ; Firefox registry
-  WriteRegStr HKCU "Software\Mozilla\NativeMessagingHosts\com.focuser.native" "" "$LOCALAPPDATA\Focuser\native-messaging\com.focuser.native.firefox.json"
+  nsExec::ExecToLog '"$INSTDIR\focuser-ui.exe" --register-machine-startup'
+  !insertmacro FocuserRequireSuccess
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
-  ; Take Focuser's block out of the hosts file, or every site it blocked stays
-  ; blocked once Focuser is gone (#54). Not on an update: the new copy puts it
-  ; straight back. Tauri closes the running app only after this hook, and a
-  ; running copy would write the block again, so close it first.
+  SetRegView 64
+  !insertmacro FocuserVerifyInstallPath
+  SetOutPath "$INSTDIR"
+  nsExec::ExecToLog '"$INSTDIR\focuser-ui.exe" --retire-startup-task'
+  !insertmacro FocuserRequireSuccess
   ${If} $UpdateMode <> 1
-    !insertmacro CheckIfAppIsRunning "$INSTDIR\focuser-ui.exe" "Focuser"
+    !insertmacro CheckIfAppIsRunning "$INSTDIR\focuser-ui.exe" "Focuser Machine"
     nsExec::ExecToLog '"$INSTDIR\focuser-ui.exe" --remove-hosts-blocks'
-    Pop $0
-    ${If} $0 != 0
-      ; A per-user install uninstalls without admin rights, and the hosts
-      ; file needs them. Ask once, for this one step.
-      ExecShellWait "runas" "$INSTDIR\focuser-ui.exe" "--remove-hosts-blocks" SW_HIDE
-    ${EndIf}
+    !insertmacro FocuserRequireSuccess
   ${EndIf}
 
-  ; Remove the scheduled task on uninstall
-  nsExec::ExecToLog 'schtasks /delete /tn "Focuser" /f'
-
-  ; Remove native messaging registry keys
-  DeleteRegKey HKCU "Software\Google\Chrome\NativeMessagingHosts\com.focuser.native"
-  DeleteRegKey HKCU "Software\Microsoft\Edge\NativeMessagingHosts\com.focuser.native"
-  DeleteRegKey HKCU "Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.focuser.native"
-  DeleteRegKey HKCU "Software\Mozilla\NativeMessagingHosts\com.focuser.native"
+  !insertmacro FocuserNativeHosts FocuserRemoveHost
+  SetRegView 32
+  !insertmacro FocuserNativeHosts FocuserRemoveHost
+  SetRegView 64
 
   ; Remove native messaging manifests
-  Delete "$LOCALAPPDATA\Focuser\native-messaging\com.focuser.native.json"
-  Delete "$LOCALAPPDATA\Focuser\native-messaging\com.focuser.native.firefox.json"
-  RMDir "$LOCALAPPDATA\Focuser\native-messaging"
+  Delete "$INSTDIR\native-messaging\com.focuser.native.json"
+  Delete "$INSTDIR\native-messaging\com.focuser.native.firefox.json"
+  RMDir "$INSTDIR\native-messaging"
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL

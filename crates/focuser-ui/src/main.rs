@@ -6,6 +6,8 @@ mod blocker;
 mod closing;
 mod foreground_watcher;
 mod i18n;
+#[cfg(windows)]
+mod machine_install;
 mod native;
 mod sound;
 mod typed_commands;
@@ -85,17 +87,46 @@ fn main() {
         });
     }
 
+    #[cfg(windows)]
+    let elevated = match elevation_status() {
+        Ok(elevated) => elevated,
+        Err(error) => {
+            eprintln!("Could not determine the Windows process privileges: {error}");
+            std::process::exit(1);
+        }
+    };
+
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .init();
 
+    #[cfg(windows)]
+    if let Some(operation) = std::env::args().nth(1)
+        && matches!(
+            operation.as_str(),
+            "--retire-startup-task" | "--register-machine-startup"
+        )
+    {
+        std::process::exit(match machine_install::run(&operation) {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("{error}");
+                1
+            }
+        });
+    }
+
     // The uninstaller runs this before it removes the files. Without it every
     // site blocked through the hosts file stayed blocked once Focuser was
     // gone (#54). Before the database and the single-instance lock: nothing
     // else of the app may start.
     if std::env::args().any(|a| a == "--remove-hosts-blocks") {
+        #[cfg(windows)]
+        if !elevated || machine_install::require_machine_binary(false).is_err() {
+            std::process::exit(1);
+        }
         std::process::exit(match blocker::remove_hosts_blocks() {
             Ok(()) => 0,
             Err(e) => {
@@ -103,6 +134,14 @@ fn main() {
                 1
             }
         });
+    }
+
+    #[cfg(windows)]
+    if elevated {
+        if let Err(error) = machine_install::configure_elevated_webview() {
+            warn!(%error, "Refusing to start an elevated desktop without the machine installation");
+            std::process::exit(1);
+        }
     }
 
     info!("Focuser starting");
@@ -118,7 +157,7 @@ fn main() {
 
     #[cfg(windows)]
     {
-        if is_elevated() {
+        if elevated {
             info!("Running with admin privileges");
         } else {
             info!("Running without admin — hosts file blocking may not work");
@@ -421,6 +460,19 @@ fn browser_launch_cmd(browser_name: &str) -> &'static str {
         "Opera" => "opera",
         _ => "chrome",
     }
+}
+
+#[cfg(any(windows, test))]
+fn is_extension_browser_destination(browser: &str, url: &str) -> bool {
+    let name = match browser {
+        "firefox" => "Mozilla Firefox",
+        "chrome" => "Google Chrome",
+        "msedge" => "Microsoft Edge",
+        "brave" => "Brave Browser",
+        "opera" => "Opera",
+        _ => return false,
+    };
+    url == extension_store_url(name).0 || url == extension_settings_url(name)
 }
 
 /// Build JavaScript to inject a themed modal into the Focuser UI.
@@ -776,7 +828,7 @@ fn work_around_nvidia_webkit() {
 }
 
 #[cfg(windows)]
-fn is_elevated() -> bool {
+fn elevation_status() -> std::io::Result<bool> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::Security::{
         GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
@@ -785,9 +837,8 @@ fn is_elevated() -> bool {
 
     unsafe {
         let mut token = windows::Win32::Foundation::HANDLE::default();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
-            return false;
-        }
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)
+            .map_err(std::io::Error::other)?;
 
         let mut elevation = TOKEN_ELEVATION::default();
         let mut size = 0u32;
@@ -800,7 +851,8 @@ fn is_elevated() -> bool {
         );
 
         let _ = CloseHandle(token);
-        result.is_ok() && elevation.TokenIsElevated != 0
+        result.map_err(std::io::Error::other)?;
+        Ok(elevation.TokenIsElevated != 0)
     }
 }
 
@@ -988,4 +1040,27 @@ mod tests {
         assert_eq!(format_remaining(5400), "1 hour 30 min");
         assert_eq!(format_remaining(7200), "2 hours");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn browser_launch_accepts_only_matching_focuser_extension_destinations() {
+    assert!(is_extension_browser_destination(
+        "chrome",
+        extension_store_url("Google Chrome").0
+    ));
+    assert!(is_extension_browser_destination("firefox", "about:addons"));
+    assert!(!is_extension_browser_destination(
+        "firefox",
+        "chrome://extensions/"
+    ));
+    assert!(!is_extension_browser_destination("cmd.exe", "about:addons"));
+    assert!(!is_extension_browser_destination(
+        "chrome",
+        "file:///C:/untrusted.exe"
+    ));
+    assert!(!is_extension_browser_destination(
+        "chrome",
+        "https://example.com/"
+    ));
 }

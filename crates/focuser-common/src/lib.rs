@@ -15,3 +15,9 @@ pub mod uninstall;
 
 pub use error::{FocuserError, Result};
 pub use types::*;
+
+#[cfg(windows)]
+pub mod windows_paths;
+
+#[cfg(windows)]
+pub mod windows_shell;

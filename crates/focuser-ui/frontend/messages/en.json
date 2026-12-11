@@ -512,5 +512,6 @@
   "override_minutes": "Duration in minutes",
   "override_start": "Start override",
   "override_continue": "Continue",
-  "override_confirm_site": "Confirm website"
+  "override_confirm_site": "Confirm website",
+  "update_windows_manual": "Windows updates require a verified Focuser Machine installer in an administrator-protected location."
 }

@@ -520,5 +520,6 @@
   "override_minutes": "Durée en minutes",
   "override_start": "Activer la dérogation",
   "override_continue": "Continuer",
-  "override_confirm_site": "Confirmer le site web"
+  "override_confirm_site": "Confirmer le site web",
+  "update_windows_manual": "Les mises à jour Windows nécessitent un programme d’installation Focuser Machine vérifié dans un emplacement protégé par l’administrateur."
 }

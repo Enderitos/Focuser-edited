@@ -1,0 +1,13 @@
+{
+  "productName": "Focuser Machine",
+  "bundle": {
+    "targets": ["nsis"],
+    "windows": {
+      "allowDowngrades": false,
+      "webviewInstallMode": { "type": "skip" },
+      "nsis": {
+        "installMode": "perMachine"
+      }
+    }
+  }
+}

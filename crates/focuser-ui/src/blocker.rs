@@ -217,11 +217,16 @@ fn enforcement_settings(db: &focuser_core::db::Database) -> Enforcement {
 
 /// Apply blocks to the system hosts file.
 pub fn apply_hosts_blocks(domains: &[String]) -> Result<(), String> {
-    let path = hosts_path();
-    let content = std::fs::read_to_string(&path).map_err(|e| format!("Cannot read {path}: {e}"))?;
+    let path = hosts_path().map_err(|err| err.to_string())?;
+    let content = std::fs::read_to_string(&path)
+        .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
     let new_content = replace_section(&content, domains);
-    std::fs::write(&path, &new_content)
-        .map_err(|e| format!("Cannot write {path}: {e}. Run as administrator."))?;
+    std::fs::write(&path, &new_content).map_err(|e| {
+        format!(
+            "Cannot write {}: {e}. Run as administrator.",
+            path.display()
+        )
+    })?;
     flush_dns();
     info!(count = domains.len(), "Hosts file updated");
     Ok(())
@@ -229,11 +234,16 @@ pub fn apply_hosts_blocks(domains: &[String]) -> Result<(), String> {
 
 /// Remove all Focuser entries from hosts file.
 pub fn remove_hosts_blocks() -> Result<(), String> {
-    let path = hosts_path();
-    let content = std::fs::read_to_string(&path).map_err(|e| format!("Cannot read {path}: {e}"))?;
+    let path = hosts_path().map_err(|err| err.to_string())?;
+    let content = std::fs::read_to_string(&path)
+        .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
     let new_content = replace_section(&content, &[]);
-    std::fs::write(&path, &new_content)
-        .map_err(|e| format!("Cannot write {path}: {e}. Run as administrator."))?;
+    std::fs::write(&path, &new_content).map_err(|e| {
+        format!(
+            "Cannot write {}: {e}. Run as administrator.",
+            path.display()
+        )
+    })?;
     flush_dns();
     info!("Hosts file cleaned");
     Ok(())
@@ -244,9 +254,8 @@ pub fn remove_hosts_blocks() -> Result<(), String> {
 /// Opened for append and immediately dropped: that needs the same privileges
 /// as a real write but changes nothing, so it is safe to call on a timer.
 pub fn hosts_writable() -> bool {
-    std::fs::OpenOptions::new()
-        .append(true)
-        .open(hosts_path())
+    hosts_path()
+        .and_then(|path| std::fs::OpenOptions::new().append(true).open(path))
         .is_ok()
 }
 
@@ -255,7 +264,7 @@ pub fn hosts_writable() -> bool {
 static HOSTS_WRITE_FAILED: AtomicBool = AtomicBool::new(false);
 
 fn sync_hosts_file(domains: &[String]) {
-    let path = hosts_path();
+    let Ok(path) = hosts_path() else { return };
     let content = match std::fs::read_to_string(&path) {
         Ok(c) => c,
         Err(_) => return,
@@ -279,7 +288,7 @@ fn sync_hosts_file(domains: &[String]) {
             // this is the difference between blocking and only looking like it.
             if !HOSTS_WRITE_FAILED.swap(true, Ordering::Relaxed) {
                 warn!(
-                    path = %path,
+                    path = %path.display(),
                     error = %e,
                     "Cannot write the hosts file — website blocking will not take effect                      without the browser extension. Run Focuser as administrator."
                 );
@@ -631,18 +640,15 @@ fn is_browser_subprocess(cmdline: &str) -> bool {
     cmdline.contains("--type=") || cmdline.contains("-contentproc")
 }
 
-fn hosts_path() -> String {
+fn hosts_path() -> std::io::Result<std::path::PathBuf> {
     #[cfg(windows)]
     {
-        r"C:\Windows\System32\drivers\etc\hosts".into()
+        focuser_common::windows_paths::system_directory()
+            .map(|path| path.join(r"drivers\etc\hosts"))
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     {
-        "/etc/hosts".into()
-    }
-    #[cfg(target_os = "linux")]
-    {
-        "/etc/hosts".into()
+        Ok("/etc/hosts".into())
     }
 }
 
@@ -688,7 +694,11 @@ fn flush_dns() {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("ipconfig")
+        let Ok(directory) = focuser_common::windows_paths::system_directory() else {
+            warn!("Could not locate the Windows system directory for DNS cache flushing");
+            return;
+        };
+        let _ = std::process::Command::new(directory.join("ipconfig.exe"))
             .args(["/flushdns"])
             .creation_flags(0x08000000) // CREATE_NO_WINDOW
             .output();

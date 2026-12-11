@@ -504,5 +504,6 @@
   "override_minutes": "기간(분)",
   "override_start": "예외 시작",
   "override_continue": "계속",
-  "override_confirm_site": "웹사이트 확인"
+  "override_confirm_site": "웹사이트 확인",
+  "update_windows_manual": "Windows 업데이트에는 관리자가 보호하는 위치의 검증된 Focuser Machine 설치 프로그램이 필요합니다."
 }

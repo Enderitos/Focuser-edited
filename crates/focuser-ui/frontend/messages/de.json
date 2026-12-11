@@ -512,5 +512,6 @@
   "override_minutes": "Dauer in Minuten",
   "override_start": "Ausnahme starten",
   "override_continue": "Weiter",
-  "override_confirm_site": "Website bestätigen"
+  "override_confirm_site": "Website bestätigen",
+  "update_windows_manual": "Windows-Updates erfordern ein geprüftes Focuser-Machine-Installationsprogramm an einem administrativ geschützten Speicherort."
 }
