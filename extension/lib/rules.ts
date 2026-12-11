@@ -10,7 +10,11 @@
 
 /** The rule set exactly as the desktop app serves it. */
 export interface RuleSet {
-  scopes?: { rules: RuleSet; shared_permits: boolean | null; scheduled: boolean }[];
+  scopes?: ListScope[];
+  intentional_override?: {
+    scopes: (ListScope & { grants: SiteGrant[] })[];
+    allowance_domains: string[];
+  };
   blocked_domains: string[];
   blocked_keywords: string[];
   blocked_wildcards: string[];
@@ -28,9 +32,29 @@ export interface RuleSet {
   locked?: boolean;
 }
 
+interface ListScope {
+  rules: RuleSet;
+  shared_permits: boolean | null;
+  scheduled: boolean;
+}
+
+interface SiteGrant {
+  hostname: string;
+  expires_at: number;
+}
+
+interface CompiledScope {
+  rules: CompiledRules;
+  sharedPermits: boolean | null;
+  scheduled: boolean;
+  grants: Map<string, number>;
+}
+
 /** Rules with the hot paths pre-canonicalised, built once per rules update. */
 export interface CompiledRules {
-  scopes?: { rules: CompiledRules; sharedPermits: boolean | null; scheduled: boolean }[];
+  scopes?: CompiledScope[];
+  overrideScopes?: CompiledScope[];
+  overrideAllowances?: Set<string>;
   domains: Set<string>;
   keywords: string[];
   wildcards: string[];
@@ -157,11 +181,9 @@ export function matchHostWildcard(pattern: string, hostname: string): boolean {
 export function compile(rules: RuleSet | null): CompiledRules {
   if (!rules) return EMPTY_RULES;
   return {
-    scopes: rules.scopes?.map((s) => ({
-      rules: compile(s.rules),
-      sharedPermits: s.shared_permits,
-      scheduled: s.scheduled,
-    })),
+    scopes: rules.scopes?.map(compileScope),
+    overrideScopes: rules.intentional_override?.scopes.map(compileScope),
+    overrideAllowances: canonicalSet(rules.intentional_override?.allowance_domains),
     domains: canonicalSet(rules.blocked_domains),
     keywords: (rules.blocked_keywords ?? []).map((k) => k.toLowerCase()),
     wildcards: rules.blocked_wildcards ?? [],
@@ -172,6 +194,15 @@ export function compile(rules: RuleSet | null): CompiledRules {
     allowedPages: (rules.allowed_url_paths ?? []).flatMap(compilePage),
     allowances: canonicalSet(rules.allowance_domains),
     categories: rules.domain_categories ?? {},
+  };
+}
+
+function compileScope(scope: ListScope & { grants?: SiteGrant[] }): CompiledScope {
+  return {
+    rules: compile(scope.rules),
+    sharedPermits: scope.shared_permits,
+    scheduled: scope.scheduled,
+    grants: new Map(scope.grants?.map((grant) => [grant.hostname, grant.expires_at])),
   };
 }
 
@@ -230,24 +261,37 @@ export type BlockMatch =
  * Exceptions win over every rule, including "block the entire internet" —
  * an allowance that cannot be honoured is not an allowance.
  */
-export function match(rules: CompiledRules, hostname: string, url: string): BlockMatch | null {
+export function match(
+  rules: CompiledRules,
+  hostname: string,
+  url: string,
+  navigationHost = hostname,
+): BlockMatch | null {
   // Only web pages. A file opened from the computer is not the internet, even
   // with all of it blocked (#63).
   if (!/^https?:/i.test(url ?? "")) return null;
   const host = canonicalHost(hostname);
   const lowerUrl = (url ?? "").toLowerCase();
 
+  // Grants match a whole hostname exactly. Keep IPv6 identities intact and
+  // follow the app's usual treatment of www. and trailing dots.
+  const site = navigationHost.toLowerCase().replace(/\.+$/, "").replace(/^www\./, "");
+  const now = Date.now();
+  const granted = (scope: CompiledScope) => (scope.grants.get(site) ?? 0) > now;
+  const overrideScopes = rules.overrideScopes?.some(granted) ? rules.overrideScopes : undefined;
   // With scopes, each list brings its own exceptions. The flat ones are every
   // list's mixed together, for an extension older than this one, so only the
   // allowances are read from the top level here.
-  if (rules.scopes?.length) {
-    const applicable = rules.scopes
+  const scopes = overrideScopes ?? rules.scopes;
+  if (scopes?.length) {
+    const allowances = overrideScopes ? (rules.overrideAllowances ?? rules.allowances) : rules.allowances;
+    const applicable = scopes
       .map((s) => ({ ...s, hit: match(s.rules, hostname, url) }))
       .filter((s) => s.hit);
     const shared = applicable.some((s) => s.sharedPermits !== null);
     for (const scope of applicable) {
-      if (scope.sharedPermits === true) continue;
-      if (!shared && !scope.scheduled && setCovers(rules.allowances, hostname)) continue;
+      if (scope.sharedPermits === true || (overrideScopes && granted(scope))) continue;
+      if (!shared && !scope.scheduled && setCovers(allowances, hostname)) continue;
       return scope.hit;
     }
     return null;

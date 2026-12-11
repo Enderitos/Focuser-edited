@@ -66,15 +66,25 @@ cargo clippy --workspace             # Lint
    with the extension API on 17549
 5. **The CLI goes straight to the database** — no IPC, so it works in a shipped install
 6. **TypeScript types are generated from Rust** via tauri-specta; CI fails on drift
-7. **Extension-ready architecture** — browser extension support is deferred but the
-   integration points are built:
-   - `focuser-common/src/extension.rs` defines the full protocol (messages, rule sets, events)
-   - `BlockEngine::compile_extension_rules()` compiles active rules into extension format
-   - `BlockEngine::has_extension_only_rules()` detects when extension is needed
-   - IPC has `GetExtensionRules`, `ExtensionEvent`, `GetCapabilities` variants
-   - `BlockingCapabilities` tracks what blocking methods are available at runtime
-   - When extension is added: create `focuser-native` crate (Native Messaging host binary)
-     that bridges stdin/stdout JSON ↔ IPC, and the browser extension consumes `ExtensionRuleSet`
+7. **Shared browser extension** — WXT builds the official Chrome and Firefox
+   extensions from `extension/`. Both use the desktop loopback HTTP API on port
+   17549. The packaged legacy Native Messaging host has its own wire contract.
+
+## Chrome and Firefox compatibility (mandatory)
+
+- Changes to website blocking, Intentional Override, blocked pages, Native
+  Messaging or extension communication must support both official extensions.
+  Preserve both extension identities, the Native Messaging manifests and the
+  existing connection mechanisms. Keep protocol additions backward compatible.
+- Use shared extension code by default. Account for differences in browser APIs,
+  background lifecycles and manifests. A browser-specific feature needs a
+  compatible implementation for the other browser.
+- Run extension typechecking and relevant compatibility tests, then build both
+  packages with `npm run build` and `npm run build:firefox` in `extension/`.
+  Report automated checks and live browser testing separately, naming the
+  browsers and platforms actually tested.
+- If a change threatens either official extension, stop and report the conflict
+  before proceeding. Both browsers must retain support.
 
 ## Pre-commit Checks (MANDATORY)
 Before EVERY commit and push, run ALL three checks and ensure they pass:

@@ -115,3 +115,13 @@ welcome:
 locked:
   title: "暂时锁定"
   body: "有一个拦截清单处于锁定状态，因此 Focuser 会关闭浏览器的扩展程序页面。锁定结束后即可再次打开。"
+
+intentionalOverride:
+  title: "主动临时解除"
+  minutes: "要解除多少分钟？"
+  continue: "继续"
+  start: "开始临时解除"
+  incorrect: "答案不匹配，请重试。"
+  invalidMinutes: "请输入大于零的整数分钟数。"
+  unavailable: "暂时无法解除。请重试或返回网站。"
+  back: "返回网站"

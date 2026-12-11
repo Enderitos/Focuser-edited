@@ -286,6 +286,7 @@ pub fn take_browser_prompt() -> Option<BrowserPrompt> {
 }
 
 const API_PORT: u16 = 17549;
+const INTENTIONAL_OVERRIDE_PATH: &str = "/api/intentional-override";
 
 /// Start the API server. Runs forever — call from a spawned thread.
 pub fn run_api_server(state: Arc<AppState>) {
@@ -330,6 +331,8 @@ fn handle_request(mut stream: std::net::TcpStream, state: &AppState) {
     let mut content_length: usize = 0;
     let mut focuser_browser: Option<String> = None;
     let mut if_none_match: Option<String> = None;
+    let mut origin = None;
+    let mut json_request = false;
     let mut header = String::new();
     loop {
         header.clear();
@@ -349,6 +352,14 @@ fn handle_request(mut stream: std::net::TcpStream, state: &AppState) {
             && name.trim().eq_ignore_ascii_case("if-none-match")
         {
             if_none_match = Some(value.trim().to_string());
+        }
+        if let Some((name, value)) = header.split_once(':') {
+            if name.eq_ignore_ascii_case("origin") {
+                origin = Some(value.trim().to_string());
+            }
+            if name.eq_ignore_ascii_case("content-type") {
+                json_request = value.trim().eq_ignore_ascii_case("application/json");
+            }
         }
         // Case-insensitive header name match for X-Focuser-Browser
         if let Some(pos) = header.to_lowercase().find("x-focuser-browser:") {
@@ -381,7 +392,15 @@ fn handle_request(mut stream: std::net::TcpStream, state: &AppState) {
     let path = parts.get(1).copied().unwrap_or("");
 
     // Route
-    let (status, response_body) = route(method, path, &body, state);
+    // Require a non-simple POST and deny web origins even at preflight. The
+    // existing extension endpoints retain their original CORS behavior.
+    let (status, response_body) = if path == INTENTIONAL_OVERRIDE_PATH
+        && (!override_origin_allowed(origin.as_deref()) || (method == "POST" && !json_request))
+    {
+        ("403 Forbidden", r#"{"error":"forbidden"}"#.into())
+    } else {
+        route(method, path, &body, state)
+    };
     let mut extra = String::new();
     let (status, response_body) = if status.starts_with("302") {
         // A redirect carries where it goes in place of a body.
@@ -427,6 +446,12 @@ fn handle_request(mut stream: std::net::TcpStream, state: &AppState) {
     let _ = stream.flush();
 }
 
+fn override_origin_allowed(origin: Option<&str>) -> bool {
+    origin.is_none_or(|origin| {
+        origin.starts_with("chrome-extension://") || origin.starts_with("moz-extension://")
+    })
+}
+
 /// A tag for a response body. The same body always gets the same tag.
 fn content_tag(body: &str) -> String {
     use std::hash::{Hash, Hasher};
@@ -445,6 +470,7 @@ fn route(method: &str, path: &str, body: &str, state: &AppState) -> (&'static st
         ("GET", "/api/status") => api_status(state),
         ("GET", "/api/lists") => api_lists(state),
         ("GET", "/api/rules") => api_rules(state),
+        ("POST", INTENTIONAL_OVERRIDE_PATH) => api_intentional_override(body, state),
         ("POST", "/api/add-site") => api_add_site(body, state),
         ("POST", "/api/remove-site") => api_remove_site(body, state),
         ("POST", "/api/toggle-list") => api_toggle_list(body, state),
@@ -535,10 +561,8 @@ fn api_lists(state: &AppState) -> (&'static str, String) {
 fn api_rules(state: &AppState) -> (&'static str, String) {
     let eng = state.engine.lock().unwrap();
     let allowance_exceptions = state.allowance_exempt_domains(&eng);
-    let mut rules = eng.compile_extension_rules_with_allowances(
-        &allowance_exceptions,
-        &spent_domains(state, &eng),
-    );
+    let spent = spent_domains(state, &eng);
+    let mut rules = eng.compile_extension_rules_with_allowances(&allowance_exceptions, &spent);
     // `locked` only tells the extension to keep the extensions page shut, so
     // with that turned off it is never sent.
     rules.locked &= guards_extensions_page(eng.db());
@@ -555,6 +579,16 @@ fn api_rules(state: &AppState) -> (&'static str, String) {
 
     let mut response = serde_json::to_value(&rules).unwrap_or_default();
     if let Some(obj) = response.as_object_mut() {
+        match eng.intentional_override_scopes(&spent) {
+            Ok(Some(scopes)) => {
+                obj.insert(
+                    "intentional_override".into(),
+                    serde_json::json!({"scopes": scopes, "allowance_domains": allowance_exceptions}),
+                );
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, "Could not load website overrides"),
+        }
         obj.insert(
             "domain_categories".to_string(),
             serde_json::to_value(&domain_categories).unwrap_or_default(),
@@ -562,6 +596,32 @@ fn api_rules(state: &AppState) -> (&'static str, String) {
     }
 
     ("200 OK", response.to_string())
+}
+
+fn api_intentional_override(body: &str, state: &AppState) -> (&'static str, String) {
+    let Ok(request) = serde_json::from_str(body) else {
+        return ("400 Bad Request", r#"{"error":"invalid request"}"#.into());
+    };
+    let Ok(mut engine) = state.engine.lock() else {
+        return (
+            "500 Internal Server Error",
+            r#"{"error":"engine lock"}"#.into(),
+        );
+    };
+    let result = engine.refresh().and_then(|()| {
+        let allowances = state.allowance_exempt_domains(&engine);
+        engine.intentional_override(request, &allowances)
+    });
+    match result {
+        Ok(reply) => ("200 OK", serde_json::json!(reply).to_string()),
+        Err(error) => {
+            tracing::warn!(%error, "Could not answer intentional override request");
+            (
+                "500 Internal Server Error",
+                r#"{"error":"override unavailable"}"#.into(),
+            )
+        }
+    }
 }
 
 fn guards_extensions_page(db: &focuser_core::db::Database) -> bool {
@@ -1075,11 +1135,22 @@ mod tests {
     }
 
     fn request(addr: &str, method: &str, path: &str, body: Option<&str>) -> String {
+        request_from_origin(addr, method, path, body, None)
+    }
+
+    fn request_from_origin(
+        addr: &str,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+        origin: Option<&str>,
+    ) -> String {
         let mut stream = std::net::TcpStream::connect(addr).unwrap();
         let body = body.unwrap_or("");
+        let origin = origin.map_or_else(String::new, |value| format!("Origin: {value}\r\n"));
         let request = format!(
             "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
-             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+             {origin}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
         stream.write_all(request.as_bytes()).unwrap();
@@ -1106,6 +1177,80 @@ mod tests {
         let eng = state.engine.lock().unwrap();
         let allowances = eng.db().list_allowances().unwrap();
         eng.db().get_allowance_used_today(allowances[0].id).unwrap()
+    }
+
+    #[test]
+    fn override_is_an_additive_extension_api_and_does_not_send_answer_material() {
+        use focuser_common::extension::ExtensionRuleSet;
+        use focuser_common::types::IntentionalOverride;
+        use serde_json::{Value, json};
+
+        let mut list = BlockList::new("Intentional");
+        list.websites.push(WebsiteRule::domain("example.com"));
+        let answer_hash = IntentionalOverride::hash_answer("Reason").unwrap();
+        list.intentional_override = Some(IntentionalOverride {
+            enabled: true,
+            question: "Why open this?".into(),
+            answer_hash: answer_hash.clone(),
+        });
+        let state = ctx_with_extension(|db| db.create_block_list(&list).unwrap());
+        let addr = start(Arc::clone(&state));
+        let url = "https://example.com/watch";
+        let action_from = |origin: &str, body: Value| -> Value {
+            serde_json::from_str(&request_from_origin(
+                &addr,
+                "POST",
+                super::INTENTIONAL_OVERRIDE_PATH,
+                Some(&body.to_string()),
+                Some(origin),
+            ))
+            .unwrap()
+        };
+        let action = |body: Value| action_from("moz-extension://example", body);
+        let question = action(json!({"action":"question","url":url}));
+        assert_eq!(
+            action_from(
+                "chrome-extension://example",
+                json!({"action":"question","url":url})
+            ),
+            question
+        );
+        assert_eq!(
+            action_from(
+                "https://example.com",
+                json!({"action":"question","url":url})
+            ),
+            json!({"error":"forbidden"})
+        );
+        assert_eq!(question.as_object().unwrap().len(), 4);
+        assert_eq!(question["question"], "Why open this?");
+        let verified =
+            action(json!({"action":"answer","url":url,"list_id":list.id,"answer":"rEaSoN"}));
+        assert_eq!(verified["status"], "verified");
+        let granted = action(
+            json!({"action":"grant","url":url,"list_id":list.id,"ticket":verified["ticket"],"minutes":"1"}),
+        );
+        assert_eq!(granted["status"], "granted");
+        let wire = request(&addr, "GET", "/api/rules", None);
+        assert!(!wire.contains(&answer_hash));
+        assert!(!wire.contains("Why open this?"));
+        let reply: Value = serde_json::from_str(&wire).unwrap();
+        assert_eq!(
+            reply["intentional_override"]["scopes"][0]["grants"][0]["hostname"],
+            "example.com"
+        );
+        // An old HTTP or Native Messaging rule consumer deserializes the old
+        // shape and still blocks the domain. The native envelope stays intact.
+        let legacy: ExtensionRuleSet = serde_json::from_str(&wire).unwrap();
+        assert!(
+            legacy
+                .blocked_domains
+                .iter()
+                .any(|host| host == "example.com")
+        );
+        assert!(legacy.allowed_domains.is_empty());
+        let legacy_wire = serde_json::to_value(&legacy).unwrap();
+        assert!(legacy_wire.get("intentional_override").is_none());
     }
 
     #[test]

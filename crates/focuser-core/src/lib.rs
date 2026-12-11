@@ -1,6 +1,7 @@
 pub mod allowance;
 pub mod db;
 pub mod engine;
+pub mod intentional_override;
 pub mod pomodoro;
 pub mod shared_allowance;
 

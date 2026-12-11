@@ -35,6 +35,10 @@ pub struct BlockList {
     /// Optional shared budget per merged weekly schedule occurrence.
     #[serde(default)]
     pub shared_allowance: Option<crate::allowance::SharedAllowanceConfig>,
+    #[serde(default)]
+    pub intentional_override: Option<IntentionalOverride>,
+    #[serde(default)]
+    pub intentional_override_protection: Option<Box<IntentionalOverrideProtection>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -56,9 +60,50 @@ impl BlockList {
             schedule_unlocked_until: None,
             breaks: None,
             shared_allowance: None,
+            intentional_override: None,
+            intentional_override_protection: None,
             created_at: now,
             updated_at: now,
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct IntentionalOverride {
+    pub enabled: bool,
+    pub question: String,
+    /// Uses the same salted password hash as the native lock.
+    pub answer_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct IntentionalOverrideProtection {
+    pub id: EntityId,
+    pub protection: Protection,
+    pub lock: Option<Lock>,
+}
+
+impl IntentionalOverrideProtection {
+    pub fn is_active(&self) -> bool {
+        self.protection.is_active() && (self.protection.expires_at.is_some() || self.lock.is_some())
+    }
+}
+
+impl IntentionalOverride {
+    pub fn hash_answer(answer: &str) -> Result<String, FocuserError> {
+        let Lock::Password { hash } = Lock::password(&answer.trim().to_lowercase())? else {
+            return Err(FocuserError::PasswordHash(
+                "expected a password hash".into(),
+            ));
+        };
+        Ok(hash)
+    }
+
+    pub fn accepts(&self, answer: &str) -> bool {
+        Lock::Password {
+            hash: self.answer_hash.clone(),
+        }
+        .verify_password(&answer.trim().to_lowercase())
     }
 }
 
@@ -72,6 +117,10 @@ impl BlockList {
     /// - If schedule has no time slots → always active when enabled
     /// - If schedule has time slots → active only when current time matches a slot
     pub fn is_effectively_active(&self) -> bool {
+        self.is_effectively_active_at(chrono::Local::now())
+    }
+
+    pub fn is_effectively_active_at<T: chrono::TimeZone>(&self, now: DateTime<T>) -> bool {
         if !self.enabled {
             return false;
         }
@@ -81,7 +130,7 @@ impl BlockList {
                 if schedule.time_slots.is_empty() {
                     true
                 } else {
-                    schedule.is_active_now()
+                    schedule.active_period_at(now).is_some()
                 }
             }
         }

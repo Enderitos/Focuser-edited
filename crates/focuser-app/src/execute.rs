@@ -60,6 +60,8 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
             list.scheduled_protection = stored.scheduled_protection;
             list.schedule_unlocked_until = stored.schedule_unlocked_until;
             list.shared_allowance = stored.shared_allowance;
+            list.intentional_override = stored.intentional_override;
+            list.intentional_override_protection = stored.intentional_override_protection;
             list.reconcile_schedule_bypass();
 
             engine.db().update_block_list(&list)?;
@@ -70,7 +72,18 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
 
         Command::DeleteBlockList { id } => {
             ensure_unprotected(&engine, id)?;
+            let list = engine.db().get_block_list(id)?;
+            if list
+                .intentional_override_protection
+                .as_ref()
+                .is_some_and(|p| p.is_active())
+            {
+                return Err(CommandError::Protected);
+            }
             engine.db().delete_block_list(id)?;
+            if let Some(scope) = list.intentional_override_protection {
+                let _ = engine.db().take_unlock_challenge(scope.id);
+            }
             // Best-effort: an orphaned challenge row (protection expired
             // without ever being unlocked) would otherwise linger forever.
             let _ = engine.db().take_unlock_challenge(id);
@@ -96,6 +109,49 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
             engine.db().update_block_list(&list)?;
             engine.refresh()?;
             ctx.sync_hosts(&engine);
+            Ok(CommandResult::Unit)
+        }
+
+        Command::SetIntentionalOverride {
+            list_id,
+            enabled,
+            question,
+            answer,
+        } => {
+            ensure_unprotected(&engine, list_id)?;
+            let mut list = engine.db().get_block_list(list_id)?;
+            if list
+                .intentional_override_protection
+                .as_ref()
+                .is_some_and(|p| p.is_active())
+            {
+                return Err(CommandError::Protected);
+            }
+            let question = question.trim();
+            if question.is_empty() {
+                return Err(CommandError::Validation("enter a question".into()));
+            }
+            let answer_hash = match answer {
+                Some(answer) if !answer.trim().is_empty() => {
+                    focuser_common::types::IntentionalOverride::hash_answer(&answer)?
+                }
+                None => list
+                    .intentional_override
+                    .as_ref()
+                    .map(|config| config.answer_hash.clone())
+                    .ok_or_else(|| CommandError::Validation("enter a correct answer".into()))?,
+                Some(_) => {
+                    return Err(CommandError::Validation("enter a correct answer".into()));
+                }
+            };
+            list.intentional_override = Some(focuser_common::types::IntentionalOverride {
+                enabled,
+                question: question.into(),
+                answer_hash,
+            });
+            list.updated_at = chrono::Utc::now();
+            engine.db().update_block_list(&list)?;
+            engine.refresh()?;
             Ok(CommandResult::Unit)
         }
 
@@ -314,17 +370,7 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
             prevent_modification,
             lock,
         } => {
-            if duration_minutes == Some(0) {
-                return Err(CommandError::Validation(
-                    "protection duration must be at least 1 minute".into(),
-                ));
-            }
-            if duration_minutes.is_none() && lock.is_none() {
-                return Err(CommandError::Validation(
-                    "a lock with no end needs an unlock method".into(),
-                ));
-            }
-
+            validate_protection_duration(duration_minutes, lock.as_ref())?;
             let lock = prepare_lock(lock)?;
 
             let mut list = engine.db().get_block_list(list_id)?;
@@ -445,6 +491,60 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
             Ok(CommandResult::ProtectionStatus(infos))
         }
 
+        Command::ProtectIntentionalOverride {
+            list_id,
+            duration_minutes,
+            lock,
+        } => {
+            ensure_unprotected(&engine, list_id)?;
+            let mut list = engine.db().get_block_list(list_id)?;
+            let previous = list.intentional_override_protection.as_ref();
+            if previous.is_some_and(|p| p.is_active()) {
+                return Err(CommandError::Protected);
+            }
+            validate_protection_duration(duration_minutes, lock.as_ref())?;
+            let lock = prepare_lock(lock)?;
+            if let Some(previous) = previous {
+                engine.db().take_unlock_challenge(previous.id)?;
+            }
+            let now = chrono::Utc::now();
+            list.intentional_override_protection = Some(Box::new(
+                focuser_common::types::IntentionalOverrideProtection {
+                    id: focuser_common::types::new_id(),
+                    protection: Protection {
+                        started_at: now,
+                        expires_at: duration_minutes
+                            .map(|minutes| now + chrono::Duration::minutes(i64::from(minutes))),
+                        prevent_modification: true,
+                        prevent_service_stop: false,
+                        prevent_uninstall: false,
+                    },
+                    lock,
+                },
+            ));
+            list.updated_at = now;
+            engine.db().update_block_list(&list)?;
+            engine.refresh()?;
+            Ok(CommandResult::Unit)
+        }
+
+        Command::RequestIntentionalOverrideUnlockChallenge { list_id } => {
+            let list = engine.db().get_block_list(list_id)?;
+            let scope = active_override_protection(&list)?;
+            request_native_challenge(engine.db(), scope.id, scope.lock.as_ref())
+        }
+
+        Command::UnlockIntentionalOverride { list_id, response } => {
+            let mut list = engine.db().get_block_list(list_id)?;
+            let scope = active_override_protection(&list)?;
+            verify_native_unlock(engine.db(), scope.id, scope.lock.as_ref(), &response)?;
+            list.intentional_override_protection = None;
+            list.updated_at = chrono::Utc::now();
+            engine.db().update_block_list(&list)?;
+            engine.refresh()?;
+            Ok(CommandResult::Unit)
+        }
+
         Command::RequestUnlockChallenge { list_id } => {
             // Goes straight to the database rather than through `mutate_list`:
             // that helper's protection guard would refuse this exact call, since
@@ -455,18 +555,7 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
                     "this block list has no active protection to unlock".into(),
                 ));
             }
-            let fresh = match list.effective_lock() {
-                Some(Lock::RandomText { length }) => Lock::random_text_of_length(*length),
-                Some(Lock::Password { .. }) => {
-                    return Err(CommandError::Validation(
-                        "this list is locked with a password, not a typing challenge".into(),
-                    ));
-                }
-                None => return Err(CommandError::Protected),
-            };
-
-            let challenge = engine.db().issue_unlock_challenge(list_id, &fresh)?;
-            Ok(CommandResult::Text(challenge))
+            request_native_challenge(engine.db(), list_id, list.effective_lock())
         }
 
         Command::UnlockProtection { list_id, response } => {
@@ -477,29 +566,7 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
                 ));
             }
 
-            // A password is checked exactly as typed, the way it was hashed.
-            let verified = match list.effective_lock() {
-                Some(lock @ Lock::Password { .. }) => lock.verify_password(&response),
-                Some(Lock::RandomText { length }) => {
-                    // Consumed unconditionally: right or wrong, this challenge
-                    // is spent, so a wrong guess cannot be retried against it
-                    // and a right one cannot be replayed. A text of another
-                    // length was issued for the list's other lock.
-                    engine
-                        .db()
-                        .take_unlock_challenge(list_id)?
-                        .is_some_and(|issued| {
-                            issued.len() == Lock::challenge_len(*length)
-                                && issued == response.trim()
-                        })
-                }
-                // No lock means no early unlock — the only way out is to wait.
-                None => return Err(CommandError::Protected),
-            };
-
-            if !verified {
-                return Err(CommandError::WrongUnlockResponse);
-            }
+            verify_native_unlock(engine.db(), list_id, list.effective_lock(), &response)?;
 
             // End the manual commitment, or bypass this scheduled occurrence.
             // Neither action disables blocking. Independent overlapping manual
@@ -776,26 +843,31 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
 
             ensure_nothing_protected(&engine)?;
 
+            if engine.block_lists().iter().any(|list| {
+                list.intentional_override_protection
+                    .as_ref()
+                    .is_some_and(|p| p.is_active())
+            }) {
+                return Err(CommandError::Protected);
+            }
             for list in &document.block_lists {
                 if let Some(config) = &list.shared_allowance {
                     config.validate().map_err(CommandError::Validation)?;
                 }
             }
-            for id in engine
-                .block_lists()
-                .iter()
-                .map(|l| l.id)
-                .collect::<Vec<_>>()
-            {
-                engine.db().delete_block_list(id)?;
-                // Same reasoning as `DeleteBlockList`: an orphaned challenge
-                // row for a list that no longer exists would otherwise
-                // linger forever.
-                let _ = engine.db().take_unlock_challenge(id);
+            for list in engine.block_lists() {
+                engine.db().delete_block_list(list.id)?;
+                let _ = engine.db().take_unlock_challenge(list.id);
+                if let Some(scope) = &list.intentional_override_protection {
+                    let _ = engine.db().take_unlock_challenge(scope.id);
+                }
             }
             for list in &document.block_lists {
                 let mut list = list.clone();
                 list.schedule_unlocked_until = None;
+                if let Some(scope) = &mut list.intentional_override_protection {
+                    scope.id = focuser_common::types::new_id();
+                }
                 engine.db().create_block_list(&list)?;
             }
 
@@ -806,6 +878,13 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
 
         Command::DeleteAllData => {
             ensure_nothing_protected(&engine)?;
+            if engine.block_lists().iter().any(|list| {
+                list.intentional_override_protection
+                    .as_ref()
+                    .is_some_and(|p| p.is_active())
+            }) {
+                return Err(CommandError::Protected);
+            }
             engine.db().delete_all_data()?;
             engine.refresh()?;
             // Nothing is blocked any more, so clear the hosts file outright.
@@ -914,6 +993,83 @@ fn ensure_focus_unlocked(engine: &BlockEngine) -> CommandOutcome<()> {
         Some(_) => Err(CommandError::Protected),
         None => Ok(()),
     }
+}
+
+fn active_override_protection(
+    list: &BlockList,
+) -> CommandOutcome<&focuser_common::types::IntentionalOverrideProtection> {
+    list.intentional_override_protection
+        .as_deref()
+        .filter(|p| p.is_active())
+        .ok_or_else(|| {
+            CommandError::Validation("override settings have no active protection".into())
+        })
+}
+
+fn validate_protection_duration(
+    duration_minutes: Option<u32>,
+    lock: Option<&LockSetup>,
+) -> CommandOutcome<()> {
+    if duration_minutes == Some(0) {
+        return Err(CommandError::Validation(
+            "protection duration must be at least 1 minute".into(),
+        ));
+    }
+    if duration_minutes.is_none() && lock.is_none() {
+        return Err(CommandError::Validation(
+            "a lock with no end needs an unlock method".into(),
+        ));
+    }
+
+    Ok(())
+}
+
+fn request_native_challenge(
+    db: &focuser_core::Database,
+    id: EntityId,
+    lock: Option<&Lock>,
+) -> CommandOutcome<CommandResult> {
+    let fresh = match lock {
+        Some(Lock::RandomText { length }) => Lock::random_text_of_length(*length),
+        Some(Lock::Password { .. }) => {
+            return Err(CommandError::Validation(
+                "this list is locked with a password, not a typing challenge".into(),
+            ));
+        }
+        None => return Err(CommandError::Protected),
+    };
+
+    let challenge = db.issue_unlock_challenge(id, &fresh)?;
+    Ok(CommandResult::Text(challenge))
+}
+
+fn verify_native_unlock(
+    db: &focuser_core::Database,
+    id: EntityId,
+    lock: Option<&Lock>,
+    response: &str,
+) -> CommandOutcome<()> {
+    // A password is checked exactly as typed, the way it was hashed.
+    let verified = match lock {
+        Some(lock @ Lock::Password { .. }) => lock.verify_password(response),
+        Some(Lock::RandomText { length }) => {
+            // Consumed unconditionally: right or wrong, this challenge
+            // is spent, so a wrong guess cannot be retried against it
+            // and a right one cannot be replayed. A text of another
+            // length was issued for the list's other lock.
+            db.take_unlock_challenge(id)?.is_some_and(|issued| {
+                issued.len() == Lock::challenge_len(*length) && issued == response.trim()
+            })
+        }
+        // No lock means no early unlock — the only way out is to wait.
+        None => return Err(CommandError::Protected),
+    };
+
+    if !verified {
+        return Err(CommandError::WrongUnlockResponse);
+    }
+
+    Ok(())
 }
 
 /// Wholesale operations cannot replace or disable a protected list.
@@ -1724,6 +1880,193 @@ mod tests {
 
     fn protect(ctx: &AppContext, id: EntityId) -> CommandOutcome<CommandResult> {
         protect_with_lock(ctx, id, None)
+    }
+
+    #[test]
+    fn protected_list_rejects_override_settings_but_still_accepts_its_answer() {
+        let ctx = ctx();
+        let id = create(&ctx, "Committed").id;
+        let configure = |enabled, question: &str, answer: Option<String>| {
+            execute(
+                &ctx,
+                Command::SetIntentionalOverride {
+                    list_id: id,
+                    enabled,
+                    question: question.into(),
+                    answer,
+                },
+            )
+        };
+        configure(true, "Why?", Some("Reading".into())).unwrap();
+        execute(
+            &ctx,
+            Command::AddWebsiteRule {
+                list_id: id,
+                rule: WebsiteMatchType::Domain("example.com".into()),
+            },
+        )
+        .unwrap();
+        protect(&ctx, id).unwrap();
+        assert_eq!(
+            configure(false, "Why?", None).unwrap_err().code(),
+            "protected"
+        );
+        assert_eq!(
+            configure(true, "New question", Some("Another answer".into()))
+                .unwrap_err()
+                .code(),
+            "protected"
+        );
+        let mut engine = ctx.engine.lock().unwrap();
+        let request = serde_json::from_value(serde_json::json!({
+            "url": "https://example.com/",
+            "action": "answer",
+            "list_id": id,
+            "answer": "reading"
+        }))
+        .unwrap();
+        assert!(matches!(
+            engine.intentional_override(request, &[]).unwrap(),
+            focuser_core::intentional_override::OverrideReply::Verified { .. }
+        ));
+    }
+
+    #[test]
+    fn scoped_override_lock_blocks_settings_and_uses_its_own_native_challenge() {
+        let ctx = ctx();
+        let id = create(&ctx, "Scoped").id;
+        let configure = |enabled| Command::SetIntentionalOverride {
+            list_id: id,
+            enabled,
+            question: "Why?".into(),
+            answer: Some("Reading".into()),
+        };
+        execute(&ctx, configure(true)).unwrap();
+        execute(
+            &ctx,
+            Command::AddWebsiteRule {
+                list_id: id,
+                rule: WebsiteMatchType::Domain("example.com".into()),
+            },
+        )
+        .unwrap();
+        let protect_scope = || Command::ProtectIntentionalOverride {
+            list_id: id,
+            duration_minutes: None,
+            lock: Some(LockSetup::RandomText { length: 20 }),
+        };
+        execute(&ctx, protect_scope()).unwrap();
+        assert_eq!(
+            execute(&ctx, configure(false)).unwrap_err().code(),
+            "protected"
+        );
+        assert_eq!(
+            execute(&ctx, configure(true)).unwrap_err().code(),
+            "protected"
+        );
+        assert_eq!(
+            execute(&ctx, protect_scope()).unwrap_err().code(),
+            "protected"
+        );
+        assert_eq!(
+            execute(&ctx, Command::DeleteBlockList { id })
+                .unwrap_err()
+                .code(),
+            "protected"
+        );
+        assert_eq!(
+            execute(&ctx, Command::DeleteAllData).unwrap_err().code(),
+            "protected"
+        );
+        let mut replacement = lists(&ctx).remove(0);
+        replacement.intentional_override = None;
+        replacement.intentional_override_protection = None;
+        execute(
+            &ctx,
+            Command::UpdateBlockList {
+                list: Box::new(replacement),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            execute(&ctx, configure(false)).unwrap_err().code(),
+            "protected"
+        );
+
+        {
+            let mut engine = ctx.engine.lock().unwrap();
+            let request = |body| serde_json::from_value(body).unwrap();
+            let focuser_core::intentional_override::OverrideReply::Verified { ticket } = engine
+                .intentional_override(
+                    request(serde_json::json!({
+                        "url": "https://example.com/",
+                        "action": "answer",
+                        "list_id": id,
+                        "answer": "reading"
+                    })),
+                    &[],
+                )
+                .unwrap()
+            else {
+                panic!("the scoped lock must allow answering")
+            };
+            assert!(matches!(
+                engine
+                    .intentional_override(
+                        request(serde_json::json!({
+                            "url": "https://example.com/",
+                            "action": "grant",
+                            "list_id": id,
+                            "ticket": ticket,
+                            "minutes": "50000"
+                        })),
+                        &[]
+                    )
+                    .unwrap(),
+                focuser_core::intentional_override::OverrideReply::Granted
+            ));
+        }
+
+        protect_with_lock(&ctx, id, Some(LockSetup::RandomText { length: 20 })).unwrap();
+        let native = text(execute(&ctx, Command::RequestUnlockChallenge { list_id: id }).unwrap());
+        assert!(matches!(
+            execute(
+                &ctx,
+                Command::UnlockIntentionalOverride {
+                    list_id: id,
+                    response: native.clone()
+                }
+            ),
+            Err(CommandError::WrongUnlockResponse)
+        ));
+        let scoped = text(
+            execute(
+                &ctx,
+                Command::RequestIntentionalOverrideUnlockChallenge { list_id: id },
+            )
+            .unwrap(),
+        );
+        execute(
+            &ctx,
+            Command::UnlockIntentionalOverride {
+                list_id: id,
+                response: scoped,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            execute(&ctx, configure(false)).unwrap_err().code(),
+            "protected"
+        );
+        execute(
+            &ctx,
+            Command::UnlockProtection {
+                list_id: id,
+                response: native,
+            },
+        )
+        .unwrap();
+        execute(&ctx, configure(false)).unwrap();
     }
 
     fn protect_with_lock(

@@ -1,4 +1,5 @@
 mod allowance;
+mod intentional_override;
 mod migrations;
 mod pomodoro;
 
@@ -98,6 +99,13 @@ impl Database {
                 _ => FocuserError::Database(e.to_string()),
             })?;
         let old: BlockList = serde_json::from_str(&old_json)?;
+        if old.intentional_override != list.intentional_override {
+            tx.execute(
+                "DELETE FROM intentional_overrides WHERE list_id = ?1",
+                [list.id.to_string()],
+            )
+            .map_err(|e| FocuserError::Database(e.to_string()))?;
+        }
         crate::shared_allowance::schedule_edited(&tx, &old, list, now)?;
         let json = serde_json::to_string(list)?;
         let rows = tx

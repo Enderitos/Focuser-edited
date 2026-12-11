@@ -115,3 +115,13 @@ welcome:
 locked:
   title: "Vorerst gesperrt"
   body: "Eine Sperrliste ist gesperrt, deshalb hält Focuser die Erweiterungsseite des Browsers geschlossen. Sie öffnet sich wieder, wenn die Sperre endet."
+
+intentionalOverride:
+  title: "Bewusste Ausnahme"
+  minutes: "Wie viele Minuten?"
+  continue: "Weiter"
+  start: "Ausnahme starten"
+  incorrect: "Die Antwort stimmt nicht. Versuche es erneut."
+  invalidMinutes: "Gib eine positive ganze Anzahl an Minuten ein."
+  unavailable: "Diese Ausnahme ist nicht verfügbar. Versuche es erneut oder kehre zur Website zurück."
+  back: "Zurück zur Website"

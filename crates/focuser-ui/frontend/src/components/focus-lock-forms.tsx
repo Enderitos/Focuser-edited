@@ -37,38 +37,49 @@ interface LockDialogProps {
   list: BlockList;
   open: boolean;
   onClose: () => void;
+  overrideOnly?: boolean;
 }
 
 /** Lock a list on for a set time, whatever its schedule says. */
-export function ProtectDialog({ list, open, onClose }: LockDialogProps) {
+export function ProtectDialog({ list, open, onClose, overrideOnly }: LockDialogProps) {
   return (
     <Dialog
       open={open}
       onClose={onClose}
-      title={m.lists_lock_dialog_title({ name: list.name })}
+      title={m.lists_lock_dialog_title({
+        name: overrideOnly ? m.intentional_override_title() : list.name,
+      })}
       icon={<Lock aria-hidden className="text-warning" />}
     >
-      <ProtectForm list={list} onDone={onClose} />
+      <ProtectForm list={list} onDone={onClose} overrideOnly={overrideOnly} />
     </Dialog>
   );
 }
 
 /** End the lock that is running on a list, by its password or its random text. */
-export function UnlockDialog({ list, open, onClose }: LockDialogProps) {
+export function UnlockDialog({ list, open, onClose, overrideOnly }: LockDialogProps) {
   return (
     <Dialog
       open={open}
       onClose={onClose}
-      title={m.lists_unlock_heading({ name: list.name })}
+      title={m.lists_unlock_heading({
+        name: overrideOnly ? m.intentional_override_title() : list.name,
+      })}
       icon={<Unlock aria-hidden className="text-warning" />}
     >
-      <UnlockForm list={list} onDone={onClose} />
+      <UnlockForm list={list} onDone={onClose} overrideOnly={overrideOnly} />
     </Dialog>
   );
 }
 
-export function ProtectForm({ list, onDone }: { list: BlockList; onDone: () => void }) {
-  const protect = useEnableProtection();
+interface LockFormProps {
+  list: BlockList;
+  onDone: () => void;
+  overrideOnly?: boolean;
+}
+
+export function ProtectForm({ list, onDone, overrideOnly }: LockFormProps) {
+  const protect = useEnableProtection(overrideOnly);
   const id = useId();
 
   const [minutes, setMinutes] = useState(60);
@@ -109,11 +120,13 @@ export function ProtectForm({ list, onDone }: { list: BlockList; onDone: () => v
         )}
       </div>
 
-      <div className="mt-3 flex flex-col gap-2">
-        <Guard label={m.lists_guard_uninstall()} checked={uninstall} onChange={setUninstall} />
-        <Guard label={m.lists_guard_service()} checked={serviceStop} onChange={setServiceStop} />
-        <Guard label={m.lists_guard_edit()} checked={modification} onChange={setModification} />
-      </div>
+      {!overrideOnly && (
+        <div className="mt-3 flex flex-col gap-2">
+          <Guard label={m.lists_guard_uninstall()} checked={uninstall} onChange={setUninstall} />
+          <Guard label={m.lists_guard_service()} checked={serviceStop} onChange={setServiceStop} />
+          <Guard label={m.lists_guard_edit()} checked={modification} onChange={setModification} />
+        </div>
+      )}
 
       <div className="mt-4">
         <UnlockMethodPicker value={method} onChange={setMethod} disabled={protect.isPending} />
@@ -153,14 +166,16 @@ export function ProtectForm({ list, onDone }: { list: BlockList; onDone: () => v
   );
 }
 
-export function UnlockForm({ list, onDone }: { list: BlockList; onDone: () => void }) {
-  const unlock = useUnlockProtection();
-  const requestChallenge = useRequestUnlockChallenge();
+export function UnlockForm({ list, onDone, overrideOnly }: LockFormProps) {
+  const unlock = useUnlockProtection(overrideOnly);
+  const requestChallenge = useRequestUnlockChallenge(overrideOnly);
   const inputId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const [response, setResponse] = useState("");
 
-  const lock = effectiveLock(list);
+  const lock = overrideOnly
+    ? (list.intentional_override_protection?.lock ?? null)
+    : effectiveLock(list);
   const isRandomText = lock !== null && "RandomText" in lock;
   const challenge = requestChallenge.data;
   const challengeCharacters = Array.from(challenge ?? "");

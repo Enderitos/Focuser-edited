@@ -253,6 +253,22 @@ pub fn run_all(conn: &Connection) -> Result<()> {
             "v9: focus sessions locked for a number of rounds",
             Step::Code(add_pomodoro_lock),
         ),
+        (
+            "v10: intentional website overrides",
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS intentional_overrides (
+                    list_id TEXT NOT NULL,
+                    hostname TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    PRIMARY KEY (list_id, hostname)
+                );
+                CREATE TRIGGER IF NOT EXISTS clear_intentional_overrides
+                    AFTER DELETE ON block_lists
+                    BEGIN
+                        DELETE FROM intentional_overrides WHERE list_id = OLD.id;
+                    END;",
+            ),
+        ),
     ];
 
     for (i, (name, step)) in migrations.iter().enumerate() {

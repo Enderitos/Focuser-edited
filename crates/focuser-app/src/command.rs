@@ -179,6 +179,25 @@ pub enum Command {
         /// pure-commitment mode where nothing can end it before it expires.
         lock: Option<LockSetup>,
     },
+    SetIntentionalOverride {
+        list_id: EntityId,
+        enabled: bool,
+        question: String,
+        /// A null answer keeps the currently configured answer.
+        answer: Option<String>,
+    },
+    ProtectIntentionalOverride {
+        list_id: EntityId,
+        duration_minutes: Option<u32>,
+        lock: Option<LockSetup>,
+    },
+    RequestIntentionalOverrideUnlockChallenge {
+        list_id: EntityId,
+    },
+    UnlockIntentionalOverride {
+        list_id: EntityId,
+        response: String,
+    },
     ConfigureScheduledProtection {
         list_id: EntityId,
         enabled: bool,

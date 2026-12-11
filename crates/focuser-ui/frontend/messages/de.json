@@ -496,5 +496,11 @@
   "shared_allowance_left": "Noch {remaining} Min.",
   "shared_allowance_used_up": "Aufgebraucht",
   "schedule_needs_gap_title": "Dieser Zeitplan braucht eine Lücke",
-  "schedule_needs_gap_body": "{name} wird während des Zeitplans gesperrt oder hat ein gemeinsames Zeitbudget. Beides braucht eine Lücke in der Woche. Lücke lassen oder beides zuerst ausschalten."
+  "schedule_needs_gap_body": "{name} wird während des Zeitplans gesperrt oder hat ein gemeinsames Zeitbudget. Beides braucht eine Lücke in der Woche. Lücke lassen oder beides zuerst ausschalten.",
+  "intentional_override_title": "Bewusste Ausnahme",
+  "intentional_override_edit": "Bewusste Ausnahme bearbeiten",
+  "intentional_override_question": "Frage",
+  "intentional_override_answer": "Richtige Antwort",
+  "intentional_override_keep_answer": "Leer lassen, um die aktuelle Antwort beizubehalten",
+  "intentional_override_protect_settings": "Override-Einstellungen sperren"
 }

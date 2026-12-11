@@ -504,5 +504,11 @@
   "shared_allowance_left": "Quedan {remaining} min",
   "shared_allowance_used_up": "Agotado",
   "schedule_needs_gap_title": "Este horario necesita un hueco",
-  "schedule_needs_gap_body": "{name} se bloquea durante su horario o tiene tiempo compartido. Ambos necesitan un hueco en la semana. Deja un hueco o desactívalos primero."
+  "schedule_needs_gap_body": "{name} se bloquea durante su horario o tiene tiempo compartido. Ambos necesitan un hueco en la semana. Deja un hueco o desactívalos primero.",
+  "intentional_override_title": "Excepción intencional",
+  "intentional_override_edit": "Editar la excepción intencional",
+  "intentional_override_question": "Pregunta",
+  "intentional_override_answer": "Respuesta correcta",
+  "intentional_override_keep_answer": "Deja este campo vacío para conservar la respuesta actual",
+  "intentional_override_protect_settings": "Bloquear los ajustes de excepción"
 }
