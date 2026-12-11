@@ -140,17 +140,13 @@ function Write-NativeHostManifests {
     $native = [IO.Path]::Combine($directory, 'focuser-native.exe')
     if (-not [IO.File]::Exists($native)) { throw 'The Focuser native messaging host is missing.' }
     [void] [IO.Directory]::CreateDirectory($manifestDirectory)
-    $manifest = @{
-        name = 'com.focuser.native'
-        description = 'Focuser Native Messaging Host'
-        path = $native.Replace('\', '/')
-        type = 'stdio'
-        allowed_origins = @('chrome-extension://kdkmjbjegdcjdlbciifigfkifookbppg/')
-    }
-    [IO.File]::WriteAllText($chromeManifest, ($manifest | ConvertTo-Json -Compress))
-    $manifest.Remove('allowed_origins')
-    $manifest.allowed_extensions = @('focuser@focuser-app')
-    [IO.File]::WriteAllText($firefoxManifest, ($manifest | ConvertTo-Json -Compress))
+    $path = $native.Replace('\', '/')
+    $manifest = '{"name":"com.focuser.native","description":"Focuser Native Messaging Host","path":"' +
+        $path + '","type":"stdio",'
+    [IO.File]::WriteAllText($chromeManifest,
+        $manifest + '"allowed_origins":["chrome-extension://kdkmjbjegdcjdlbciifigfkifookbppg/"]}')
+    [IO.File]::WriteAllText($firefoxManifest,
+        $manifest + '"allowed_extensions":["focuser@focuser-app"]}')
 }
 
 # The restart preference survives an interrupted upgrade. This key lives in
@@ -232,7 +228,7 @@ try {
                 }
             }
             if ($initial -cne $expected) {
-                Write-Output "Startup ACL requested: $expected; initially returned: $initial"
+                [Console]::WriteLine("Startup ACL requested: $expected; initially returned: $initial")
             }
             if ((Get-VerifiedTask $registered) -ine $installed -or $registered.Enabled) {
                 throw 'The new startup task does not match its disabled machine definition.'
