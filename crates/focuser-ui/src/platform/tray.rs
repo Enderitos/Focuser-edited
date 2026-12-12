@@ -460,10 +460,19 @@ impl TrayIcon {
         let image = ico
             .get(offset..offset.saturating_add(length))
             .ok_or_else(|| anyhow::anyhow!("Focuser icon image is truncated"))?;
-        // SAFETY: The embedded ICO entry contains a complete PNG icon resource.
+        // CreateIconFromResourceEx requires DWORD alignment. Image offsets in
+        // an ICO file are byte offsets and need not be aligned.
+        let mut aligned = vec![0u32; image.len().div_ceil(size_of::<u32>())];
+        // SAFETY: The u32 allocation is initialized, aligned, uniquely borrowed,
+        // and large enough for this byte slice. Every bit pattern is a valid u32.
+        let bytes = unsafe {
+            std::slice::from_raw_parts_mut(aligned.as_mut_ptr().cast::<u8>(), image.len())
+        };
+        bytes.copy_from_slice(image);
+        // SAFETY: The buffer contains an aligned, complete PNG icon resource.
         // Without LR_SHARED the returned icon belongs to this caller.
         Ok(Self(unsafe {
-            CreateIconFromResourceEx(image, true, 0x0003_0000, width, height, LR_DEFAULTCOLOR)
+            CreateIconFromResourceEx(bytes, true, 0x0003_0000, width, height, LR_DEFAULTCOLOR)
         }?))
     }
 }
