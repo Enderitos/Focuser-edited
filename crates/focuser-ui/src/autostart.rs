@@ -348,6 +348,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "desktop")]
     fn the_default_is_applied_once_and_then_never_again() {
         let db = Database::open_in_memory().expect("in-memory db");
         assert!(db.get_setting(INITIALISED).unwrap().is_none());
