@@ -23,6 +23,12 @@ use focuser_common::types::WebsiteMatchType;
 /// Flag to request the main window to show itself.
 pub static SHOW_WINDOW_REQUESTED: AtomicBool = AtomicBool::new(false);
 
+pub fn request_show() {
+    SHOW_WINDOW_REQUESTED.store(true, Ordering::Relaxed);
+    #[cfg(all(windows, not(feature = "desktop")))]
+    crate::platform::tray::notify();
+}
+
 /// Flag + browser name for showing "install extension" prompt.
 pub static EXTENSION_PROMPT_REQUESTED: AtomicBool = AtomicBool::new(false);
 
@@ -278,6 +284,8 @@ pub fn prompt_about_browser(prompt: BrowserPrompt) {
         *guard = Some(prompt);
     }
     EXTENSION_PROMPT_REQUESTED.store(true, Ordering::Relaxed);
+    #[cfg(all(windows, not(feature = "desktop")))]
+    crate::platform::tray::notify();
 }
 
 /// Take the waiting prompt (resets it).
@@ -285,9 +293,10 @@ pub fn take_browser_prompt() -> Option<BrowserPrompt> {
     BROWSER_PROMPT.lock().ok()?.take()
 }
 
-const API_PORT: u16 = 17549;
+pub(crate) const API_PORT: u16 = 17549;
 
 /// Start the API server. Runs forever — call from a spawned thread.
+#[cfg(feature = "desktop")]
 pub fn run_api_server(state: Arc<AppState>) {
     let listener = match TcpListener::bind(format!("127.0.0.1:{API_PORT}")) {
         Ok(l) => l,
@@ -478,7 +487,7 @@ fn route(method: &str, path: &str, body: &str, state: &AppState) -> (&'static st
         ("GET", "/api/pomodoro") => api_pomodoro_status(state),
         ("GET", "/api/allowances") => api_allowances_list(state),
         ("POST", "/api/show") | ("GET", "/api/show") => {
-            SHOW_WINDOW_REQUESTED.store(true, Ordering::Relaxed);
+            request_show();
             ("200 OK", r#"{"ok":true}"#.into())
         }
         _ if path.starts_with("/api/site-status?") => {

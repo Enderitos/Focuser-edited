@@ -27,7 +27,7 @@ const HOSTS_NOTE: &str =
 /// Runs the blocking loop in a background thread.
 /// Every 3 seconds: re-sync hosts file, check for blocked processes,
 /// and enforce browser extension installation.
-pub fn run_blocking_loop(state: Arc<AppState>) {
+pub fn run_blocking_loop(state: Arc<AppState>, stop: Option<Arc<AtomicBool>>) {
     info!("Background blocker started");
 
     // Browser enforcement state
@@ -54,7 +54,13 @@ pub fn run_blocking_loop(state: Arc<AppState>) {
     let mut heavy_tick_counter: u8 = 0;
 
     loop {
-        thread::sleep(Duration::from_secs(1));
+        thread::park_timeout(Duration::from_secs(1));
+        if stop
+            .as_ref()
+            .is_some_and(|stop| stop.load(Ordering::Acquire))
+        {
+            break;
+        }
         heavy_tick_counter = heavy_tick_counter.wrapping_add(1);
         let run_heavy = heavy_tick_counter.is_multiple_of(3);
 
@@ -540,7 +546,8 @@ fn enforce_browser_extension(
             reason,
             closing_in_secs: None,
         });
-        crate::api::SHOW_WINDOW_REQUESTED.store(true, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(feature = "desktop")]
+        crate::api::request_show();
 
         // Reset so the grace period restarts if the browser is relaunched.
         grace_periods.remove(browser);

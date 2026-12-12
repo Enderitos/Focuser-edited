@@ -3,15 +3,18 @@
 //! Played from Rust because the window usually sits hidden in the tray while a
 //! session runs, and nothing in a hidden webview can be relied on to fire.
 
+#[cfg(feature = "desktop")]
 use std::sync::Arc;
 
 use focuser_common::pomodoro::PomodoroPhase;
 use focuser_core::db::Database;
 use rodio::buffer::SamplesBuffer;
 use rodio::{Decoder, DeviceSinkBuilder, Player, Source};
+#[cfg(feature = "desktop")]
 use tauri::State;
 use tracing::warn;
 
+#[cfg(feature = "desktop")]
 use crate::AppState;
 
 pub const ENABLED: &str = "pomodoro_sound";
@@ -35,6 +38,7 @@ pub fn phase_changed(db: &Database, to: PomodoroPhase) {
 }
 
 /// The Play button in Settings. Errors come back so a bad file says so.
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn preview_sound(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     let (file, volume) = {
@@ -46,6 +50,7 @@ pub fn preview_sound(state: State<'_, Arc<AppState>>) -> Result<(), String> {
 }
 
 /// Pick an audio file. The path is saved by the frontend like any setting.
+#[cfg(feature = "desktop")]
 #[tauri::command(async)]
 pub fn pick_sound_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;

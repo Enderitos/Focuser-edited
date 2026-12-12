@@ -20,16 +20,22 @@
 //! could go missing without the other noticing, and that is a way out of a
 //! lock.
 
+#[cfg(feature = "desktop")]
 use std::sync::Arc;
 
+#[cfg(feature = "desktop")]
 use tauri::{AppHandle, State};
+#[cfg(feature = "desktop")]
 use tauri_plugin_autostart::ManagerExt;
+#[cfg(feature = "desktop")]
 use tracing::{info, warn};
 
+#[cfg(feature = "desktop")]
 use crate::AppState;
 
 /// Set the first time the app runs, so the default is applied once rather than
 /// re-applied on every launch.
+#[cfg(feature = "desktop")]
 pub const INITIALISED: &str = "autostart_initialised";
 
 /// What the user last asked for. Absent until they touch the toggle.
@@ -47,6 +53,7 @@ pub enum TaskChange {
     NeedsAdmin,
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn is_autostart_enabled(
     app: AppHandle,
@@ -64,6 +71,7 @@ pub fn is_autostart_enabled(
     Ok(app.autolaunch().is_enabled().unwrap_or(false) || imp::task_enabled())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn set_autostart(
     app: AppHandle,
@@ -105,6 +113,7 @@ pub fn set_autostart(
 ///
 /// Called at startup, where being launched by the task means we are elevated
 /// and can finally change it.
+#[cfg(feature = "desktop")]
 pub fn reconcile(app: &AppHandle, db: &focuser_core::db::Database) {
     if db.get_setting(INITIALISED).ok().flatten().is_none() {
         let _ = app.autolaunch().enable();
@@ -135,6 +144,7 @@ pub fn reconcile(app: &AppHandle, db: &focuser_core::db::Database) {
 /// anything else opens, so the two copies never both hold the database or the
 /// single-instance lock. When the hand-off fails, Focuser just runs as it is,
 /// without the restart on kill.
+#[cfg(feature = "desktop")]
 pub fn hand_off_to_unit() -> bool {
     imp::hand_off_to_unit()
 }
@@ -198,6 +208,7 @@ mod imp {
         }
     }
 
+    #[cfg(feature = "desktop")]
     pub fn hand_off_to_unit() -> bool {
         false
     }
@@ -208,6 +219,7 @@ mod imp {
     use super::TaskChange;
     use std::path::Path;
     use std::process::Command;
+    #[cfg(feature = "desktop")]
     use tracing::{info, warn};
 
     /// Where the .deb puts the unit and the binary it starts. Tied to the
@@ -266,6 +278,7 @@ mod imp {
             .any(|v| std::env::var_os(v).is_some_and(|val| !val.is_empty()))
     }
 
+    #[cfg(feature = "desktop")]
     pub fn hand_off_to_unit() -> bool {
         if std::env::var_os(SUPERVISED).is_some()
             || !Path::new(SYSTEMD_UNIT).exists()
@@ -318,6 +331,7 @@ mod imp {
     pub fn set_task(_enabled: bool) -> TaskChange {
         TaskChange::NoTask
     }
+    #[cfg(feature = "desktop")]
     pub fn hand_off_to_unit() -> bool {
         false
     }
@@ -367,5 +381,21 @@ mod tests {
 
         db.set_setting(ENABLED, "1").unwrap();
         assert_eq!(shown(&db), Some(true));
+    }
+}
+
+#[cfg(all(windows, not(feature = "desktop")))]
+pub fn scheduled_start_enabled() -> bool {
+    imp::task_enabled()
+}
+
+#[cfg(all(windows, not(feature = "desktop")))]
+pub fn reconcile_scheduled_start(db: &focuser_core::db::Database) {
+    let Ok(Some(saved)) = db.get_setting(ENABLED) else {
+        return;
+    };
+    let enabled = saved == "1";
+    if enabled != imp::task_enabled() {
+        let _ = imp::set_task(enabled);
     }
 }

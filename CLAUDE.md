@@ -70,6 +70,15 @@ cargo clippy --workspace             # Lint
    extensions from `extension/`. Both use the desktop loopback HTTP API on port
    17549. The packaged legacy Native Messaging host has its own wire contract.
 
+## Windows native migration
+
+- Use a separate branch based on `8e1ca26`. Keep the default Tauri build as the working reference until native parity.
+- Keep one resident `focuser-ui.exe`, with a Win32 tray and on-demand windows. Reuse the existing Rust engine, SQLite database, loopback API and separate native messaging host. The migration runs in the desktop process.
+- Website blocking is the primary purpose. Preserve schedules, allowances, Intentional Override, lock protections, application blocking and Focus/Pomodoro. Keep the official Chrome and Firefox extensions and their protocols intact.
+- Preserve the machine installer, elevation checks, single-instance behavior, and maintenance commands. Validate Windows builds and report live Windows checks separately.
+- Profile application scans and foreground tracking. Consider suspending work only when active rules, allowances, warning, and protection checks do not need it. Get approval before removing an optional feature.
+- Start with native startup and tray-only enforcement. Port settings in later milestones.
+
 ## Chrome and Firefox compatibility (mandatory)
 
 - The unmodified Chrome Web Store and Firefox Add-ons extensions are the

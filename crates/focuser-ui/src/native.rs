@@ -6,6 +6,7 @@
 //! of which belongs in a portable command core. Each one is deliberately thin:
 //! it moves bytes or paths around and makes no product decisions.
 
+#[cfg(feature = "desktop")]
 use tauri_plugin_updater::UpdaterExt;
 
 /// Pick an executable to block. Returns the name an `ExecutableName` rule
@@ -14,6 +15,7 @@ use tauri_plugin_updater::UpdaterExt;
 /// `(async)` is load-bearing. The plugin opens the dialog with
 /// `run_on_main_thread`, so waiting for it *from* the main thread deadlocks and
 /// the window hangs. That is what made Browse unusable on Linux.
+#[cfg(feature = "desktop")]
 #[tauri::command(async)]
 pub fn pick_app_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
@@ -35,6 +37,7 @@ pub fn pick_app_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
 
 /// Pick a Focuser configuration file and return its contents.
 /// `None` means the user cancelled. `(async)` for the same reason as above.
+#[cfg(feature = "desktop")]
 #[tauri::command(async)]
 pub fn pick_import_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
@@ -58,6 +61,7 @@ pub fn pick_import_file(app: tauri::AppHandle) -> Result<Option<String>, String>
 ///
 /// The document itself comes from `Command::ExportConfiguration` — this only
 /// decides where it lands.
+#[cfg(feature = "desktop")]
 #[tauri::command(async)]
 pub fn save_configuration(app: tauri::AppHandle, json: String) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
@@ -126,6 +130,7 @@ pub fn detect_running_browsers() -> std::collections::HashSet<focuser_common::ex
     std::collections::HashSet::new()
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn check_for_update(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     let updater = app.updater_builder().build().map_err(|e| e.to_string())?;
@@ -142,12 +147,14 @@ pub async fn check_for_update(app: tauri::AppHandle) -> Result<serde_json::Value
 }
 
 #[cfg(windows)]
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn do_update() -> Result<(), String> {
     Err("Windows updates require a verified Focuser Machine installer launched from an administrator-protected location.".into())
 }
 
 #[cfg(not(windows))]
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn do_update(app: tauri::AppHandle) -> Result<(), String> {
     let updater = app.updater_builder().build().map_err(|e| e.to_string())?;
@@ -165,6 +172,7 @@ pub async fn do_update(app: tauri::AppHandle) -> Result<(), String> {
 
 /// Launch a specific browser at a URL — used to send someone to the extension
 /// store page in the browser that actually needs it.
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn open_browser_url(browser: String, url: String) -> Result<(), String> {
     #[cfg(windows)]
@@ -188,7 +196,7 @@ pub fn open_browser_url(browser: String, url: String) -> Result<(), String> {
 /// Resolve a browser short name to its full executable path by querying the
 /// Windows Registry `App Paths` key — the standard mechanism Windows uses to
 /// locate installed applications regardless of install location.
-#[cfg(windows)]
+#[cfg(all(windows, feature = "desktop"))]
 fn resolve_browser_exe(browser: &str) -> String {
     use windows::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegOpenKeyExW,
@@ -272,7 +280,7 @@ fn resolve_browser_exe(browser: &str) -> String {
     exe_name.to_string()
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "desktop"))]
 fn find_exe_in_user_dirs(exe_name: &str) -> Option<String> {
     let local = std::env::var("LOCALAPPDATA").ok()?;
     let candidates: Vec<std::path::PathBuf> = match exe_name {

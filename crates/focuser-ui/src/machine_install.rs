@@ -64,6 +64,7 @@ pub(crate) fn require_machine_binary(allow_staged_copy: bool) -> std::io::Result
 /// Call during single-threaded startup, before Tauri or the browser runtime
 /// creates a thread. User runtime overrides are inappropriate for an elevated
 /// desktop, which must use the machine-installed WebView2.
+#[cfg(feature = "desktop")]
 pub(crate) fn configure_elevated_webview() -> std::io::Result<()> {
     require_machine_binary(false)?;
     let runtime = focuser_common::windows_paths::machine_webview_runtime()?;

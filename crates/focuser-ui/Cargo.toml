@@ -5,8 +5,13 @@ edition.workspace = true
 license.workspace = true
 description = "Tauri desktop GUI for Focuser"
 
+[features]
+default = ["desktop"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-shell", "dep:tauri-plugin-autostart", "dep:tauri-plugin-dialog", "dep:tauri-plugin-updater", "dep:tauri-plugin-single-instance", "dep:specta", "dep:specta-typescript", "dep:tauri-specta"]
+native-tray = []
+
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
 focuser-common = { workspace = true }
@@ -21,12 +26,12 @@ tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true }
-tauri = { version = "2", features = ["tray-icon"] }
-tauri-plugin-shell = "2"
-tauri-plugin-autostart = "2"
-tauri-plugin-dialog = "2"
-tauri-plugin-updater = "2"
-tauri-plugin-single-instance = "2"
+tauri = { version = "2", features = ["tray-icon"], optional = true }
+tauri-plugin-shell = { version = "2", optional = true }
+tauri-plugin-autostart = { version = "2", optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-updater = { version = "2", optional = true }
+tauri-plugin-single-instance = { version = "2", optional = true }
 # The phase-change chime and user-picked sounds. No recording, no dithering.
 rodio = { version = "0.22", default-features = false, features = [
     "playback",
@@ -36,9 +41,9 @@ rodio = { version = "0.22", default-features = false, features = [
     "vorbis",
     "flac",
 ] }
-specta = { workspace = true }
-specta-typescript = { workspace = true }
-tauri-specta = { workspace = true }
+specta = { workspace = true, optional = true }
+specta-typescript = { workspace = true, optional = true }
+tauri-specta = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
@@ -49,6 +54,10 @@ windows = { version = "0.58", features = [
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_UI_Controls",
+    "Win32_System_LibraryLoader",
+    "Win32_Graphics_Gdi",
     "Win32_UI_Input_KeyboardAndMouse",
 ] }
 

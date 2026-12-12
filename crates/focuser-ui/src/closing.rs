@@ -110,6 +110,8 @@ pub fn prompt(soon: ClosingSoon) {
     if let Ok(mut slot) = PROMPT.lock() {
         *slot = Some(soon);
     }
+    #[cfg(all(windows, not(feature = "desktop")))]
+    crate::platform::tray::notify();
 }
 
 pub fn take_prompt() -> Option<ClosingSoon> {

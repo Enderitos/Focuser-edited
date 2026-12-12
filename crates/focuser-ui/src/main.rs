@@ -9,14 +9,22 @@ mod i18n;
 #[cfg(windows)]
 mod machine_install;
 mod native;
+#[cfg(all(windows, not(feature = "desktop")))]
+mod platform;
 mod sound;
+
+#[cfg(not(any(feature = "desktop", all(windows, feature = "native-tray"))))]
+compile_error!("Enable desktop or build the Windows native-tray variant.");
+#[cfg(feature = "desktop")]
 mod typed_commands;
 
 use directories::ProjectDirs;
 
+#[cfg(feature = "desktop")]
 use focuser_common::types::AppMatchType;
 use focuser_core::{BlockEngine, Database};
 use std::sync::Arc;
+#[cfg(feature = "desktop")]
 use tauri::{
     Emitter, Manager,
     menu::{MenuBuilder, MenuItemBuilder},
@@ -79,6 +87,7 @@ fn main() {
     // Regenerate frontend TypeScript bindings and exit. Handled before any
     // logging, database access, or window creation so it works in CI and in a
     // checkout where another Focuser instance already holds the database.
+    #[cfg(feature = "desktop")]
     if std::env::args().any(|a| a == "--export-bindings") {
         std::process::exit(if typed_commands::export_bindings() {
             0
@@ -136,6 +145,23 @@ fn main() {
         });
     }
 
+    #[cfg(all(windows, not(feature = "desktop")))]
+    {
+        if let Err(error) = platform::tray::run(elevated) {
+            warn!(%error, "Focuser native startup failed");
+            std::process::exit(1);
+        }
+    }
+
+    #[cfg(feature = "desktop")]
+    run_desktop(
+        #[cfg(windows)]
+        elevated,
+    );
+}
+
+#[cfg(feature = "desktop")]
+fn run_desktop(#[cfg(windows)] elevated: bool) {
     #[cfg(windows)]
     if elevated {
         if let Err(error) = machine_install::configure_elevated_webview() {
@@ -164,18 +190,7 @@ fn main() {
         }
     }
 
-    let project_dirs = ProjectDirs::from("com", "focuser", "Focuser")
-        .expect("Could not determine project directories");
-    let data_dir = project_dirs.data_dir();
-    std::fs::create_dir_all(data_dir).expect("Could not create data directory");
-
-    let db_path = data_dir.join("focuser.db");
-    info!(path = %db_path.display(), "Opening database");
-
-    let db = Database::open(&db_path).expect("Could not open database");
-    let engine = BlockEngine::new(db).expect("Could not initialize engine");
-
-    let state = Arc::new(AppState::new(engine, Arc::new(HostsSync)));
+    let state = open_app_state().expect("Could not initialize Focuser");
 
     let state_for_blocker = Arc::clone(&state);
 
@@ -231,7 +246,7 @@ fn main() {
             // Spawn background blocking loop
             let blocker_state = Arc::clone(&state_for_blocker);
             std::thread::spawn(move || {
-                blocker::run_blocking_loop(blocker_state);
+                blocker::run_blocking_loop(blocker_state, None);
             });
 
             // Spawn extension API server
@@ -419,12 +434,24 @@ fn main() {
         });
 }
 
+fn open_app_state() -> anyhow::Result<Arc<AppState>> {
+    let dirs = ProjectDirs::from("com", "focuser", "Focuser")
+        .ok_or_else(|| anyhow::anyhow!("Could not determine project directories"))?;
+    std::fs::create_dir_all(dirs.data_dir())?;
+    let db = Database::open(dirs.data_dir().join("focuser.db"))?;
+    Ok(Arc::new(AppState::new(
+        BlockEngine::new(db)?,
+        Arc::new(HostsSync),
+    )))
+}
+
 /// Both logon registrations (the Run entry and the installer's task) pass this.
 fn launched_at_login(args: &[String]) -> bool {
     args.iter().any(|a| a == "--autostart")
 }
 
 /// Get the extension store URL for a given browser.
+#[cfg(feature = "desktop")]
 fn extension_store_url(browser_name: &str) -> (&'static str, &'static str) {
     match browser_name {
         "Mozilla Firefox" => (
@@ -444,6 +471,7 @@ fn extension_store_url(browser_name: &str) -> (&'static str, &'static str) {
 /// included — their own `edge://`/`opera://` aliases exist too, but the
 /// Chrome one is guaranteed to resolve everywhere in the family, which one
 /// shared constant is not.
+#[cfg(feature = "desktop")]
 fn extension_settings_url(browser_name: &str) -> &'static str {
     match browser_name {
         "Mozilla Firefox" => "about:addons",
@@ -452,6 +480,7 @@ fn extension_settings_url(browser_name: &str) -> &'static str {
 }
 
 /// Get the browser executable for launching with a URL.
+#[cfg(feature = "desktop")]
 fn browser_launch_cmd(browser_name: &str) -> &'static str {
     match browser_name {
         "Mozilla Firefox" => "firefox",
@@ -463,6 +492,7 @@ fn browser_launch_cmd(browser_name: &str) -> &'static str {
 }
 
 #[cfg(any(windows, test))]
+#[cfg(feature = "desktop")]
 fn is_extension_browser_destination(browser: &str, url: &str) -> bool {
     let name = match browser {
         "firefox" => "Mozilla Firefox",
@@ -481,6 +511,7 @@ fn is_extension_browser_destination(browser: &str, url: &str) -> bool {
 /// Injected rather than routed through the frontend because the tray menu can
 /// be used while the window has never been opened, so there may be no React
 /// tree listening yet.
+#[cfg(feature = "desktop")]
 fn build_locked_modal_js(reason: &str, state: &Arc<AppState>) -> String {
     let text = i18n::strings(&saved_locale(state));
     notice_js(
@@ -491,6 +522,7 @@ fn build_locked_modal_js(reason: &str, state: &Arc<AppState>) -> String {
 }
 
 /// "Focuser will close Discord in 5 min. Save your work now."
+#[cfg(feature = "desktop")]
 fn build_closing_modal_js(soon: &closing::ClosingSoon, state: &Arc<AppState>) -> String {
     let text = i18n::strings(&saved_locale(state));
     let body = text
@@ -509,6 +541,7 @@ fn saved_locale(state: &Arc<AppState>) -> String {
 }
 
 /// A title, a line of text and an OK button over the window.
+#[cfg(feature = "desktop")]
 fn notice_js(title: &str, body: &str, ok: &str) -> String {
     // The text can carry a list or app name the user chose, so it goes in as
     // JSON rather than being pasted into the source. An apostrophe in a
@@ -557,6 +590,7 @@ fn notice_js(title: &str, body: &str, ok: &str) -> String {
 
 /// Reads every application rule's icon once at startup, so opening the
 /// Applications page is a cache hit rather than a Start Menu search.
+#[cfg(feature = "desktop")]
 fn warm_app_icons(state: &Arc<AppState>) {
     let Ok(engine) = state.engine.lock() else {
         return;
@@ -691,6 +725,7 @@ fn prompt_text(
     }
 }
 
+#[cfg(feature = "desktop")]
 fn build_extension_modal_js(prompt: &api::BrowserPrompt, state: &Arc<AppState>) -> String {
     let browser_name = prompt.browser.as_str();
     let reason = prompt.reason;
@@ -816,6 +851,7 @@ fn build_extension_modal_js(prompt: &api::BrowserPrompt, state: &Arc<AppState>) 
 /// can stay blank. Turning the renderer off costs nothing visible here.
 /// A value the user already set is left alone, so `=0` opts back in.
 #[cfg(target_os = "linux")]
+#[cfg(feature = "desktop")]
 fn work_around_nvidia_webkit() {
     const VAR: &str = "WEBKIT_DISABLE_DMABUF_RENDERER";
     if std::env::var_os(VAR).is_some() || !std::path::Path::new("/proc/driver/nvidia").exists() {
@@ -856,7 +892,7 @@ fn elevation_status() -> std::io::Result<bool> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
     use focuser_common::types::{BlockList, Protection};
@@ -1042,7 +1078,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 #[test]
 fn browser_launch_accepts_only_matching_focuser_extension_destinations() {
     assert!(is_extension_browser_destination(
