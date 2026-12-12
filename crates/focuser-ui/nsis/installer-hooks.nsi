@@ -36,6 +36,7 @@
 !macro NSIS_HOOK_PREINSTALL
   !insertmacro FocuserVerifyInstallPath
   SetRegView 64
+  !ifndef FOCUSER_NATIVE_TEST
   ; The installer must not download and elevate a bootstrapper from temp.
   ; Require the machine runtime before retiring any working startup task.
   ReadRegStr $0 HKLM "${FOCUSER_WEBVIEW_RUNTIME}" "pv"
@@ -45,6 +46,7 @@
     SetErrorLevel 1
     Abort
   ${EndIf}
+  !endif
   SetOutPath "$INSTDIR"
   ; Use the new, verified package image to retire the task. Never invoke any
   ; legacy binary, even when the older application is still present.
@@ -68,7 +70,9 @@
   nsExec::ExecToLog '"$INSTDIR\focuser-ui.exe" --retire-startup-task'
   !insertmacro FocuserRequireSuccess
   ${If} $UpdateMode <> 1
+    !ifndef FOCUSER_NATIVE_TEST
     !insertmacro CheckIfAppIsRunning "$INSTDIR\focuser-ui.exe" "Focuser Machine"
+    !endif
     nsExec::ExecToLog '"$INSTDIR\focuser-ui.exe" --remove-hosts-blocks'
     !insertmacro FocuserRequireSuccess
   ${EndIf}

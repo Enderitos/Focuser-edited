@@ -1,0 +1,105 @@
+name: Windows native prototype test installer
+
+on:
+  push:
+    branches: [native-win32-test-installer]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: 1.100.1
+          targets: x86_64-pc-windows-msvc
+      - name: Build native payload and inspect the NSIS package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $target = 'x86_64-pc-windows-msvc'
+          $nativeFlags = @('--locked', '--target', $target, '-p', 'focuser-ui', '--no-default-features', '--features', 'native-tray')
+          $deps = cargo tree @nativeFlags --prefix none
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($deps -match '^(tauri(?:-| )|wry |webview2)') { throw 'Unexpected webview dependency' }
+          cargo build --release @nativeFlags
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --release --target $target -p focuser-native -p focuser-cli
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $nsisHash = 'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156b7b0b3d8'
+          $nsisZip = Join-Path $env:RUNNER_TEMP 'nsis-3.13.zip'
+          Invoke-WebRequest 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip' -OutFile $nsisZip
+          if ((Get-FileHash $nsisZip -Algorithm SHA256).Hash -ine $nsisHash) { throw 'NSIS checksum mismatch' }
+          Expand-Archive $nsisZip -DestinationPath $env:RUNNER_TEMP
+
+          $payload = (Resolve-Path "target/$target/release").Path
+          $stage = (New-Item -ItemType Directory native-test-output).FullName
+          $installerName = 'Focuser-Native-Prototype-x64-setup.exe'
+          $installer = Join-Path $stage $installerName
+          $makensis = Join-Path $env:RUNNER_TEMP 'nsis-3.13/makensis.exe'
+          & $makensis "/DPAYLOAD=$payload" "/DOUTPUT=$installer" 'crates/focuser-ui/nsis/native-test.nsi'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Inspect the archive without starting setup on the hosted runner.
+          $extractor = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+          $unpacked = Join-Path $env:RUNNER_TEMP 'native-test-extracted'
+          & $extractor x -y "-o$unpacked" $installer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $expected = [ordered]@{
+            'focuser-ui.exe' = 'focuser-ui.exe'
+            'focuser-migration.exe' = 'focuser-ui.exe'
+            'focuser-native.exe' = 'focuser-native.exe'
+            'focuser-cli.exe' = 'focuser-cli.exe'
+          }
+          $inventory = @(Get-ChildItem $unpacked -Recurse -File)
+          if ($inventory.Name -match 'webview|\.html$|\.js$') { throw 'Unexpected web assets in setup' }
+          $files = foreach ($entry in $expected.GetEnumerator()) {
+            $copies = @($inventory | Where-Object Name -eq $entry.Key)
+            if ($copies.Count -ne 1) { throw "Unexpected archive entries for $($entry.Key)" }
+            $hash = (Get-FileHash $copies[0].FullName -Algorithm SHA256).Hash
+            if ($hash -cne (Get-FileHash (Join-Path $payload $entry.Value) -Algorithm SHA256).Hash) {
+              throw "Packaged payload differs from build output for $($entry.Key)"
+            }
+            @{ name = $entry.Key; sha256 = $hash.ToLowerInvariant() }
+          }
+          $digest = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$digest  $installerName" | Set-Content (Join-Path $stage "$installerName.sha256") -Encoding ascii
+          [ordered]@{
+            commit = (git rev-parse HEAD)
+            native_baseline = 'fbbc4f0078e01fa0432d4fdb74a4c230149dba48'
+            target = $target
+            rust = (rustc -Vv | Out-String).Trim()
+            cargo_lock_sha256 = (Get-FileHash Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant()
+            nsis_version = (& $makensis /VERSION | Out-String).Trim()
+            nsis_zip_sha256 = $nsisHash
+            installer = $installerName
+            installer_sha256 = $digest
+            extracted_payload = $files
+            validation = 'Compilation, dependency inspection and archive extraction only. Installer execution was excluded.'
+          } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $stage 'build-evidence.json') -Encoding utf8
+          "Installer SHA-256: $digest" >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        if: ${{ github.event.repository.visibility == 'public' }}
+        with:
+          subject-path: native-test-output/*.exe
+          push-to-registry: false
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Focuser-Native-Prototype-x64
+          path: native-test-output/*
+          if-no-files-found: error
+          retention-days: 14
