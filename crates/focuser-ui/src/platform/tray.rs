@@ -28,6 +28,7 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 const TRAY_RETRY_TIMER: usize = 1;
 const OPEN: usize = 1;
 const QUIT: usize = 2;
+const WEBSITES: usize = 3;
 static RECEIVER: AtomicIsize = AtomicIsize::new(0);
 
 pub fn notify() {
@@ -87,6 +88,7 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
             "could not register tray window"
         );
         super::website_override::register(instance)?;
+        super::website_settings::register(instance)?;
         TASKBAR_CREATED.store(
             RegisterWindowMessageW(w!("TaskbarCreated")),
             Ordering::Relaxed,
@@ -172,6 +174,7 @@ unsafe fn message_loop(
     use super::website_override::OverrideWindow;
 
     let mut dialog = None::<OverrideWindow>;
+    let mut websites = None::<super::website_settings::WebsiteWindow>;
     let mut message = MSG::default();
     // SAFETY: The window, icon descriptor and message storage stay live on
     // the GUI thread for the loop. The override window owns its controls.
@@ -186,6 +189,7 @@ unsafe fn message_loop(
                 TRAY if message.hwnd == window => match message.lParam.0 as u32 {
                     WM_RBUTTONUP => match tray_menu(window) {
                         OPEN => open_override(window, state, &mut dialog),
+                        WEBSITES => open_websites(window, state, &mut websites),
                         QUIT => {
                             if let Some(reason) = crate::quit_blocked_by(state) {
                                 balloon(icon, "Focuser is locked", &reason);
@@ -201,7 +205,7 @@ unsafe fn message_loop(
                         }
                         _ => {}
                     },
-                    WM_LBUTTONDBLCLK | WM_LBUTTONUP => open_override(window, state, &mut dialog),
+                    WM_LBUTTONDBLCLK | WM_LBUTTONUP => open_websites(window, state, &mut websites),
                     _ => {}
                 },
                 WORKER if message.hwnd == window => {
@@ -259,6 +263,14 @@ unsafe fn message_loop(
                     }
                 }
                 _ => {
+                    if let Some(settings) = websites.as_mut()
+                        && settings.handle(&message, state)
+                    {
+                        if !settings.is_open() {
+                            websites = None;
+                        }
+                        continue;
+                    }
                     if let Some(dialog) = dialog.as_mut()
                         && dialog.handle(&message, state)
                     {
@@ -268,6 +280,21 @@ unsafe fn message_loop(
                     DispatchMessageW(&message);
                 }
             }
+        }
+    }
+}
+
+fn open_websites(
+    owner: HWND,
+    state: &AppState,
+    window: &mut Option<super::website_settings::WebsiteWindow>,
+) {
+    if let Some(window) = window.as_ref() {
+        window.focus();
+    } else {
+        match super::website_settings::WebsiteWindow::open(owner, state) {
+            Ok(settings) => *window = Some(settings),
+            Err(error) => tracing::warn!(%error, "Could not open website management"),
         }
     }
 }
@@ -300,6 +327,7 @@ unsafe fn tray_menu(window: HWND) -> usize {
         let Ok(menu) = CreatePopupMenu() else {
             return 0;
         };
+        let _ = AppendMenuW(menu, MF_STRING, WEBSITES, w!("Manage websites"));
         let _ = AppendMenuW(menu, MF_STRING, OPEN, w!("Intentional Override"));
         let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("Quit"));
         let mut point = POINT::default();

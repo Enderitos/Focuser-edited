@@ -2,7 +2,7 @@ name: Windows native prototype test installer
 
 on:
   push:
-    branches: [native-win32-test-installer]
+    branches: [native-win32-website-management]
   workflow_dispatch:
 
 permissions:
@@ -37,6 +37,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($deps -match '^(tauri(?:-| )|wry |webview2)') { throw 'Unexpected webview dependency' }
           cargo build --release @nativeFlags
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release @nativeFlags --bin focuser-ui platform::website_settings::tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --locked --release --target $target -p focuser-native -p focuser-cli
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -81,7 +83,7 @@ jobs:
           "$digest  $installerName" | Set-Content (Join-Path $stage "$installerName.sha256") -Encoding ascii
           [ordered]@{
             commit = (git rev-parse HEAD)
-            native_baseline = 'fbbc4f0078e01fa0432d4fdb74a4c230149dba48'
+            native_baseline = 'c8e5494c259968dcc0eabb1c00953984f1344ec5'
             target = $target
             rust = (rustc -Vv | Out-String).Trim()
             cargo_lock_sha256 = (Get-FileHash Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -102,7 +104,7 @@ jobs:
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: Focuser-Native-Prototype-x64
+          name: Focuser-Native-Websites-x64
           path: native-test-output/*
           if-no-files-found: error
           retention-days: 14
