@@ -18,11 +18,12 @@ pub(crate) fn run(operation: &str) -> Result<(), String> {
     require_machine_binary(staged).map_err(|err| err.to_string())?;
     focuser_common::windows_shell::verify_interactive_user().map_err(|err| err.to_string())?;
     let system = focuser_common::windows_paths::system_directory().map_err(|e| e.to_string())?;
-    // All parameters are fixed at build time. No user-supplied path, shell
+    // The operation is fixed and the PID comes from this process. No user-supplied path, shell
     // fragment, or task action reaches this invocation.
     let script = format!(
-        "& {{ {} }} '{operation}'",
-        include_str!("../nsis/machine-startup.ps1")
+        "& {{ {} }} '{operation}' {}",
+        include_str!("../nsis/machine-startup.ps1"),
+        std::process::id()
     );
     let mut command = Command::new(system.join(r"WindowsPowerShell\v1.0\powershell.exe"));
     let result = command
