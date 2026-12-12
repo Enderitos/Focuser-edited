@@ -24,6 +24,9 @@ jobs:
         with:
           toolchain: 1.100.1
           targets: x86_64-pc-windows-msvc
+      - name: Test maintenance process detection
+        shell: powershell
+        run: ./crates/focuser-ui/nsis/machine-startup.test.ps1
       - name: Build native payload and inspect the NSIS package
         shell: pwsh
         run: |

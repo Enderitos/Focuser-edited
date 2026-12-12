@@ -1,4 +1,7 @@
-param([ValidateSet('Prepare', 'Retire', 'Register')] [string] $Operation)
+param(
+    [ValidateSet('Prepare', 'Retire', 'Register')] [string] $Operation,
+    [Parameter(Mandatory)] [ValidateRange(1, 4294967295)] [uint32] $MaintenancePid
+)
 
 $ErrorActionPreference = 'Stop'
 $current = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -149,6 +152,18 @@ function Write-NativeHostManifests {
         $manifest + '"allowed_extensions":["focuser@focuser-app"]}')
 }
 
+function Assert-NoRunningFocuser($Processes, [uint32] $MaintenancePid, [string] $Legacy, [string] $Installed) {
+    foreach ($process in $Processes) {
+        try {
+            # Retire runs from the installed executable. Exempt only the
+            # Rust maintenance caller, whose PID it supplies directly.
+            if ($process.Id -ne $MaintenancePid -and $process.MainModule.FileName -in $Legacy, $Installed) {
+                throw 'Quit Focuser from its tray before retrying installation or uninstall.'
+            }
+        } finally { $process.Dispose() }
+    }
+}
+
 # The restart preference survives an interrupted upgrade. This key lives in
 # the installer-owned native HKLM view, not in the legacy profile.
 $journalPath = 'SOFTWARE\FocuserMachine\Startup'
@@ -157,13 +172,7 @@ $journal = $hklm.CreateSubKey($journalPath)
 try {
     $task = Find-FocuserTask
     if ($Operation -ne 'Register') {
-        foreach ($process in [Diagnostics.Process]::GetProcessesByName('focuser-ui')) {
-            try {
-                if ($process.MainModule.FileName -in $legacy, $installed) {
-                    throw 'Quit Focuser from its tray before retrying installation or uninstall.'
-                }
-            } finally { $process.Dispose() }
-        }
+        Assert-NoRunningFocuser ([Diagnostics.Process]::GetProcessesByName('focuser-ui')) $MaintenancePid $legacy $installed
         if ($Operation -eq 'Prepare') { Set-MachineHostRegistrations Check }
         if ($null -ne $task) {
             $target = Get-VerifiedTask $task
