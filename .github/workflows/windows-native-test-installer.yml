@@ -1,7 +1,8 @@
 name: Windows native prototype test installer
 
 on:
-  workflow_dispatch:
+  push:
+    branches: [ci/native-installer-250611a]
 
 permissions:
   contents: read
@@ -17,7 +18,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: 250611a7c5f64190d9fa7c6a89af02d2a0f76900
           persist-credentials: false
+      - name: Verify pinned source commit
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -cne '250611a7c5f64190d9fa7c6a89af02d2a0f76900') { throw 'Wrong source commit' }
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
         with:
           toolchain: 1.100.1
