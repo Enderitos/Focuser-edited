@@ -25,6 +25,7 @@ const TRAY: u32 = WM_APP + 1;
 const WORKER: u32 = WM_APP + 2;
 const RESTORE_TRAY: u32 = WM_APP + 5;
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+const TRAY_RETRY_TIMER: usize = 1;
 const OPEN: usize = 1;
 const QUIT: usize = 2;
 static RECEIVER: AtomicIsize = AtomicIsize::new(0);
@@ -116,6 +117,7 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
         copy_wide(&mut icon.szTip, "Focuser");
         if !Shell_NotifyIconW(NIM_ADD, &icon).as_bool() {
             tracing::warn!("Tray is unavailable, waiting for Explorer");
+            let _ = SetTimer(window, TRAY_RETRY_TIMER, 2_000, None);
         }
         RECEIVER.store(window.0 as isize, Ordering::Relaxed);
 
@@ -243,8 +245,18 @@ unsafe fn message_loop(
                         );
                     }
                 }
-                RESTORE_TRAY if message.hwnd == window => {
-                    let _ = Shell_NotifyIconW(NIM_ADD, icon);
+                RESTORE_TRAY | WM_TIMER
+                    if message.hwnd == window
+                        && (message.message == RESTORE_TRAY
+                            || message.wParam.0 == TRAY_RETRY_TIMER) =>
+                {
+                    if Shell_NotifyIconW(NIM_ADD, icon).as_bool()
+                        || Shell_NotifyIconW(NIM_MODIFY, icon).as_bool()
+                    {
+                        let _ = KillTimer(window, TRAY_RETRY_TIMER);
+                    } else if message.message == RESTORE_TRAY {
+                        let _ = SetTimer(window, TRAY_RETRY_TIMER, 2_000, None);
+                    }
                 }
                 _ => {
                     if let Some(dialog) = dialog.as_mut()
