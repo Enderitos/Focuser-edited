@@ -30,7 +30,9 @@ use tauri::{
     menu::{MenuBuilder, MenuItemBuilder},
     tray::TrayIconBuilder,
 };
-use tracing::{info, warn};
+#[cfg(feature = "desktop")]
+use tracing::info;
+use tracing::warn;
 use tracing_subscriber::EnvFilter;
 
 /// Shared application state.

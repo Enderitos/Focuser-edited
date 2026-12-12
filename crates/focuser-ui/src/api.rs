@@ -14,7 +14,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use focuser_common::extension::BrowserType;
-use tracing::{debug, error, info};
+#[cfg(feature = "desktop")]
+use tracing::error;
+use tracing::{debug, info};
 
 use crate::AppState;
 use focuser_common::host::{any_host_matches, canonical_host};

@@ -78,6 +78,7 @@ cargo clippy --workspace             # Lint
 - Preserve the machine installer, elevation checks, single-instance behavior, and maintenance commands. Validate Windows builds and report live Windows checks separately.
 - Profile application scans and foreground tracking. Consider suspending work only when active rules, allowances, warning, and protection checks do not need it. Get approval before removing an optional feature.
 - Start with native startup and tray-only enforcement. Port settings in later milestones.
+- Build the prototype on Windows with `cargo build --locked --release -p focuser-ui --no-default-features --features native-tray`. Use one build at a time in a validation VM.
 
 ## Chrome and Firefox compatibility (mandatory)
 

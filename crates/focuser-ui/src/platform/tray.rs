@@ -5,7 +5,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicIsize, Ordering},
+        atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering},
     },
     time::Duration,
 };
@@ -16,13 +16,15 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::{Shell::*, WindowsAndMessaging::*},
     },
-    core::{PCWSTR, w},
+    core::w,
 };
 
 use crate::{AppState, api, autostart, blocker, closing, foreground_watcher, machine_install};
 
 const TRAY: u32 = WM_APP + 1;
 const WORKER: u32 = WM_APP + 2;
+const RESTORE_TRAY: u32 = WM_APP + 5;
+static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 const OPEN: usize = 1;
 const QUIT: usize = 2;
 static RECEIVER: AtomicIsize = AtomicIsize::new(0);
@@ -84,6 +86,10 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
             "could not register tray window"
         );
         super::website_override::register(instance)?;
+        TASKBAR_CREATED.store(
+            RegisterWindowMessageW(w!("TaskbarCreated")),
+            Ordering::Relaxed,
+        );
         let window = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class,
@@ -98,7 +104,6 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
             instance,
             None,
         )?;
-        let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
         let mut icon = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: window,
@@ -109,10 +114,9 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
             ..Default::default()
         };
         copy_wide(&mut icon.szTip, "Focuser");
-        anyhow::ensure!(
-            Shell_NotifyIconW(NIM_ADD, &icon).as_bool(),
-            "could not add tray icon"
-        );
+        if !Shell_NotifyIconW(NIM_ADD, &icon).as_bool() {
+            tracing::warn!("Tray is unavailable, waiting for Explorer");
+        }
         RECEIVER.store(window.0 as isize, Ordering::Relaxed);
 
         let api_state = Arc::clone(&state);
@@ -126,7 +130,7 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
         let foreground_state = Arc::clone(&state);
         std::thread::spawn(move || foreground_watcher::run_foreground_watcher(foreground_state));
 
-        let result = message_loop(window, taskbar_created, &icon, &state);
+        let result = message_loop(window, &icon, &state);
         stop.store(true, Ordering::Release);
         blocker.thread().unpark();
         let _ = blocker.join();
@@ -146,6 +150,11 @@ unsafe extern "system" fn default_window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if message != WM_NULL && message == TASKBAR_CREATED.load(Ordering::Relaxed) {
+        // SAFETY: Requeue the Explorer broadcast onto the outer GUI loop.
+        let _ = unsafe { PostMessageW(window, RESTORE_TRAY, WPARAM(0), LPARAM(0)) };
+        return LRESULT(0);
+    }
     if message == WM_CLOSE {
         return LRESULT(0);
     }
@@ -155,7 +164,6 @@ unsafe extern "system" fn default_window_proc(
 
 unsafe fn message_loop(
     window: HWND,
-    taskbar_created: u32,
     icon: &NOTIFYICONDATAW,
     state: &Arc<AppState>,
 ) -> anyhow::Result<()> {
@@ -235,7 +243,7 @@ unsafe fn message_loop(
                         );
                     }
                 }
-                id if id == taskbar_created => {
+                RESTORE_TRAY if message.hwnd == window => {
                     let _ = Shell_NotifyIconW(NIM_ADD, icon);
                 }
                 _ => {
