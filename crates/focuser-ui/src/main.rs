@@ -150,7 +150,7 @@ fn main() {
     #[cfg(all(windows, not(feature = "desktop")))]
     {
         if let Err(error) = platform::tray::run(elevated) {
-            warn!(%error, "Focuser native startup failed");
+            warn!(error = %format_args!("{error:#}"), "Focuser native startup failed");
             std::process::exit(1);
         }
     }
@@ -867,16 +867,24 @@ fn work_around_nvidia_webkit() {
 
 #[cfg(windows)]
 fn elevation_status() -> std::io::Result<bool> {
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: GetCurrentProcess returns the current process pseudo-handle.
+    windows_process_is_elevated(unsafe { GetCurrentProcess() })
+}
+
+#[cfg(windows)]
+fn windows_process_is_elevated(
+    process: windows::Win32::Foundation::HANDLE,
+) -> std::io::Result<bool> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::Security::{
         GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
     };
-    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows::Win32::System::Threading::OpenProcessToken;
 
     unsafe {
         let mut token = windows::Win32::Foundation::HANDLE::default();
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)
-            .map_err(std::io::Error::other)?;
+        OpenProcessToken(process, TOKEN_QUERY, &mut token).map_err(std::io::Error::other)?;
 
         let mut elevation = TOKEN_ELEVATION::default();
         let mut size = 0u32;

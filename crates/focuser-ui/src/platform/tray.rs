@@ -1,13 +1,8 @@
 //! The hidden tray window owns the message loop. Enforcement workers share the
 //! same app context and never depend on a settings window.
-use std::{
-    io::{ErrorKind, Write},
-    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering},
-    },
-    time::Duration,
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering},
 };
 
 use windows::{
@@ -50,20 +45,8 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    // Reserve the existing API port before opening the DB or starting workers.
-    // A second launch uses the existing show route, including across UAC levels.
-    let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, api::API_PORT));
-    let listener = match TcpListener::bind(endpoint) {
-        Ok(listener) => listener,
-        Err(error) if error.kind() == ErrorKind::AddrInUse => {
-            if !login {
-                let mut stream = TcpStream::connect_timeout(&endpoint, Duration::from_secs(1))?;
-                stream.set_write_timeout(Some(Duration::from_secs(1)))?;
-                stream.write_all(b"GET /api/show HTTP/1.0\r\n\r\n")?;
-            }
-            return Ok(());
-        }
-        Err(error) => return Err(error.into()),
+    let Some(listener) = super::instance::bind_api(login, elevated)? else {
+        return Ok(());
     };
     let state = crate::open_app_state()?;
     if elevated {

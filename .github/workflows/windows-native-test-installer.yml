@@ -1,8 +1,6 @@
 name: Windows native prototype test installer
 
 on:
-  push:
-    branches: [native-win32-website-management]
   workflow_dispatch:
 
 permissions:

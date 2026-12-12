@@ -8,7 +8,11 @@ description = "Tauri desktop GUI for Focuser"
 [features]
 default = ["desktop"]
 desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-shell", "dep:tauri-plugin-autostart", "dep:tauri-plugin-dialog", "dep:tauri-plugin-updater", "dep:tauri-plugin-single-instance", "dep:specta", "dep:specta-typescript", "dep:tauri-specta"]
-native-tray = []
+native-tray = [
+    "windows/Win32_NetworkManagement_IpHelper",
+    "windows/Win32_Networking_WinSock",
+    "windows/Win32_System_RemoteDesktop",
+]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [], optional = true }

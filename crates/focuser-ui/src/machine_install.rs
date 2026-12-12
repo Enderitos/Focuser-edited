@@ -48,11 +48,15 @@ pub(crate) fn run(operation: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn machine_ui_path() -> std::io::Result<std::path::PathBuf> {
+    Ok(focuser_common::windows_paths::program_files(false)?.join(r"Focuser Machineocuser-ui.exe"))
+}
+
 pub(crate) fn require_machine_binary(allow_staged_copy: bool) -> std::io::Result<()> {
-    let install = focuser_common::windows_paths::program_files(false)?.join("Focuser Machine");
+    let installed = machine_ui_path()?;
     let running = std::env::current_exe()?;
-    if running == install.join("focuser-ui.exe")
-        || (allow_staged_copy && running == install.join("focuser-migration.exe"))
+    if running == installed
+        || (allow_staged_copy && running == installed.with_file_name("focuser-migration.exe"))
     {
         return Ok(());
     }
