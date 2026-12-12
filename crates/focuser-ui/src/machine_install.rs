@@ -49,12 +49,20 @@ pub(crate) fn run(operation: &str) -> Result<(), String> {
 }
 
 pub(crate) fn machine_ui_path() -> std::io::Result<std::path::PathBuf> {
-    Ok(focuser_common::windows_paths::program_files(false)?.join(r"Focuser Machineocuser-ui.exe"))
+    Ok(focuser_common::windows_paths::program_files(false)?
+        .join("Focuser Machine")
+        .join("focuser-ui.exe"))
 }
 
 pub(crate) fn require_machine_binary(allow_staged_copy: bool) -> std::io::Result<()> {
+    verify_machine_binary_path(&std::env::current_exe()?, allow_staged_copy)
+}
+
+fn verify_machine_binary_path(
+    running: &std::path::Path,
+    allow_staged_copy: bool,
+) -> std::io::Result<()> {
     let installed = machine_ui_path()?;
-    let running = std::env::current_exe()?;
     if running == installed
         || (allow_staged_copy && running == installed.with_file_name("focuser-migration.exe"))
     {
@@ -83,4 +91,35 @@ pub(crate) fn configure_elevated_webview() -> std::io::Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maintenance_only_accepts_the_expected_machine_paths() {
+        let root = focuser_common::windows_paths::program_files(false).unwrap();
+        let installed = root.join(r"Focuser Machine\focuser-ui.exe");
+        let staged = root.join(r"Focuser Machine\focuser-migration.exe");
+
+        assert_eq!(machine_ui_path().unwrap(), installed);
+        assert!(verify_machine_binary_path(&installed, false).is_ok());
+        assert!(verify_machine_binary_path(&installed, true).is_ok());
+        assert!(verify_machine_binary_path(&staged, true).is_ok());
+        assert_eq!(
+            verify_machine_binary_path(&staged, false)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+
+        for name in ["focuser-ui.exe", "focuser-migration.exe"] {
+            let other = root.join("Other directory").join(name);
+            assert_eq!(
+                verify_machine_binary_path(&other, true).unwrap_err().kind(),
+                std::io::ErrorKind::PermissionDenied
+            );
+        }
+    }
 }
