@@ -33,8 +33,8 @@ jobs:
           cargo build --locked --release --target $target -p focuser-native
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-FileHash "target/$target/release/focuser-ui.exe", "target/$target/release/focuser-native.exe"
-      - name: Run native single-instance regressions
+      - name: Run native Win32 regressions
         if: github.ref_name == 'native-win32-website-management'
         shell: pwsh
         run: |
-          cargo test --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-tray --bin focuser-ui platform::instance::tests::
+          cargo test --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-tray --bin focuser-ui platform::

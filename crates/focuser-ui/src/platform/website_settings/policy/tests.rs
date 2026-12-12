@@ -1,0 +1,239 @@
+use super::{
+    allowances::{daily_command, shared_command},
+    protection::LockScope,
+    *,
+};
+use focuser_app::CommandError;
+use focuser_core::{BlockEngine, Database};
+
+fn state_with_list() -> (AppState, EntityId) {
+    let state =
+        AppState::new_headless(BlockEngine::new(Database::open_in_memory().unwrap()).unwrap());
+    let result = execute(
+        &state,
+        Command::CreateBlockList {
+            name: "Websites".into(),
+        },
+    )
+    .unwrap();
+    let id = result.as_block_list().unwrap().id;
+    (state, id)
+}
+
+fn daily(state: &AppState) -> EntityId {
+    let CommandResult::Allowance(a) = execute(
+        state,
+        Command::AllowanceCreate {
+            target: AllowanceMatch::Domain("example.com".into()),
+            daily_limit_secs: 300,
+            strict_mode: true,
+        },
+    )
+    .unwrap() else {
+        panic!("unexpected allowance response");
+    };
+    a.id
+}
+
+fn assert_protected(state: &AppState, command: Command) {
+    assert!(matches!(
+        execute(state, command),
+        Err(CommandError::Protected)
+    ));
+}
+
+#[test]
+fn weekly_slots_round_trip_without_losing_overnight_or_second_precision() {
+    let (state, id) = state_with_list();
+    let draft = "Fri 23:59:30 01:00\r\nSun 00:00 00:00";
+    execute(&state, schedule_command(id, draft, false).unwrap()).unwrap();
+    let schedule = read_list(&state, id).unwrap().schedule.unwrap();
+    assert_eq!(schedule.time_slots.len(), 2);
+    assert_eq!(schedule.time_slots[0].day, Weekday::Fri);
+    assert_eq!(
+        schedule.time_slots[0].start,
+        NaiveTime::from_hms_opt(23, 59, 30).unwrap()
+    );
+    assert_eq!(schedule.time_slots[1].day, Weekday::Sun);
+    let rendered = schedule_text(&schedule.time_slots);
+    assert!(schedule_command(id, &rendered, false).is_ok());
+    assert!(schedule_command(id, "", false).is_err());
+    assert!(schedule_command(id, "Fri 25:00 01:00", false).is_err());
+    execute(&state, schedule_command(id, "", true).unwrap()).unwrap();
+    assert!(read_list(&state, id).unwrap().schedule.is_none());
+}
+
+#[test]
+fn engine_refuses_locked_schedule_allowance_and_protection_edits() {
+    use chrono::Datelike;
+    let (state, id) = state_with_list();
+    let allowance = daily(&state);
+    let tomorrow = chrono::Local::now().weekday().succ();
+    execute(
+        &state,
+        schedule_command(id, &format!("{tomorrow} 10:00 11:00"), false).unwrap(),
+    )
+    .unwrap();
+    execute(&state, shared_command(id, "15").unwrap()).unwrap();
+    execute(&state, LockScope::Scheduled.protect(id, None, None)).unwrap();
+    execute(&state, LockScope::List.protect(id, Some(60), None)).unwrap();
+
+    for command in [
+        schedule_command(id, "Tue 10:00 11:00", false).unwrap(),
+        schedule_command(id, "", true).unwrap(),
+        shared_command(id, "25").unwrap(),
+        shared_command(id, "").unwrap(),
+        daily_command(allowance, UPDATE, "600", false, false).unwrap(),
+        daily_command(allowance, RESET, "", false, false).unwrap(),
+        Command::ConfigureScheduledProtection {
+            list_id: id,
+            enabled: false,
+            lock: None,
+        },
+    ] {
+        assert_protected(&state, command);
+    }
+    let list = read_list(&state, id).unwrap();
+    assert_eq!(list.schedule.unwrap().time_slots[0].day, tomorrow);
+    assert_eq!(list.shared_allowance.unwrap().minutes, 15);
+    assert!(list.scheduled_protection.is_some());
+    let CommandResult::Allowances(rows) = execute(&state, Command::AllowanceList).unwrap() else {
+        panic!("unexpected allowance response");
+    };
+    assert_eq!(rows[0].allowance.daily_limit_secs, 300);
+    assert!(rows[0].allowance.enabled);
+}
+
+#[test]
+fn daily_and_shared_allowance_edits_use_engine_validation() {
+    let (state, id) = state_with_list();
+    let allowance = daily(&state);
+    assert!(
+        execute(
+            &state,
+            daily_command(allowance, UPDATE, "1", true, true).unwrap()
+        )
+        .is_err()
+    );
+    assert!(execute(&state, shared_command(id, "10").unwrap()).is_err());
+    execute(
+        &state,
+        schedule_command(id, "Tue 14:30 15:45", false).unwrap(),
+    )
+    .unwrap();
+    execute(&state, shared_command(id, "10").unwrap()).unwrap();
+    assert!(execute(&state, schedule_command(id, "", true).unwrap()).is_err());
+    execute(
+        &state,
+        daily_command(allowance, UPDATE, "901", false, false).unwrap(),
+    )
+    .unwrap();
+    let CommandResult::Allowances(rows) = execute(&state, Command::AllowanceList).unwrap() else {
+        panic!("unexpected allowance response");
+    };
+    assert_eq!(rows[0].allowance.daily_limit_secs, 901);
+    assert!(!rows[0].allowance.enabled);
+    execute(
+        &state,
+        daily_command(allowance, DELETE, "", false, false).unwrap(),
+    )
+    .unwrap();
+    execute(&state, shared_command(id, "").unwrap()).unwrap();
+    assert!(read_list(&state, id).unwrap().shared_allowance.is_none());
+}
+
+#[test]
+fn override_protection_uses_engine_challenges_and_preserves_the_answer() {
+    let (state, id) = state_with_list();
+    execute(
+        &state,
+        super::super::override_command(id, true, "Why?".into(), "Reading".into()),
+    )
+    .unwrap();
+    let scope = LockScope::Override;
+    execute(
+        &state,
+        scope.protect(id, None, Some(LockSetup::RandomText { length: 12 })),
+    )
+    .unwrap();
+    let change = || super::super::override_command(id, false, "Changed?".into(), String::new());
+    assert_protected(&state, change());
+    let CommandResult::Text(challenge) = execute(&state, scope.challenge(id)).unwrap() else {
+        panic!("unexpected challenge response");
+    };
+    assert!(matches!(
+        execute(&state, scope.unlock(id, "wrong".into())),
+        Err(CommandError::WrongUnlockResponse)
+    ));
+    assert!(execute(&state, scope.unlock(id, challenge)).is_err());
+    assert_protected(&state, change());
+    let CommandResult::Text(challenge) = execute(&state, scope.challenge(id)).unwrap() else {
+        panic!("unexpected challenge response");
+    };
+    execute(&state, scope.unlock(id, challenge)).unwrap();
+    execute(&state, change()).unwrap();
+    let config = read_list(&state, id).unwrap().intentional_override.unwrap();
+    assert!(!config.enabled);
+    assert!(config.accepts("Reading"));
+}
+
+#[test]
+fn native_policy_dialogs_apply_controls_and_destroy_their_windows() {
+    let (state, id) = state_with_list();
+    // SAFETY: The test creates and destroys the controls on this thread.
+    let instance = HINSTANCE(unsafe { GetModuleHandleW(None) }.unwrap().0);
+    super::super::register(instance).unwrap();
+    let owner = super::super::WebsiteWindow::open(HWND::default(), &state).unwrap();
+    for kind in [
+        PolicyKind::Schedule,
+        PolicyKind::Allowances,
+        PolicyKind::Protection,
+    ] {
+        let mut editor = PolicyWindow::open(owner.window, &state, Some(id), kind).unwrap();
+        let hwnd = editor.window;
+        // SAFETY: The owner remains live throughout the loop.
+        assert!(
+            !unsafe { windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(owner.window) }
+                .as_bool()
+        );
+        match &editor.form {
+            Form::Schedule(input) => {
+                set_text(*input, "Tue 08:30 09:00");
+                editor.apply(&state, SAVE_SCHEDULE).unwrap();
+                assert!(read_list(&state, id).unwrap().schedule.is_some());
+            }
+            Form::Allowances(form) => {
+                set_text(form.shared, "7");
+                editor.apply(&state, SHARED).unwrap();
+                assert_eq!(
+                    read_list(&state, id)
+                        .unwrap()
+                        .shared_allowance
+                        .unwrap()
+                        .minutes,
+                    7
+                );
+            }
+            Form::Protection(form) => {
+                send(form.method, CB_SETCURSEL, 1);
+                editor.apply(&state, PROTECT).unwrap();
+                assert!(read_list(&state, id).unwrap().is_modification_protected());
+            }
+        }
+        let message = MSG {
+            hwnd,
+            message: CLOSE,
+            ..Default::default()
+        };
+        assert!(editor.handle(&message, &state));
+        assert!(!editor.is_open());
+        // SAFETY: These functions query handle state without dereferencing pointers.
+        unsafe {
+            assert!(!IsWindow(hwnd).as_bool());
+            assert!(
+                windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(owner.window)
+                    .as_bool()
+            );
+        }
+    }
+}

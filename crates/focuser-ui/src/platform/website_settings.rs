@@ -15,6 +15,9 @@ use windows::{
 
 use crate::AppState;
 
+mod policy;
+use policy::{PolicyKind, PolicyWindow};
+
 const CLASS: PCWSTR = w!("FocuserNativeWebsiteSettings");
 const ACTION: u32 = WM_APP + 6;
 const CLOSE: u32 = WM_APP + 7;
@@ -25,6 +28,9 @@ const ADD: usize = 103;
 const REMOVE: usize = 104;
 const SAVE_OVERRIDE: usize = 105;
 const RELOAD: usize = 106;
+const SCHEDULE: usize = 107;
+const ALLOWANCES: usize = 108;
+const PROTECTION: usize = 109;
 const INPUT_LIMIT: usize = 2048;
 type RuleConstructor = fn(String) -> WebsiteMatchType;
 
@@ -48,6 +54,7 @@ pub(super) struct WebsiteWindow {
     override_enabled: HWND,
     status: HWND,
     snapshot: Vec<BlockList>,
+    policy: Option<PolicyWindow>,
 }
 
 pub(super) fn register(instance: HINSTANCE) -> anyhow::Result<()> {
@@ -82,7 +89,7 @@ impl WebsiteWindow {
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 680,
-                595,
+                625,
                 owner,
                 None,
                 instance,
@@ -165,7 +172,10 @@ impl WebsiteWindow {
                 )?;
                 let answer = edit((16, 456, 435, 25), WINDOW_STYLE(ES_PASSWORD as u32))?;
                 button(w!("Save override"), (465, 456, 172, 26), SAVE_OVERRIDE)?;
-                let status = label(w!(""), (16, 501, 621, 44))?;
+                button(w!("Schedule…"), (16, 501, 150, 26), SCHEDULE)?;
+                button(w!("Allowances…"), (176, 501, 150, 26), ALLOWANCES)?;
+                button(w!("Protection…"), (336, 501, 150, 26), PROTECTION)?;
+                let status = label(w!(""), (16, 545, 621, 38))?;
 
                 for (name, _) in RULE_KINDS {
                     append(kind, CB_ADDSTRING, name)?;
@@ -184,6 +194,7 @@ impl WebsiteWindow {
                     override_enabled,
                     status,
                     snapshot: Vec::new(),
+                    policy: None,
                 })
             })();
             match result {
@@ -206,6 +217,10 @@ impl WebsiteWindow {
     }
 
     pub(super) fn focus(&self) {
+        if let Some(policy) = &self.policy {
+            policy.focus();
+            return;
+        }
         // SAFETY: The native controls belong to this GUI thread.
         unsafe {
             let _ = SetForegroundWindow(self.window);
@@ -218,9 +233,24 @@ impl WebsiteWindow {
     }
 
     pub(super) fn handle(&mut self, message: &MSG, state: &AppState) -> bool {
+        if let Some(policy) = self.policy.as_mut()
+            && policy.handle(message, state)
+        {
+            if !policy.is_open() {
+                self.policy = None;
+                if let Some(id) = self.selected().map(|list| list.id) {
+                    match policy::read_list(state, id) {
+                        Ok(list) => self.render_list_status(&list),
+                        Err(error) => set_text(self.status, &error.to_string()),
+                    }
+                }
+            }
+            return true;
+        }
         if message.hwnd == self.window {
             match message.message {
                 CLOSE => {
+                    self.policy = None;
                     // SAFETY: The window belongs to this thread and is destroyed once.
                     let _ = unsafe { DestroyWindow(self.window) };
                     self.window = HWND::default();
@@ -323,18 +353,22 @@ impl WebsiteWindow {
                     break;
                 }
             }
-            let state = if list.is_effectively_active() {
-                "Blocking is active."
-            } else if list.enabled {
-                "Enabled, outside the active schedule."
-            } else {
-                "List disabled."
-            };
-            if list.is_modification_protected() {
-                set_text(self.status, &format!("{state} List is protected."));
-            } else if self.rule_count_matches(list) {
-                set_text(self.status, state);
-            }
+            self.render_list_status(list);
+        }
+    }
+
+    fn render_list_status(&self, list: &BlockList) {
+        let state = if list.is_effectively_active() {
+            "Blocking is active."
+        } else if list.enabled {
+            "Enabled, outside the active schedule."
+        } else {
+            "List disabled."
+        };
+        if list.is_modification_protected() {
+            set_text(self.status, &format!("{state} List is protected."));
+        } else if self.rule_count_matches(list) {
+            set_text(self.status, state);
         }
     }
 
@@ -357,6 +391,21 @@ impl WebsiteWindow {
                 .map_err(|error| error.to_string())?;
                 set_text(self.list_name, "");
                 self.reload(state, response.as_block_list().map(|list| list.id));
+            }
+            SCHEDULE | ALLOWANCES | PROTECTION => {
+                if let Some(policy) = &self.policy {
+                    policy.focus();
+                } else {
+                    let kind = match action {
+                        SCHEDULE => PolicyKind::Schedule,
+                        ALLOWANCES => PolicyKind::Allowances,
+                        _ => PolicyKind::Protection,
+                    };
+                    self.policy = Some(
+                        PolicyWindow::open(self.window, state, current, kind)
+                            .map_err(|error| error.to_string())?,
+                    );
+                }
             }
             _ => {
                 let list = self
@@ -412,6 +461,7 @@ impl WebsiteWindow {
 
 impl Drop for WebsiteWindow {
     fn drop(&mut self) {
+        self.policy = None;
         if self.is_open() {
             // SAFETY: The window is owned by the tray thread.
             let _ = unsafe { DestroyWindow(self.window) };
@@ -470,9 +520,25 @@ unsafe extern "system" fn window_proc(
     let next = match message {
         WM_CLOSE => CLOSE,
         WM_COMMAND if id == IDCANCEL.0 as usize => CLOSE,
-        WM_COMMAND if id == LIST && notification == CBN_SELCHANGE as usize => ACTION,
         WM_COMMAND
-            if matches!(id, CREATE | TOGGLE | ADD | REMOVE | SAVE_OVERRIDE | RELOAD)
+            if (id == LIST || policy::is_selection(id))
+                && notification == CBN_SELCHANGE as usize =>
+        {
+            ACTION
+        }
+        WM_COMMAND
+            if (matches!(
+                id,
+                CREATE
+                    | TOGGLE
+                    | ADD
+                    | REMOVE
+                    | SAVE_OVERRIDE
+                    | RELOAD
+                    | SCHEDULE
+                    | ALLOWANCES
+                    | PROTECTION
+            ) || policy::is_button(id))
                 && notification == BN_CLICKED as usize =>
         {
             ACTION
