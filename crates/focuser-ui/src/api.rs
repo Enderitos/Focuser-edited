@@ -488,7 +488,14 @@ fn route(method: &str, path: &str, body: &str, state: &AppState) -> (&'static st
         ("GET", "/api/allowance-blocked") => api_allowance_blocked(state),
         ("GET", "/api/pomodoro") => api_pomodoro_status(state),
         ("GET", "/api/allowances") => api_allowances_list(state),
-        ("POST", "/api/show") | ("GET", "/api/show") => {
+        ("GET", "/api/show") => {
+            #[cfg(all(windows, not(feature = "desktop")))]
+            crate::platform::tray::request_websites();
+            #[cfg(not(all(windows, not(feature = "desktop"))))]
+            request_show();
+            ("200 OK", r#"{"ok":true}"#.into())
+        }
+        ("POST", "/api/show") => {
             request_show();
             ("200 OK", r#"{"ok":true}"#.into())
         }

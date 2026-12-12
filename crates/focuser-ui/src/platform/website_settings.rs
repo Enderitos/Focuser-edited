@@ -76,13 +76,19 @@ pub(super) fn register(instance: HINSTANCE) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+pub(super) fn register_for_test(instance: HINSTANCE) {
+    static REGISTERED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    REGISTERED.get_or_init(|| register(instance).unwrap());
+}
+
 impl WebsiteWindow {
     pub(super) fn open(owner: HWND, state: &AppState) -> anyhow::Result<Self> {
         // SAFETY: Window creation, controls and the message loop all use the tray thread.
         unsafe {
             let instance = HINSTANCE(GetModuleHandleW(None)?.0);
             let window = CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
+                WS_EX_APPWINDOW,
                 CLASS,
                 w!("Focuser — Websites"),
                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
@@ -200,7 +206,6 @@ impl WebsiteWindow {
             match result {
                 Ok(mut settings) => {
                     settings.reload(state, None);
-                    let _ = ShowWindow(window, SW_SHOW);
                     settings.focus();
                     Ok(settings)
                 }
@@ -210,6 +215,11 @@ impl WebsiteWindow {
                 }
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn hwnd(&self) -> HWND {
+        self.window
     }
 
     pub(super) fn is_open(&self) -> bool {
@@ -222,8 +232,8 @@ impl WebsiteWindow {
             return;
         }
         // SAFETY: The native controls belong to this GUI thread.
+        super::tray::activate_window(self.window);
         unsafe {
-            let _ = SetForegroundWindow(self.window);
             let _ = SetFocus(if self.snapshot.is_empty() {
                 self.list_name
             } else {

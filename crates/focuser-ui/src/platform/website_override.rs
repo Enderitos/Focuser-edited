@@ -68,7 +68,7 @@ impl OverrideWindow {
         unsafe {
             let instance = HINSTANCE(GetModuleHandleW(None)?.0);
             let window = CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
+                WS_EX_APPWINDOW,
                 CLASS,
                 w!("Focuser · Intentional Override"),
                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
@@ -149,7 +149,6 @@ impl OverrideWindow {
                     prompt.push_str(&sites.join(", "));
                 }
                 dialog.display(&prompt, "Confirm website");
-                let _ = ShowWindow(window, SW_SHOW);
                 dialog.focus();
                 Ok(dialog)
             })();
@@ -160,14 +159,19 @@ impl OverrideWindow {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn hwnd(&self) -> HWND {
+        self.window
+    }
+
     pub fn is_open(&self) -> bool {
         self.window != HWND::default()
     }
 
     pub fn focus(&self) {
         // SAFETY: The window and input are owned by the tray thread.
+        super::tray::activate_window(self.window);
         unsafe {
-            let _ = SetForegroundWindow(self.window);
             let _ = SetFocus(self.input);
         }
     }
@@ -196,8 +200,11 @@ impl OverrideWindow {
                 _ => {}
             }
         }
-        // SAFETY: The message and native child windows are live during dispatch.
-        unsafe { IsDialogMessageW(self.window, message) }.as_bool()
+        // SAFETY: Only route messages for this window and its own children.
+        unsafe {
+            (message.hwnd == self.window || IsChild(self.window, message.hwnd).as_bool())
+                && IsDialogMessageW(self.window, message).as_bool()
+        }
     }
 
     fn advance(&mut self, state: &AppState) {

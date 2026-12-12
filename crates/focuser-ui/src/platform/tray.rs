@@ -17,6 +17,8 @@ use windows::{
 use crate::{AppState, api, autostart, blocker, closing, foreground_watcher, machine_install};
 
 const TRAY: u32 = WM_APP + 1;
+const TRAY_ACTION: u32 = WM_APP + 8;
+const ICON_ID: u32 = 1;
 const WORKER: u32 = WM_APP + 2;
 const RESTORE_TRAY: u32 = WM_APP + 5;
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
@@ -25,12 +27,21 @@ const OPEN: usize = 1;
 const QUIT: usize = 2;
 const WEBSITES: usize = 3;
 static RECEIVER: AtomicIsize = AtomicIsize::new(0);
+static SHOW_WEBSITES_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn request_websites() {
+    SHOW_WEBSITES_REQUESTED.store(true, Ordering::Relaxed);
+    notify();
+}
 
 pub fn notify() {
     let window = RECEIVER.load(Ordering::Relaxed);
     if window != 0 {
         // SAFETY: The window belongs to this process. A late post may fail at shutdown.
-        let _ = unsafe { PostMessageW(HWND(window as _), WORKER, WPARAM(0), LPARAM(0)) };
+        if let Err(error) = unsafe { PostMessageW(HWND(window as _), WORKER, WPARAM(0), LPARAM(0)) }
+        {
+            tracing::warn!(%error, "Could not notify the tray thread");
+        }
     }
 }
 
@@ -59,44 +70,27 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
     // pointers passed to the APIs reference live values for each call.
     unsafe {
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
-        let class = w!("FocuserNativeTray");
-        let window_class = WNDCLASSW {
-            hInstance: instance,
-            lpszClassName: class,
-            lpfnWndProc: Some(default_window_proc),
-            ..Default::default()
-        };
-        anyhow::ensure!(
-            RegisterClassW(&window_class) != 0,
-            "could not register tray window"
-        );
         super::website_override::register(instance)?;
         super::website_settings::register(instance)?;
-        TASKBAR_CREATED.store(
-            RegisterWindowMessageW(w!("TaskbarCreated")),
-            Ordering::Relaxed,
-        );
-        let window = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            class,
-            w!("Focuser"),
-            WINDOW_STYLE::default(),
-            0,
-            0,
-            0,
-            0,
-            None,
-            None,
-            instance,
-            None,
-        )?;
+        let tray_icon = match TrayIcon::load() {
+            Ok(icon) => Some(icon),
+            Err(error) => {
+                tracing::warn!(%error, "Could not load the Focuser icon");
+                None
+            }
+        };
+        let icon_handle = match &tray_icon {
+            Some(icon) => icon.0,
+            None => LoadIconW(None, IDI_APPLICATION)?,
+        };
+        let window = create_tray_window(instance)?;
         let mut icon = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: window,
-            uID: 1,
+            uID: ICON_ID,
             uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
             uCallbackMessage: TRAY,
-            hIcon: LoadIconW(None, IDI_APPLICATION)?,
+            hIcon: icon_handle,
             ..Default::default()
         };
         copy_wide(&mut icon.szTip, "Focuser");
@@ -131,6 +125,41 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
     }
 }
 
+fn create_tray_window(instance: HINSTANCE) -> anyhow::Result<HWND> {
+    // SAFETY: The owning UI thread registers the class and creates the window.
+    unsafe {
+        let class = w!("FocuserNativeTray");
+        let window_class = WNDCLASSW {
+            hInstance: instance,
+            lpszClassName: class,
+            lpfnWndProc: Some(default_window_proc),
+            ..Default::default()
+        };
+        anyhow::ensure!(
+            RegisterClassW(&window_class) != 0,
+            "could not register tray window"
+        );
+        TASKBAR_CREATED.store(
+            RegisterWindowMessageW(w!("TaskbarCreated")),
+            Ordering::Relaxed,
+        );
+        Ok(CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            class,
+            w!("Focuser"),
+            WINDOW_STYLE::default(),
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            instance,
+            None,
+        )?)
+    }
+}
+
 unsafe extern "system" fn default_window_proc(
     window: HWND,
     message: u32,
@@ -140,6 +169,20 @@ unsafe extern "system" fn default_window_proc(
     if message != WM_NULL && message == TASKBAR_CREATED.load(Ordering::Relaxed) {
         // SAFETY: Requeue the Explorer broadcast onto the outer GUI loop.
         let _ = unsafe { PostMessageW(window, RESTORE_TRAY, WPARAM(0), LPARAM(0)) };
+        return LRESULT(0);
+    }
+    if message == TRAY {
+        // Sent messages arrive directly here. Posted ones reach here via
+        // DispatchMessageW. Defer actions in both cases to the outer loop.
+        if wparam.0 == ICON_ID as usize
+            && matches!(
+                lparam.0 as u32,
+                WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONUP
+            )
+        {
+            // SAFETY: Post only the scalar notification to this same window.
+            let _ = unsafe { PostMessageW(window, TRAY_ACTION, WPARAM(0), lparam) };
+        }
         return LRESULT(0);
     }
     if message == WM_CLOSE {
@@ -163,13 +206,16 @@ unsafe fn message_loop(
     // the GUI thread for the loop. The override window owns its controls.
     unsafe {
         loop {
+            // A modal menu may dispatch the wake-up message itself. Service
+            // pending opens once the outer UI loop regains control.
+            show_requested_windows(window, state, &mut websites, &mut dialog);
             match GetMessageW(&mut message, None, 0, 0).0 {
                 -1 => return Err(windows::core::Error::from_win32().into()),
                 0 => return Ok(()),
                 _ => {}
             }
             match message.message {
-                TRAY if message.hwnd == window => match message.lParam.0 as u32 {
+                TRAY_ACTION if message.hwnd == window => match message.lParam.0 as u32 {
                     WM_RBUTTONUP => match tray_menu(window) {
                         OPEN => open_override(window, state, &mut dialog),
                         WEBSITES => open_websites(window, state, &mut websites),
@@ -217,9 +263,6 @@ unsafe fn message_loop(
                                 ),
                         );
                     }
-                    if api::SHOW_WINDOW_REQUESTED.swap(false, Ordering::Relaxed) {
-                        open_override(window, state, &mut dialog);
-                    }
                     if let Some(soon) = closing::take_prompt() {
                         balloon(
                             icon,
@@ -254,15 +297,65 @@ unsafe fn message_loop(
                         }
                         continue;
                     }
-                    if let Some(dialog) = dialog.as_mut()
-                        && dialog.handle(&message, state)
+                    if let Some(override_window) = dialog.as_mut()
+                        && override_window.handle(&message, state)
                     {
+                        if !override_window.is_open() {
+                            dialog = None;
+                        }
                         continue;
                     }
                     let _ = TranslateMessage(&message);
                     DispatchMessageW(&message);
                 }
             }
+        }
+    }
+}
+
+fn show_requested_windows(
+    owner: HWND,
+    state: &AppState,
+    websites: &mut Option<super::website_settings::WebsiteWindow>,
+    dialog: &mut Option<super::website_override::OverrideWindow>,
+) {
+    if SHOW_WEBSITES_REQUESTED.swap(false, Ordering::Relaxed) {
+        open_websites(owner, state, websites);
+    }
+    if api::SHOW_WINDOW_REQUESTED.swap(false, Ordering::Relaxed) {
+        open_override(owner, state, dialog);
+    }
+}
+
+pub(super) fn activate_window(window: HWND) {
+    // SAFETY: This is called on the thread that owns the on-demand window.
+    unsafe {
+        if IsIconic(window).as_bool() {
+            let _ = ShowWindow(window, SW_RESTORE);
+        }
+        // Show explicitly. The first ShowWindow call can inherit a hidden
+        // show state from the process launcher.
+        if let Err(error) = SetWindowPos(
+            window,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        ) {
+            tracing::warn!(%error, "Could not show the Focuser window");
+        }
+        if !SetForegroundWindow(window).as_bool() {
+            // Respect Windows' foreground policy and make the taskbar entry
+            // discoverable when a browser request cannot activate the window.
+            let _ = FlashWindowEx(&FLASHWINFO {
+                cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+                hwnd: window,
+                dwFlags: FLASHW_TRAY,
+                uCount: 3,
+                dwTimeout: 0,
+            });
         }
     }
 }
@@ -284,7 +377,7 @@ fn open_websites(
 
 fn open_override(
     window: HWND,
-    state: &Arc<AppState>,
+    state: &AppState,
     dialog: &mut Option<super::website_override::OverrideWindow>,
 ) {
     let sites = match state.take_website_override_offer() {
@@ -341,9 +434,152 @@ fn balloon(icon: &NOTIFYICONDATAW, title: &str, body: &str) {
     let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &notice) };
 }
 
+struct TrayIcon(HICON);
+
+impl TrayIcon {
+    fn load() -> anyhow::Result<Self> {
+        let ico = include_bytes!("../../icons/icon.ico");
+        let count = usize::from(u16::from_le_bytes([ico[4], ico[5]]));
+        // SAFETY: This queries Windows for the system tray icon dimensions.
+        let (width, height) =
+            unsafe { (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON)) };
+        let entry = ico[6..]
+            .chunks_exact(16)
+            .take(count)
+            .min_by_key(|entry| {
+                let size = if entry[0] == 0 {
+                    256
+                } else {
+                    i32::from(entry[0])
+                };
+                (size < width, size.abs_diff(width))
+            })
+            .ok_or_else(|| anyhow::anyhow!("Focuser icon has no images"))?;
+        let length = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]) as usize;
+        let offset = u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]) as usize;
+        let image = ico
+            .get(offset..offset.saturating_add(length))
+            .ok_or_else(|| anyhow::anyhow!("Focuser icon image is truncated"))?;
+        // SAFETY: The embedded ICO entry contains a complete PNG icon resource.
+        // Without LR_SHARED the returned icon belongs to this caller.
+        Ok(Self(unsafe {
+            CreateIconFromResourceEx(image, true, 0x0003_0000, width, height, LR_DEFAULTCOLOR)
+        }?))
+    }
+}
+
+impl Drop for TrayIcon {
+    fn drop(&mut self) {
+        // SAFETY: This handle was created without LR_SHARED and is owned here.
+        let _ = unsafe { DestroyIcon(self.0) };
+    }
+}
+
 fn copy_wide(dest: &mut [u16], text: &str) {
     let limit = dest.len() - 1;
     for (slot, value) in dest[..limit].iter_mut().zip(text.encode_utf16()) {
         *slot = value;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        net::{TcpListener, TcpStream},
+        time::Duration,
+    };
+
+    fn next_message(window: HWND, kind: u32) -> MSG {
+        let mut msg = MSG::default();
+        // SAFETY: The test owns this window on the calling thread.
+        assert!(unsafe { PeekMessageW(&mut msg, window, kind, kind, PM_REMOVE) }.as_bool());
+        msg
+    }
+
+    #[test]
+    fn native_tray_dispatches_shell_and_http_events() {
+        // SAFETY: The test registers and dispatches the test windows on this thread.
+        let instance = HINSTANCE(unsafe { GetModuleHandleW(None) }.unwrap().0);
+        let window = create_tray_window(instance).unwrap();
+        super::super::website_settings::register_for_test(instance);
+        super::super::website_override::register(instance).unwrap();
+        let _icon = TrayIcon::load().unwrap();
+        let input = LPARAM(WM_LBUTTONUP as isize);
+        // SAFETY: All messages use scalar parameters and the test owns the window.
+        unsafe {
+            SendMessageW(window, TRAY, WPARAM(ICON_ID as usize), input);
+            PostMessageW(
+                window,
+                TRAY,
+                WPARAM(ICON_ID as usize),
+                LPARAM(WM_RBUTTONUP as isize),
+            )
+            .unwrap();
+        }
+        assert_eq!(next_message(window, TRAY_ACTION).lParam, input);
+        // SAFETY: This is the posted notification retrieved above.
+        unsafe { DispatchMessageW(&next_message(window, TRAY)) };
+        assert_eq!(
+            next_message(window, TRAY_ACTION).lParam.0,
+            WM_RBUTTONUP as isize
+        );
+
+        let state = Arc::new(AppState::new_headless(
+            focuser_core::BlockEngine::new(focuser_core::Database::open_in_memory().unwrap())
+                .unwrap(),
+        ));
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let api_state = Arc::clone(&state);
+        std::thread::spawn(move || api::serve(server, api_state));
+        RECEIVER.store(window.0 as isize, Ordering::Relaxed);
+        let mut settings = None;
+        let mut override_dialog = None;
+        for (request, is_get) in [
+            ("GET /api/show HTTP/1.0\r\n\r\n", true),
+            (
+                "POST /api/show HTTP/1.1\r\nOrigin: chrome-extension://official\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+                false,
+            ),
+        ] {
+            let mut client = TcpStream::connect(address).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            client.write_all(request.as_bytes()).unwrap();
+            let mut response = String::new();
+            client.read_to_string(&mut response).unwrap();
+            assert!(response.starts_with("HTTP/1.1 200"));
+            next_message(window, WORKER);
+            show_requested_windows(window, &state, &mut settings, &mut override_dialog);
+            let hwnd = if is_get {
+                assert!(override_dialog.is_none());
+                settings.as_ref().unwrap().hwnd()
+            } else {
+                override_dialog.as_ref().unwrap().hwnd()
+            };
+            // SAFETY: The on-demand window is alive and owned by this thread.
+            unsafe {
+                assert_eq!(
+                    GetWindowThreadProcessId(hwnd, None),
+                    GetWindowThreadProcessId(window, None)
+                );
+                assert!(IsWindowVisible(hwnd).as_bool());
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                activate_window(hwnd);
+                assert!(IsWindowVisible(hwnd).as_bool());
+                assert_ne!(
+                    GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_APPWINDOW.0,
+                    0
+                );
+            }
+        }
+        RECEIVER.store(0, Ordering::Relaxed);
+        drop(settings);
+        drop(override_dialog);
+        // SAFETY: The test no longer uses the hidden owner.
+        unsafe { DestroyWindow(window).unwrap() };
     }
 }

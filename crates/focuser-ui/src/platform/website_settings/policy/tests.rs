@@ -182,7 +182,7 @@ fn native_policy_dialogs_apply_controls_and_destroy_their_windows() {
     let (state, id) = state_with_list();
     // SAFETY: The test creates and destroys the controls on this thread.
     let instance = HINSTANCE(unsafe { GetModuleHandleW(None) }.unwrap().0);
-    super::super::register(instance).unwrap();
+    super::super::register_for_test(instance);
     let owner = super::super::WebsiteWindow::open(HWND::default(), &state).unwrap();
     for kind in [
         PolicyKind::Schedule,
