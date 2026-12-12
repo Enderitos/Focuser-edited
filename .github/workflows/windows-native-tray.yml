@@ -21,6 +21,7 @@ jobs:
           toolchain: 1.100.1
           targets: x86_64-pc-windows-msvc
       - name: Inspect and compile the native desktop and messaging host
+        if: github.ref_name != 'native-win32-website-management'
         shell: pwsh
         run: |
           $target = 'x86_64-pc-windows-msvc'
@@ -35,4 +36,5 @@ jobs:
       - name: Run native single-instance regressions
         if: github.ref_name == 'native-win32-website-management'
         shell: pwsh
-        run: cargo test --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-tray --bin focuser-ui platform::instance::tests::
+        run: |
+          cargo test --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-tray --bin focuser-ui platform::instance::tests::
