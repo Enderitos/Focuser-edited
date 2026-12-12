@@ -38,7 +38,7 @@ jobs:
           cargo build --locked --release --target $target -p focuser-native -p focuser-cli
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          $nsisHash = 'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156b7b0b3d8'
+          $nsisHash = 'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8'
           $nsisZip = Join-Path $env:RUNNER_TEMP 'nsis-3.13.zip'
           Invoke-WebRequest 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip' -OutFile $nsisZip
           if ((Get-FileHash $nsisZip -Algorithm SHA256).Hash -ine $nsisHash) { throw 'NSIS checksum mismatch' }
