@@ -1,0 +1,276 @@
+//! The modern challenge uses the same typed requests as the classic dialog.
+use std::{cell::RefCell, sync::Arc};
+
+use focuser_common::types::EntityId;
+use focuser_core::intentional_override::{OverrideReply, OverrideRequest};
+use slint::{ComponentHandle, ModelRc, SharedString, StyledText, VecModel};
+
+use super::{OverrideDialog, OverrideStage};
+use crate::AppState;
+
+#[derive(Default)]
+struct Challenge {
+    url: String,
+    list_id: EntityId,
+    ticket: Option<EntityId>,
+}
+
+pub(super) fn set_sites(view: &OverrideDialog, sites: Vec<String>) {
+    view.set_sites(ModelRc::new(VecModel::from(
+        sites
+            .into_iter()
+            .map(SharedString::from)
+            .collect::<Vec<_>>(),
+    )));
+}
+
+pub(super) fn bind(view: &OverrideDialog, state: Arc<AppState>) {
+    let challenge = RefCell::new(Challenge::default());
+    let weak = view.as_weak();
+    view.on_submit(move || {
+        if let Some(view) = weak.upgrade() {
+            submit(&view, &state, &mut challenge.borrow_mut());
+        }
+    });
+    let weak = view.as_weak();
+    view.on_edited(move |typed| {
+        if let Some(view) = weak.upgrade()
+            && view.get_stage() == OverrideStage::Answer
+        {
+            highlight(&view, typed.as_str());
+        }
+    });
+}
+
+fn submit(view: &OverrideDialog, state: &AppState, challenge: &mut Challenge) {
+    let value = view.get_value().to_string();
+    let request = match view.get_stage() {
+        OverrideStage::Site => {
+            let site = value.trim();
+            if site.is_empty() {
+                view.set_error("Enter a website address.".into());
+                return;
+            }
+            challenge.url = if site.contains("://") {
+                site.into()
+            } else {
+                format!("https://{site}")
+            };
+            OverrideRequest::question(challenge.url.clone())
+        }
+        OverrideStage::Answer => {
+            OverrideRequest::answer(challenge.url.clone(), challenge.list_id, value)
+        }
+        OverrideStage::Duration => {
+            let Some(ticket) = challenge.ticket else {
+                return;
+            };
+            OverrideRequest::grant(challenge.url.clone(), challenge.list_id, ticket, value)
+        }
+        OverrideStage::Granted => return,
+    };
+    match state.website_override(request) {
+        Ok(OverrideReply::Question {
+            list_id,
+            list_name,
+            question,
+        }) => {
+            challenge.list_id = list_id;
+            challenge.ticket = None;
+            view.set_scope(format!("{} · {}", challenge.url, list_name).into());
+            view.set_prompt_label(question.into());
+            highlight(view, "");
+            advance(view, OverrideStage::Answer);
+        }
+        Ok(OverrideReply::Verified { ticket }) => {
+            challenge.ticket = Some(ticket);
+            advance(view, OverrideStage::Duration);
+            view.set_prompt(Default::default());
+            view.set_prompt_label(Default::default());
+        }
+        Ok(OverrideReply::Granted) => {
+            challenge.ticket = None;
+            advance(view, OverrideStage::Granted);
+        }
+        Ok(OverrideReply::IncorrectAnswer) => view.set_error("That answer does not match.".into()),
+        Ok(OverrideReply::InvalidDuration) => {
+            view.set_error("Enter a positive whole number of minutes.".into());
+        }
+        Ok(OverrideReply::Unavailable) => {
+            advance(view, OverrideStage::Site);
+            view.set_value(challenge.url.as_str().into());
+            *challenge = Challenge::default();
+            view.set_scope(Default::default());
+            view.set_prompt(Default::default());
+            view.set_prompt_label(Default::default());
+            view.set_error(
+                "This address has no eligible override. Confirm the website to try again.".into(),
+            );
+        }
+        Err(error) => {
+            tracing::warn!(%error, "Could not check Intentional Override");
+            view.set_error("Could not check the override. Try again.".into());
+        }
+    }
+}
+
+fn advance(view: &OverrideDialog, stage: OverrideStage) {
+    view.set_stage(stage);
+    view.set_value(Default::default());
+    view.set_error(Default::default());
+    if stage != OverrideStage::Granted {
+        view.invoke_focus_entry();
+    }
+}
+
+fn highlight(view: &OverrideDialog, typed: &str) {
+    let prompt = view.get_prompt_label();
+    let markup = prompt_markup(prompt.as_str(), typed);
+    view.set_prompt(
+        StyledText::from_markdown(&markup)
+            .unwrap_or_else(|_| StyledText::from_plain_text(prompt.as_str())),
+    );
+}
+
+/// Reference UI behavior: compare words against the public prompt in place.
+/// The saved answer is private and only the backend can validate it.
+fn prompt_markup(prompt: &str, typed: &str) -> String {
+    let mut typed = typed.split_whitespace();
+    let mut markup = String::new();
+    for part in prompt.split_inclusive(char::is_whitespace) {
+        let word = part.trim_end();
+        let matches = !word.is_empty()
+            && typed
+                .next()
+                .is_some_and(|value| value.to_lowercase() == word.to_lowercase());
+        if matches {
+            markup.push_str("<font color=\"#4ade80\">");
+        }
+        for ch in word.chars() {
+            if ch.is_ascii_punctuation() {
+                markup.push('\\');
+            }
+            markup.push(ch);
+        }
+        if matches {
+            markup.push_str("</font>");
+        }
+        markup.push_str(&part[word.len()..]);
+    }
+    markup
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use focuser_common::types::{BlockList, IntentionalOverride, WebsiteRule};
+    use focuser_core::{BlockEngine, Database};
+    use slint::{
+        Model, PlatformError,
+        platform::{Platform, WindowAdapter, software_renderer::MinimalSoftwareWindow},
+    };
+    use std::rc::Rc;
+
+    struct Offscreen(Rc<MinimalSoftwareWindow>);
+
+    impl Platform for Offscreen {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn challenge_callbacks_confirm_a_site_and_grant_only_its_eligible_list() {
+        let surface = MinimalSoftwareWindow::new(Default::default());
+        slint::platform::set_platform(Box::new(Offscreen(surface.clone()))).unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let mut list = BlockList::new("Focus");
+        list.websites.push(WebsiteRule::domain("example.test"));
+        list.intentional_override = Some(IntentionalOverride {
+            enabled: true,
+            question: "Read the prompt".into(),
+            answer_hash: IntentionalOverride::hash_answer("Planned research").unwrap(),
+        });
+        db.create_block_list(&list).unwrap();
+
+        let mut independent = BlockList::new("Independent");
+        independent
+            .websites
+            .push(WebsiteRule::domain("example.test"));
+        db.create_block_list(&independent).unwrap();
+
+        let state = Arc::new(AppState::new_headless(BlockEngine::new(db).unwrap()));
+        state.note_website_block("example.test");
+        state.request_website_override_offer();
+        let view = OverrideDialog::new().unwrap();
+        view.show().unwrap();
+        let (width, height) = (570, 470);
+        surface.set_size(slint::PhysicalSize::new(width, height));
+        set_sites(&view, state.take_website_override_offer().unwrap().unwrap());
+        assert_eq!(view.get_sites().row_data(0).unwrap(), "example.test");
+        bind(&view, state.clone());
+
+        view.set_value("example.test/watch".into());
+        assert_eq!(view.get_stage(), OverrideStage::Site);
+        view.invoke_submit();
+        assert_eq!(view.get_stage(), OverrideStage::Answer);
+        assert!(view.get_scope().contains("Focus"));
+        view.set_value("Read the prompt".into());
+        view.invoke_edited("Read the prompt".into());
+        let mut pixels = vec![slint::Rgb8Pixel::default(); (width * height) as usize];
+        assert!(surface.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, width as usize);
+        }));
+        assert!(pixels.iter().any(|p| p.g > 170 && p.r < 110 && p.b < 155));
+        view.invoke_submit();
+        assert_eq!(view.get_stage(), OverrideStage::Answer);
+        assert!(view.get_error().contains("does not match"));
+
+        view.set_value("Planned research".into());
+        view.invoke_submit();
+        assert_eq!(view.get_stage(), OverrideStage::Duration);
+        assert!(matches!(
+            state
+                .website_override(OverrideRequest::question(
+                    "https://example.test/watch".into()
+                ))
+                .unwrap(),
+            OverrideReply::Question { .. }
+        ));
+        view.set_value("0".into());
+        view.invoke_submit();
+        assert_eq!(view.get_stage(), OverrideStage::Duration);
+        assert!(view.get_error().contains("positive"));
+        view.set_value("5".into());
+        view.invoke_submit();
+        assert_eq!(view.get_stage(), OverrideStage::Granted);
+
+        let engine = state.engine.lock().unwrap();
+        let rules = engine.extension_rules_with_overrides(&[], &[]).unwrap();
+        assert_eq!(rules.scopes.len(), 2);
+        assert_eq!(
+            rules
+                .scopes
+                .iter()
+                .filter(|scope| scope
+                    .rules
+                    .allowed_wildcards
+                    .iter()
+                    .any(|host| host == "example.test"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn highlight_only_marks_public_words_at_the_same_position() {
+        let markup = prompt_markup("First first [word]?", "FIRST wrong [word]?");
+        assert_eq!(
+            markup,
+            r##"<font color="#4ade80">First</font> first <font color="#4ade80">\[word\]\?</font>"##
+        );
+        assert!(StyledText::from_markdown(&markup).is_ok());
+        assert_eq!(prompt_markup("<b> first", "wrong"), r"\<b\> first");
+    }
+}

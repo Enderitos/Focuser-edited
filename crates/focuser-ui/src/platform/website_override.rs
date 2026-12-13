@@ -1,7 +1,6 @@
 //! Small native entry point for the existing website override workflow.
 use focuser_common::types::EntityId;
 use focuser_core::intentional_override::{OverrideReply, OverrideRequest};
-use serde_json::json;
 use windows::{
     Win32::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
@@ -229,20 +228,14 @@ impl OverrideWindow {
             Stage::Granted => return,
         };
         let request = match &self.stage {
-            Stage::Site => Ok(OverrideRequest::question(url.clone())),
-            Stage::Answer { list_id, .. } => serde_json::from_value(json!({
-                "url": url, "action": "answer", "list_id": list_id, "answer": value
-            })),
+            Stage::Site => OverrideRequest::question(url.clone()),
+            Stage::Answer { list_id, .. } => OverrideRequest::answer(url.clone(), *list_id, value),
             Stage::Duration {
                 list_id, ticket, ..
-            } => serde_json::from_value(json!({
-                "url": url, "action": "grant", "list_id": list_id, "ticket": ticket, "minutes": value
-            })),
+            } => OverrideRequest::grant(url.clone(), *list_id, *ticket, value),
             Stage::Granted => return,
         };
-        let reply = request
-            .ok()
-            .and_then(|request| state.website_override(request).ok());
+        let reply = state.website_override(request).ok();
         match reply {
             Some(OverrideReply::Question {
                 list_id,

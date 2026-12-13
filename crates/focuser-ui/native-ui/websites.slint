@@ -1,4 +1,4 @@
-import { AboutSlint, Button, ComboBox, LineEdit, ListView, TextEdit } from "std-widgets.slint";
+import { AboutSlint, Button, ComboBox, LineEdit, ListView, ScrollView, TextEdit } from "std-widgets.slint";
 import "InterVariable.ttf";
 
 export global Theme {
@@ -567,6 +567,115 @@ export component WebsitesWindow inherits Window {
                             remove => { root.delete-list(entry.id); }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+export enum OverrideStage { site, answer, duration, granted }
+
+export component OverrideDialog inherits Window {
+    title: "Focuser · Intentional Override";
+    default-font-family: "Inter";
+    background: Theme.canvas;
+    preferred-width: 570px;
+    preferred-height: 470px;
+    min-width: 370px;
+    min-height: 370px;
+    forward-focus: entry;
+
+    in property <OverrideStage> stage;
+    in property <[string]> sites;
+    in property <string> scope;
+    in property <string> prompt-label;
+    in property <styled-text> prompt;
+    in property <string> error;
+    in-out property <string> value;
+    callback edited(string);
+    callback submit();
+    callback dismiss();
+    public function focus-entry() { entry.focus(); }
+
+    VerticalLayout {
+        padding: 22px;
+        spacing: 14px;
+        Copy { text: "Intentional Override"; font-size: 24px; font-weight: 700; }
+        Card {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                if stage == OverrideStage.site: Copy {
+                    text: "Choose a recent blocked website or enter its full address.";
+                    wrap: word-wrap;
+                }
+                if stage == OverrideStage.site && sites.length > 0: ComboBox {
+                    model: root.sites;
+                    current-index: -1;
+                    accessible-label: "Recent blocked websites";
+                    selected(site) => { root.value = site; entry.focus(); }
+                }
+                if stage != OverrideStage.site: Copy {
+                    text: root.scope;
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
+                if stage == OverrideStage.answer: prompt-scroll := ScrollView {
+                    min-height: 52px;
+                    vertical-stretch: 1;
+                    content-width: self.visible-width;
+                    content-height: prompt-text.preferred-height;
+                    prompt-text := StyledText {
+                        width: prompt-scroll.visible-width;
+                        height: self.preferred-height;
+                        text: root.prompt;
+                        default-color: Theme.ink;
+                        default-font-size: 15px;
+                        accessible-role: text;
+                        accessible-label: root.prompt-label;
+                    }
+                }
+                if stage == OverrideStage.duration: Copy {
+                    text: "Start an override for this site on this list. Other lists still enforce their own rules.";
+                    wrap: word-wrap;
+                }
+                if stage == OverrideStage.granted: Copy {
+                    text: "Override granted for this list. Reload the site if needed.";
+                    wrap: word-wrap;
+                }
+                if stage != OverrideStage.granted: Copy {
+                    text: stage == OverrideStage.site ? "Website"
+                        : stage == OverrideStage.answer ? "Answer" : "Duration in minutes";
+                }
+                entry := LineEdit {
+                    visible: stage != OverrideStage.granted;
+                    text <=> root.value;
+                    accessible-label: stage == OverrideStage.site ? "Website"
+                        : stage == OverrideStage.answer ? "Answer" : "Duration in minutes";
+                    edited(value) => { root.edited(value); }
+                    accepted => { root.submit(); }
+                }
+                if root.error != "": Copy {
+                    text: root.error;
+                    color: #fda4af;
+                    wrap: word-wrap;
+                }
+                Rectangle { vertical-stretch: stage == OverrideStage.answer ? 0 : 1; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            Rectangle { horizontal-stretch: 1; }
+            if stage != OverrideStage.granted: Button { text: "Cancel"; clicked => { root.dismiss(); } }
+            AccentButton {
+                enabled: true;
+                label: stage == OverrideStage.site ? "Confirm website"
+                    : stage == OverrideStage.answer ? "Continue"
+                    : stage == OverrideStage.duration ? "Start override" : "Close";
+                clicked => {
+                    if stage == OverrideStage.granted { root.dismiss(); }
+                    else { root.submit(); }
                 }
             }
         }

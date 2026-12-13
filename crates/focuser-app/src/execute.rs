@@ -4,10 +4,12 @@
 //! variant without handling it here is a compile error.
 
 use focuser_common::allowance::Allowance;
-use focuser_common::host::canonical_host;
+use focuser_common::host::{
+    canonical_host, normalize_website_wildcard, website_wildcard_for_matching,
+};
 use focuser_common::types::{
-    AppRule, BlockList, EntityId, ExceptionRule, Lock, Protection, Schedule, WebsiteMatchType,
-    WebsiteRule,
+    AppRule, BlockList, EntityId, ExceptionRule, ExceptionType, Lock, Protection, Schedule,
+    WebsiteMatchType, WebsiteRule,
 };
 use focuser_core::{BlockEngine, pomodoro};
 
@@ -158,7 +160,7 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
         // ─── Website rules ────────────────────────────────────────
         Command::AddWebsiteRule { list_id, rule } => {
             let mut match_type = rule;
-            normalize(&mut match_type);
+            normalize(&mut match_type).map_err(|error| CommandError::Validation(error.into()))?;
             let created = WebsiteRule {
                 id: focuser_common::types::new_id(),
                 match_type,
@@ -192,7 +194,7 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
         } => {
             let mut added = 0u32;
             add_to_list(ctx, &mut engine, list_id, |list| {
-                for raw in &values {
+                for (index, raw) in values.iter().enumerate() {
                     let value = raw.trim().to_lowercase();
                     // Blank lines and `#` comments come from pasted host files
                     // and block-list exports; they are not rules.
@@ -201,7 +203,9 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
                     }
 
                     let mut candidate = kind.rule(&value);
-                    normalize(&mut candidate.match_type);
+                    normalize(&mut candidate.match_type).map_err(|error| {
+                        CommandError::Validation(format!("Bulk import line {}: {error}", index + 1))
+                    })?;
                     if website_value(&candidate).is_some_and(|v| v.is_empty()) {
                         continue;
                     }
@@ -264,9 +268,21 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
         Command::AddException { list_id, exception } => {
             // An address with a path allows that page, anything else the
             // site (#21). A blank value allows nothing, so it is refused.
-            let exception_type = exception.normalized().ok_or_else(|| {
-                CommandError::Validation("enter a domain or a page address".into())
-            })?;
+            let exception_type = match exception {
+                ExceptionType::Wildcard(pattern) => {
+                    let pattern = normalize_website_wildcard(&pattern)
+                        .map_err(|error| CommandError::Validation(error.into()))?;
+                    if pattern.contains(['/', '#', '@', ':']) {
+                        return Err(CommandError::Validation(
+                            "Wildcard exceptions match hostnames. Use a URL path exception for a specific page.".into(),
+                        ));
+                    }
+                    ExceptionType::Wildcard(pattern.into())
+                }
+                other => other.normalized().ok_or_else(|| {
+                    CommandError::Validation("enter a domain or a page address".into())
+                })?,
+            };
             let created = ExceptionRule {
                 id: focuser_common::types::new_id(),
                 exception_type,
@@ -1260,18 +1276,27 @@ fn website_key(rule: &WebsiteRule) -> (u8, String) {
     match &rule.match_type {
         WebsiteMatchType::Domain(v) => (0, canonical_host(v)),
         WebsiteMatchType::Keyword(v) => (1, v.trim().to_lowercase()),
-        WebsiteMatchType::Wildcard(v) => (2, v.trim().to_lowercase()),
+        WebsiteMatchType::Wildcard(v) => {
+            (2, website_wildcard_for_matching(v).trim().to_lowercase())
+        }
         WebsiteMatchType::UrlPath(v) => (3, v.trim().to_lowercase()),
         WebsiteMatchType::EntireInternet => (4, String::new()),
     }
 }
 
-/// A domain is stored in its canonical form; everything else as typed.
-fn normalize(match_type: &mut WebsiteMatchType) {
-    if let WebsiteMatchType::Domain(d) = match_type {
-        *d = canonical_host(d);
+fn normalize(match_type: &mut WebsiteMatchType) -> Result<(), &'static str> {
+    if let WebsiteMatchType::Domain(domain) = match_type {
+        if domain.contains('*') {
+            *match_type = WebsiteMatchType::Wildcard(std::mem::take(domain));
+        } else {
+            *domain = canonical_host(domain);
+        }
+    }
+    if let WebsiteMatchType::Wildcard(pattern) = match_type {
+        *pattern = normalize_website_wildcard(pattern)?.into();
     }
     match_type.simplify();
+    Ok(())
 }
 
 /// Reject mutations to a block list whose protection window is still open.
@@ -1538,6 +1563,82 @@ mod tests {
             &websites[0].match_type,
             WebsiteMatchType::Domain(d) if d == "pornhub.com"
         ));
+    }
+
+    #[test]
+    fn wildcard_entry_points_normalize_pasted_urls_and_reject_invalid_imports_atomically() {
+        let ctx = ctx();
+        let list = create(&ctx, "Sites");
+        let result = execute(
+            &ctx,
+            Command::AddWebsiteRule {
+                list_id: list.id,
+                rule: WebsiteMatchType::Wildcard("  HTTPS://*.example.test/videos/*?v=*  ".into()),
+            },
+        )
+        .unwrap();
+        assert!(matches!(result, CommandResult::WebsiteRule(rule)
+            if matches!(&rule.match_type, WebsiteMatchType::Wildcard(pattern)
+                if pattern == "*.example.test/videos/*?v=*")));
+
+        let import = |values: &[&str]| {
+            execute(
+                &ctx,
+                Command::BulkImportWebsites {
+                    list_id: list.id,
+                    kind: WebsiteRuleKind::Wildcard,
+                    values: values.iter().map(|value| (*value).into()).collect(),
+                },
+            )
+        };
+        let error = import(&["# rules", "http://valid.test/*", "ftp://wrong.test/*"]).unwrap_err();
+        assert_eq!(error.code(), "validation");
+        assert!(error.to_string().contains("line 3"));
+        assert_eq!(lists(&ctx)[0].websites.len(), 1);
+        assert_eq!(
+            import(&[
+                "http://*.example.test/videos/*?v=*",
+                "https://new.test/path*"
+            ])
+            .unwrap()
+            .as_count(),
+            Some(1)
+        );
+        for invalid in [
+            "https://",
+            "http:/example.test/*",
+            "https:///missing",
+            "example.test/with space*",
+        ] {
+            assert!(import(&[invalid]).is_err(), "{invalid}");
+        }
+
+        // A wildcard typed under the default Domain kind still retains its path.
+        let result = execute(
+            &ctx,
+            Command::AddWebsiteRule {
+                list_id: list.id,
+                rule: WebsiteMatchType::Domain("https://*.another.test/only".into()),
+            },
+        )
+        .unwrap();
+        assert!(matches!(result, CommandResult::WebsiteRule(rule)
+            if matches!(&rule.match_type, WebsiteMatchType::Wildcard(pattern)
+                if pattern == "*.another.test/only")));
+
+        let add_exception = |pattern: &str| {
+            execute(
+                &ctx,
+                Command::AddException {
+                    list_id: list.id,
+                    exception: ExceptionType::Wildcard(pattern.into()),
+                },
+            )
+        };
+        assert!(matches!(add_exception("https://*.allowed.test").unwrap(),
+            CommandResult::Exception(rule) if matches!(&rule.exception_type,
+                ExceptionType::Wildcard(pattern) if pattern == "*.allowed.test")));
+        assert!(add_exception("https://*.allowed.test/videos/*").is_err());
     }
 
     #[test]

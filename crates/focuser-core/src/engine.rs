@@ -1,6 +1,6 @@
 use focuser_common::error::Result;
 use focuser_common::extension::ExtensionRuleSet;
-use focuser_common::host::{hosts_entries, name_patterns};
+use focuser_common::host::{hosts_entries, name_patterns, website_wildcard_for_matching};
 use focuser_common::ipc::ProtectionInfo;
 use focuser_common::types::{BlockList, EntityId, ExceptionType, WebsiteMatchType};
 use tracing::{debug, info, warn};
@@ -202,7 +202,9 @@ impl BlockEngine {
                         rules.blocked_keywords.push(kw.clone());
                     }
                     WebsiteMatchType::Wildcard(pat) => {
-                        rules.blocked_wildcards.push(pat.clone());
+                        rules
+                            .blocked_wildcards
+                            .push(website_wildcard_for_matching(pat).into());
                     }
                     WebsiteMatchType::UrlPath(path) => {
                         rules.blocked_url_paths.push(path.clone());
@@ -446,7 +448,9 @@ fn website_rules(list: &BlockList) -> ExtensionRuleSet {
                     .extend(name_patterns(d).into_iter().flatten());
             }
             WebsiteMatchType::Keyword(k) => scoped.blocked_keywords.push(k.clone()),
-            WebsiteMatchType::Wildcard(w) => scoped.blocked_wildcards.push(w.clone()),
+            WebsiteMatchType::Wildcard(w) => scoped
+                .blocked_wildcards
+                .push(website_wildcard_for_matching(w).into()),
             WebsiteMatchType::UrlPath(p) => scoped.blocked_url_paths.push(p.clone()),
             WebsiteMatchType::EntireInternet => scoped.block_entire_internet = true,
         }
@@ -585,6 +589,41 @@ mod tests {
         assert!(rules.blocked_keywords.is_empty());
         assert!(rules.blocked_wildcards.is_empty());
         assert!(!rules.block_entire_internet);
+    }
+
+    #[test]
+    fn legacy_wildcards_keep_their_paths_in_both_extension_rule_formats() {
+        let db = Database::open_in_memory().unwrap();
+        let mut list = BlockList::new("Legacy");
+        let original = "https://*.example.test/blocked";
+        let rule = WebsiteRule::wildcard(original);
+        assert!(rule.matches_url("http://www.example.test/blocked"));
+        assert!(!rule.matches_url("http://www.example.test/other"));
+        assert!(!rule.matches_domain("www.example.test"));
+        assert!(
+            WebsiteRule::wildcard("https://example.test/media/*")
+                .matches_url("http://example.test/media/nested/watch")
+        );
+        list.websites.push(rule);
+        db.create_block_list(&list).unwrap();
+
+        let engine = BlockEngine::new(db).unwrap();
+        let rules = engine.compile_extension_rules();
+        assert_eq!(rules.blocked_wildcards, ["*.example.test/blocked"]);
+        assert_eq!(
+            engine
+                .website_scopes_at(chrono::Local::now())
+                .next()
+                .unwrap()
+                .1
+                .rules
+                .blocked_wildcards,
+            ["*.example.test/blocked"]
+        );
+        assert!(matches!(
+            &engine.db().get_block_list(list.id).unwrap().websites[0].match_type,
+            WebsiteMatchType::Wildcard(pattern) if pattern == original
+        ));
     }
 
     #[test]

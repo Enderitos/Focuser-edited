@@ -1,4 +1,7 @@
-use crate::host::{canonical_host, host_matches, wildcard_matches};
+use crate::host::{
+    canonical_host, host_matches, website_wildcard_for_matching, website_wildcard_matches_url,
+    wildcard_matches,
+};
 use crate::types::{
     AppMatchType, AppRule, BlockList, ExceptionType, WebsiteMatchType, WebsiteRule,
 };
@@ -67,7 +70,9 @@ impl WebsiteRule {
     pub fn matches_domain(&self, domain: &str) -> bool {
         match &self.match_type {
             WebsiteMatchType::Domain(d) => host_matches(d, domain),
-            WebsiteMatchType::Wildcard(pattern) => wildcard_matches(pattern, domain),
+            WebsiteMatchType::Wildcard(pattern) => {
+                wildcard_matches(website_wildcard_for_matching(pattern), domain)
+            }
             WebsiteMatchType::Keyword(kw) => domain.contains(&kw.to_lowercase()),
             // Domain-only check, so only the host part of the pattern applies.
             WebsiteMatchType::UrlPath(path) => host_matches(path, domain),
@@ -87,8 +92,7 @@ impl WebsiteRule {
             // Against the host as well as the URL, so `*.youtube.com` catches a
             // page on it. The extension matches both the same way.
             WebsiteMatchType::Wildcard(pattern) => {
-                glob_match::glob_match(&pattern.to_lowercase(), &url_lower)
-                    || wildcard_matches(pattern, &canonical_host(&url_lower))
+                website_wildcard_matches_url(pattern, &canonical_host(&url_lower), &url_lower)
             }
             WebsiteMatchType::Keyword(kw) => url_lower.contains(&kw.to_lowercase()),
             WebsiteMatchType::UrlPath(path) => url_lower.contains(&path.to_lowercase()),

@@ -54,6 +54,85 @@ fn without_scheme(raw: &str) -> &str {
     }
 }
 
+/// Browser rules compare both the full URL and its scheme-free form. A pasted
+/// HTTP(S) prefix is address syntax; the host/path glob applies to both.
+pub fn normalize_website_wildcard(raw: &str) -> Result<&str, &'static str> {
+    let raw = raw.trim();
+    let scheme = raw.split_once("://").filter(|(prefix, _)| {
+        !prefix.is_empty()
+            && prefix
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.' | '*' | '?'))
+    });
+    let pattern = match scheme {
+        Some((name, rest))
+            if name.eq_ignore_ascii_case("http") || name.eq_ignore_ascii_case("https") =>
+        {
+            if rest.is_empty() || rest.starts_with(['/', '#', ':']) {
+                return Err("Enter a host or host wildcard after http:// or https://.");
+            }
+            rest
+        }
+        // Existing URL globs can deliberately match a scheme with * or ?.
+        Some((name, _))
+            if name.contains(['*', '?'])
+                && ["http", "https"]
+                    .iter()
+                    .any(|scheme| glob_match::glob_match(&name.to_ascii_lowercase(), scheme)) =>
+        {
+            raw
+        }
+        Some(_) => return Err("Wildcard URLs support only http:// and https://."),
+        None if raw
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http:"))
+            || raw
+                .get(..6)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https:")) =>
+        {
+            return Err("Use http:// or https:// before the wildcard host.");
+        }
+        None => raw,
+    };
+    if pattern.starts_with(['/', '#', ':']) {
+        return Err("Start the wildcard with a host or use * before a path.");
+    }
+    if pattern.is_empty() || pattern.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("Enter a wildcard without spaces or control characters.");
+    }
+    Ok(pattern)
+}
+
+/// Apply compatible HTTP(S) normalization to rules saved by older versions.
+/// Keep other historical values as stored.
+pub fn website_wildcard_for_matching(raw: &str) -> &str {
+    normalize_website_wildcard(raw).unwrap_or(raw)
+}
+
+/// Match the same full URL, scheme-free URL and www-free URL as the extension.
+pub fn website_wildcard_matches_url(pattern: &str, host: &str, url: &str) -> bool {
+    let pattern = website_wildcard_for_matching(pattern);
+    if wildcard_matches(pattern, host) {
+        return true;
+    }
+    let url = url.to_lowercase();
+    let bare = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(&url);
+    // Browser globs treat only * and ? as special, including across slashes.
+    let glob = regex::escape(&pattern.to_lowercase())
+        .replace(r"\*", ".*")
+        .replace(r"\?", ".");
+    regex::Regex::new(&format!("^(?:{glob})$")).is_ok_and(|regex| {
+        regex.is_match(&url)
+            || regex.is_match(bare)
+            || bare
+                .strip_prefix("www.")
+                .is_some_and(|bare| regex.is_match(bare))
+    })
+}
+
 /// Split a typed address into its host and the page under it, when it names a
 /// page at all: `youtube.com/@name` does, `youtube.com/` does not.
 ///
@@ -142,7 +221,9 @@ pub fn wildcard_matches(pattern: &str, host: &str) -> bool {
     }
 
     match pattern.strip_prefix("*.") {
-        Some(apex) if !apex.contains(['*', '?']) => host_matches(apex, &canonical),
+        Some(apex) if !apex.contains(['*', '?', '/', '#', ':', '@']) => {
+            host_matches(apex, &canonical)
+        }
         _ => false,
     }
 }

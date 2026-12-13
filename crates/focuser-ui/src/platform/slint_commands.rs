@@ -1,5 +1,6 @@
 //! Translate Websites form selections into the existing engine commands.
 use focuser_app::{Command, command::WebsiteRuleKind};
+use focuser_common::host::website_wildcard_for_matching;
 use focuser_common::types::{EntityId, ExceptionType, WebsiteMatchType};
 use serde::Deserialize;
 
@@ -23,10 +24,11 @@ fn website_kind(index: i32) -> Result<WebsiteRuleKind, &'static str> {
 }
 
 fn broad_pattern(value: &str) -> bool {
+    let value = website_wildcard_for_matching(value);
     !value.is_empty()
         && value
             .chars()
-            .all(|ch| matches!(ch, '*' | '.' | '?') || ch.is_whitespace())
+            .all(|ch| matches!(ch, '*' | '.' | '?' | '/' | ':') || ch.is_whitespace())
 }
 
 pub(super) fn add_website(
@@ -154,6 +156,17 @@ mod tests {
             assert_eq!(confirm, index == 4);
         }
         assert!(add_website(list, 2, "*.*").unwrap().1);
+        assert!(add_website(list, 2, "https://*").unwrap().1);
+        assert!(
+            bulk_import(
+                list,
+                2,
+                "example.test/*
+http://*/*"
+            )
+            .unwrap()
+            .1
+        );
         assert!(add_website(list, 0, "").is_err());
         assert!(add_website(list, 5, "example.com").is_err());
         for index in 0..3 {

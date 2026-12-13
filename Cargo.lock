@@ -2056,6 +2056,7 @@ dependencies = [
  "password-hash",
  "plist",
  "png 0.18.1",
+ "regex",
  "resvg 0.47.0",
  "serde",
  "serde_json",

@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Local, Utc};
 use focuser_common::error::Result;
 use focuser_common::extension::{ExtensionListScope, ExtensionRuleSet};
-use focuser_common::host::{any_host_matches, canonical_host, host_matches, wildcard_matches};
+use focuser_common::host::{
+    any_host_matches, canonical_host, host_matches, website_wildcard_matches_url, wildcard_matches,
+};
 use focuser_common::types::{EntityId, IntentionalOverride, new_id};
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +41,24 @@ impl OverrideRequest {
         Self {
             url,
             action: OverrideAction::Question,
+        }
+    }
+
+    pub fn answer(url: String, list_id: EntityId, answer: String) -> Self {
+        Self {
+            url,
+            action: OverrideAction::Answer { list_id, answer },
+        }
+    }
+
+    pub fn grant(url: String, list_id: EntityId, ticket: EntityId, minutes: String) -> Self {
+        Self {
+            url,
+            action: OverrideAction::Grant {
+                list_id,
+                ticket,
+                minutes,
+            },
         }
     }
 }
@@ -289,7 +309,6 @@ fn expiration(now: i64, minutes: &str) -> Option<i64> {
 
 struct Site<'a> {
     url: &'a str,
-    bare: &'a str,
     raw_host: &'a str,
     hostname: String,
     path: String,
@@ -337,7 +356,6 @@ impl<'a> Site<'a> {
         };
         Some(Self {
             url,
-            bare,
             raw_host,
             hostname,
             path,
@@ -368,7 +386,6 @@ impl<'a> Site<'a> {
             return false;
         }
         let url = self.url.to_lowercase();
-        let bare = self.bare.to_lowercase();
         rules.block_entire_internet
             || any_host_matches(&rules.blocked_domains, self.raw_host)
             || rules
@@ -376,19 +393,10 @@ impl<'a> Site<'a> {
                 .iter()
                 .chain(&rules.blocked_url_paths)
                 .any(|rule| url.contains(&rule.to_lowercase()))
-            || rules.blocked_wildcards.iter().any(|pattern| {
-                let regex = regex::escape(&pattern.to_lowercase())
-                    .replace(r"\*", ".*")
-                    .replace(r"\?", ".");
-                wildcard_matches(pattern, self.raw_host)
-                    || regex::Regex::new(&format!("^(?:{regex})$")).is_ok_and(|re| {
-                        re.is_match(&url)
-                            || re.is_match(&bare)
-                            || bare
-                                .strip_prefix("www.")
-                                .is_some_and(|bare| re.is_match(bare))
-                    })
-            })
+            || rules
+                .blocked_wildcards
+                .iter()
+                .any(|pattern| website_wildcard_matches_url(pattern, self.raw_host, &url))
     }
 }
 

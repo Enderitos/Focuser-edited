@@ -10,20 +10,31 @@ use std::{
 
 #[path = "slint_pages.rs"]
 mod pages;
+#[path = "slint_override.rs"]
+mod website_override;
 
 slint::include_modules!();
 
 thread_local! {
     static VIEW: RefCell<Option<WebsitesWindow>> = const { RefCell::new(None) };
+    static OVERRIDE: RefCell<Option<OverrideDialog>> = const { RefCell::new(None) };
 }
 
 type ClassicRequest = (EntityId, ClassicPage);
+
+#[derive(Clone)]
+enum ViewRequest {
+    Websites,
+    Override(Vec<String>),
+}
 
 #[derive(Default)]
 pub(super) struct Preview {
     ready: Option<mpsc::Receiver<()>>,
     worker: Option<std::thread::JoinHandle<()>>,
+    pending: Vec<ViewRequest>,
     classic: Option<(mpsc::Sender<ClassicRequest>, mpsc::Receiver<ClassicRequest>)>,
+    classic_override: Option<(mpsc::Sender<Vec<String>>, mpsc::Receiver<Vec<String>>)>,
 }
 
 impl Preview {
@@ -33,58 +44,92 @@ impl Preview {
             .flat_map(|(_, receiver)| receiver.try_iter())
     }
 
+    pub(super) fn classic_overrides(&self) -> impl Iterator<Item = Vec<String>> + '_ {
+        self.classic_override
+            .iter()
+            .flat_map(|(_, receiver)| receiver.try_iter())
+    }
+
     pub(super) fn open(&mut self, state: &Arc<AppState>) {
-        let classic = self.classic.get_or_insert_with(mpsc::channel).0.clone();
-        if let Some(worker) = &self.worker
-            && !worker.is_finished()
-        {
-            if self
-                .ready
-                .as_ref()
-                .is_some_and(|ready| ready.try_recv().is_ok())
-            {
-                self.ready = None;
-            }
-            if self.ready.is_none() {
-                let state = state.clone();
-                if slint::invoke_from_event_loop(move || present(state, classic)).is_err() {
-                    tray::request_websites();
+        self.enqueue(state, ViewRequest::Websites);
+    }
+
+    pub(super) fn open_override(&mut self, state: &Arc<AppState>, sites: Vec<String>) {
+        self.enqueue(state, ViewRequest::Override(sites));
+    }
+
+    fn enqueue(&mut self, state: &Arc<AppState>, request: ViewRequest) {
+        self.pending.push(request);
+        if self.worker.is_none() {
+            let (signal, ready) = mpsc::sync_channel(1);
+            match std::thread::Builder::new()
+                .name("focuser-slint".into())
+                .spawn(move || {
+                    let result = (|| {
+                        slint::BackendSelector::new()
+                            .backend_name("winit".into())
+                            .renderer_name("software".into())
+                            .select()?;
+                        slint::invoke_from_event_loop(move || {
+                            let _ = signal.send(());
+                            tray::notify();
+                        })?;
+                        slint::run_event_loop_until_quit()?;
+                        Ok::<_, anyhow::Error>(())
+                    })();
+                    if let Err(error) = result {
+                        tracing::warn!(%error, "Could not run the modern Focuser windows");
+                        tray::notify();
+                    }
+                }) {
+                Ok(worker) => {
+                    self.ready = Some(ready);
+                    self.worker = Some(worker);
                 }
+                Err(error) => tracing::warn!(%error, "Could not start the Focuser UI thread"),
             }
+        }
+        self.poll(state);
+    }
+
+    pub(super) fn poll(&mut self, state: &Arc<AppState>) {
+        if self.pending.is_empty() {
             return;
         }
+        let connected = match self.ready.as_ref().map(mpsc::Receiver::try_recv) {
+            Some(Err(mpsc::TryRecvError::Empty)) => return,
+            Some(Err(mpsc::TryRecvError::Disconnected)) => false,
+            _ => self
+                .worker
+                .as_ref()
+                .is_some_and(|worker| !worker.is_finished()),
+        };
+        self.ready = None;
 
-        let (signal, ready) = mpsc::sync_channel(1);
-        let state = state.clone();
-        match std::thread::Builder::new()
-            .name("focuser-websites-preview".into())
-            .spawn(move || {
-                let result = (|| {
-                    slint::BackendSelector::new()
-                        .backend_name("winit".into())
-                        .renderer_name("software".into())
-                        .select()?;
-                    show(state, classic)?;
-                    // The queue is ready only once Slint starts dispatching it.
-                    slint::invoke_from_event_loop(move || {
-                        let _ = signal.send(());
-                    })?;
-                    slint::run_event_loop_until_quit()?;
-                    Ok::<_, anyhow::Error>(())
-                })();
-                if let Err(error) = result {
-                    tracing::warn!(%error, "Could not run Websites preview");
-                    tray::request_websites();
+        let classic = self.classic.get_or_insert_with(mpsc::channel).0.clone();
+        let classic_override = self
+            .classic_override
+            .get_or_insert_with(mpsc::channel)
+            .0
+            .clone();
+        for request in self.pending.drain(..) {
+            if connected {
+                let state = state.clone();
+                let classic = classic.clone();
+                let fallback = classic_override.clone();
+                let queued = request.clone();
+                if slint::invoke_from_event_loop(move || {
+                    if let Err(error) = show(state, classic, &queued) {
+                        tracing::warn!(%error, "Could not open a modern Focuser window");
+                        open_classic(queued, &fallback);
+                    }
+                })
+                .is_ok()
+                {
+                    continue;
                 }
-            }) {
-            Ok(worker) => {
-                self.ready = Some(ready);
-                self.worker = Some(worker);
             }
-            Err(error) => {
-                tracing::warn!(%error, "Could not start Websites preview thread");
-                tray::request_websites();
-            }
+            open_classic(request, &classic_override);
         }
     }
 }
@@ -97,22 +142,39 @@ impl Drop for Preview {
     }
 }
 
-fn focus(view: &WebsitesWindow) {
-    view.window().with_winit_window(|window| {
+fn open_classic(request: ViewRequest, fallback: &mpsc::Sender<Vec<String>>) {
+    match request {
+        ViewRequest::Websites => tray::request_websites(),
+        ViewRequest::Override(sites) => {
+            let _ = fallback.send(sites);
+            tray::notify();
+        }
+    }
+}
+
+fn focus(window: &slint::Window) {
+    window.with_winit_window(|window| {
         window.set_minimized(false);
         window.focus_window();
     });
 }
 
-fn present(state: Arc<AppState>, classic: mpsc::Sender<ClassicRequest>) {
-    if let Err(error) = show(state, classic) {
-        tracing::warn!(%error, "Could not open Websites preview");
-        tray::request_websites();
+fn show(
+    state: Arc<AppState>,
+    classic: mpsc::Sender<ClassicRequest>,
+    request: &ViewRequest,
+) -> anyhow::Result<()> {
+    match request {
+        ViewRequest::Websites => show_websites(state, classic),
+        ViewRequest::Override(sites) => show_override(state, sites),
     }
 }
 
-fn show(state: Arc<AppState>, classic: mpsc::Sender<ClassicRequest>) -> anyhow::Result<()> {
-    if VIEW.with_borrow(|slot| slot.as_ref().map(focus).is_some()) {
+fn show_websites(
+    state: Arc<AppState>,
+    classic: mpsc::Sender<ClassicRequest>,
+) -> anyhow::Result<()> {
+    if VIEW.with_borrow(|slot| slot.as_ref().map(|view| focus(view.window())).is_some()) {
         return Ok(());
     }
     let view = WebsitesWindow::new()?;
@@ -127,7 +189,48 @@ fn show(state: Arc<AppState>, classic: mpsc::Sender<ClassicRequest>) -> anyhow::
         slint::CloseRequestResponse::HideWindow
     });
     view.show()?;
-    focus(&view);
+    focus(view.window());
     VIEW.with_borrow_mut(|slot| *slot = Some(view));
     Ok(())
+}
+
+fn show_override(state: Arc<AppState>, sites: &[String]) -> anyhow::Result<()> {
+    if OVERRIDE.with_borrow(|slot| {
+        slot.as_ref().is_some_and(|view| {
+            if view.get_stage() == OverrideStage::Site && !sites.is_empty() {
+                website_override::set_sites(view, sites.to_vec());
+            }
+            focus(view.window());
+            true
+        })
+    }) {
+        return Ok(());
+    }
+    let view = OverrideDialog::new()?;
+    website_override::set_sites(&view, sites.to_vec());
+    website_override::bind(&view, state);
+    let weak = view.as_weak();
+    view.on_dismiss(move || {
+        if let Some(view) = weak.upgrade() {
+            let _ = view.hide();
+            release_override();
+        }
+    });
+    view.window().on_close_requested(|| {
+        release_override();
+        slint::CloseRequestResponse::HideWindow
+    });
+    view.show()?;
+    view.invoke_focus_entry();
+    focus(view.window());
+    OVERRIDE.with_borrow_mut(|slot| *slot = Some(view));
+    Ok(())
+}
+
+fn release_override() {
+    let _ = slint::invoke_from_event_loop(|| {
+        OVERRIDE.with_borrow_mut(|slot| {
+            slot.take();
+        });
+    });
 }

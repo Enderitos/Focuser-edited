@@ -18,7 +18,15 @@ The user reported successful installation and personal testing of the Slint Webs
 | After restarting without opening the UI | About 1.2 MB |
 | After opening, closing and letting the process settle | About 3 MB |
 
-Reported CPU usage was 0–0.3% with the preview closed and 0–0.4% with it open. These are preliminary observations. The RAM counter, CPU normalization, sample length, and baseline conditions were not recorded. The figures cannot establish the private-memory targets, the idle CPU target, or resource retention over 50 controlled cycles. The subsequent Websites and Block Lists migration requires its own live Windows validation.
+Reported CPU usage was 0–0.3% with the preview closed and 0–0.4% with it open. These are preliminary observations. The RAM counter, CPU normalization, sample length, and baseline conditions were not recorded. The figures cannot establish the private-memory targets, the idle CPU target, or resource retention over 50 controlled cycles.
+
+## Modern Websites and Block Lists
+
+The user reported that core Websites and Block Lists workflows passed on Windows. Independent lists, protected lists, and classic policy dialogs targeting the selected list passed. Background website blocking and automatic startup also passed.
+
+The user observed about 15.2 MB with the UI open and 5.8 MB with it closed. These are preliminary readings. The process memory counter, baseline, timing, idle CPU, and resource retention over 50 controlled cycles still need measurement.
+
+The user found that wildcard rules with a pasted HTTP(S) prefix could miss the intended website. Live verification of the normalization and modern Intentional Override remains outstanding, along with untested schedules, allowances, the full native-lock matrix, accessibility, AC-to-battery continuity, and end-to-end compatibility with both official extensions.
 
 ## Distribution hold
 

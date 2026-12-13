@@ -28,6 +28,8 @@ const QUIT: usize = 2;
 const WEBSITES: usize = 3;
 #[cfg(feature = "native-slint")]
 const WEBSITES_PREVIEW: usize = 4;
+#[cfg(feature = "native-slint")]
+const OVERRIDE_PREVIEW: usize = 5;
 static RECEIVER: AtomicIsize = AtomicIsize::new(0);
 static SHOW_WEBSITES_REQUESTED: AtomicBool = AtomicBool::new(false);
 
@@ -212,12 +214,23 @@ unsafe fn message_loop(
         loop {
             // A modal menu may dispatch the wake-up message itself. Service
             // pending opens once the outer UI loop regains control.
-            show_requested_windows(window, state, &mut websites, &mut dialog);
+            show_requested_windows(window, state, &mut websites, || {
+                #[cfg(feature = "native-slint")]
+                preview.open_override(state, override_sites(state));
+                #[cfg(not(feature = "native-slint"))]
+                open_override(window, &mut dialog, override_sites(state));
+            });
             #[cfg(feature = "native-slint")]
-            for (list, page) in preview.classic_requests() {
-                open_websites(window, state, &mut websites);
-                if let Some(classic) = &mut websites {
-                    classic.open_from_modern(state, list, page);
+            {
+                preview.poll(state);
+                for (list, page) in preview.classic_requests() {
+                    open_websites(window, state, &mut websites);
+                    if let Some(classic) = &mut websites {
+                        classic.open_from_modern(state, list, page);
+                    }
+                }
+                for sites in preview.classic_overrides() {
+                    open_override(window, &mut dialog, sites);
                 }
             }
             match GetMessageW(&mut message, None, 0, 0).0 {
@@ -228,7 +241,9 @@ unsafe fn message_loop(
             match message.message {
                 TRAY_ACTION if message.hwnd == window => match message.lParam.0 as u32 {
                     WM_RBUTTONUP => match tray_menu(window) {
-                        OPEN => open_override(window, state, &mut dialog),
+                        OPEN => open_override(window, &mut dialog, override_sites(state)),
+                        #[cfg(feature = "native-slint")]
+                        OVERRIDE_PREVIEW => preview.open_override(state, override_sites(state)),
                         WEBSITES => open_websites(window, state, &mut websites),
                         #[cfg(feature = "native-slint")]
                         WEBSITES_PREVIEW => preview.open(state),
@@ -330,13 +345,13 @@ fn show_requested_windows(
     owner: HWND,
     state: &AppState,
     websites: &mut Option<super::website_settings::WebsiteWindow>,
-    dialog: &mut Option<super::website_override::OverrideWindow>,
+    show_override: impl FnOnce(),
 ) {
     if SHOW_WEBSITES_REQUESTED.swap(false, Ordering::Relaxed) {
         open_websites(owner, state, websites);
     }
     if api::SHOW_WINDOW_REQUESTED.swap(false, Ordering::Relaxed) {
-        open_override(owner, state, dialog);
+        show_override();
     }
 }
 
@@ -388,18 +403,21 @@ fn open_websites(
     }
 }
 
-fn open_override(
-    window: HWND,
-    state: &AppState,
-    dialog: &mut Option<super::website_override::OverrideWindow>,
-) {
-    let sites = match state.take_website_override_offer() {
+fn override_sites(state: &AppState) -> Vec<String> {
+    match state.take_website_override_offer() {
         Ok(sites) => sites.unwrap_or_default(),
         Err(error) => {
             tracing::warn!(%error, "Could not load recent blocked sites");
             Vec::new()
         }
-    };
+    }
+}
+
+fn open_override(
+    window: HWND,
+    dialog: &mut Option<super::website_override::OverrideWindow>,
+    sites: Vec<String>,
+) {
     if let Some(existing) = dialog.as_ref().filter(|window| window.is_open()) {
         existing.focus();
     } else {
@@ -419,6 +437,17 @@ unsafe fn tray_menu(window: HWND) -> usize {
         let _ = AppendMenuW(menu, MF_STRING, WEBSITES, w!("Manage websites"));
         #[cfg(feature = "native-slint")]
         let _ = AppendMenuW(menu, MF_STRING, WEBSITES_PREVIEW, w!("Websites preview"));
+        #[cfg(feature = "native-slint")]
+        {
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                OVERRIDE_PREVIEW,
+                w!("Intentional Override"),
+            );
+            let _ = AppendMenuW(menu, MF_STRING, OPEN, w!("Intentional Override (classic)"));
+        }
+        #[cfg(not(feature = "native-slint"))]
         let _ = AppendMenuW(menu, MF_STRING, OPEN, w!("Intentional Override"));
         let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("Quit"));
         let mut point = POINT::default();
@@ -577,7 +606,9 @@ mod tests {
             client.read_to_string(&mut response).unwrap();
             assert!(response.starts_with("HTTP/1.1 200"));
             next_message(window, WORKER);
-            show_requested_windows(window, &state, &mut settings, &mut override_dialog);
+            show_requested_windows(window, &state, &mut settings, || {
+                open_override(window, &mut override_dialog, override_sites(&state));
+            });
             let hwnd = if is_get {
                 assert!(override_dialog.is_none());
                 settings.as_ref().unwrap().hwnd()
