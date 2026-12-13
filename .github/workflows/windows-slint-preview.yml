@@ -31,13 +31,25 @@ jobs:
           cargo build --locked --release --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --locked --release --target x86_64-pc-windows-msvc -p focuser-native
-      - name: Test native preview, tray and protected startup
+      - name: Test the native preview and backend
         shell: pwsh
         run: |
-          cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --bin focuser-ui 2>&1 | Tee-Object -FilePath native-tests.log
+          # The tray test owns process-global activation flags. It runs in its own process below.
+          cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --bin focuser-ui -- --skip platform::tray::tests::native_tray_dispatches_shell_and_http_events 2>&1 | Tee-Object -FilePath native-tests.log
           $testStatus = $LASTEXITCODE
           if ($testStatus -ne 0) {
-            $diagnostic = (Get-Content native-tests.log -Tail 65) -join '%0A'
+            $diagnostic = (Get-Content native-tests.log -Tail 18) -join '%0A'
+            Write-Output "::error::$diagnostic"
+            exit $testStatus
+          }
+      - name: Test isolated Win32 tray dispatch
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --bin focuser-ui -- platform::tray::tests::native_tray_dispatches_shell_and_http_events --exact 2>&1 | Tee-Object -FilePath tray-test.log
+          $testStatus = $LASTEXITCODE
+          if ($testStatus -ne 0) {
+            $diagnostic = (Get-Content tray-test.log -Tail 18) -join '%0A'
             Write-Output "::error::$diagnostic"
             exit $testStatus
           }
