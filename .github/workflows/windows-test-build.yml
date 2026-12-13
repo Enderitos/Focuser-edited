@@ -3,6 +3,15 @@ name: Windows x64 test build
 on:
   workflow_dispatch:
     inputs:
+      variant:
+        description: Installer variant or the existing security comparison
+        type: choice
+        default: native-slint
+        options: [native-slint, native-tray, security-comparison]
+      source_sha:
+        description: Full source SHA with successful Windows validation (native installers)
+        type: string
+        default: 92c060d73a51c00c66bfe11401fcdffb42f0f949
       baseline_sha:
         description: Approved baseline source SHA
         required: true
@@ -23,7 +32,20 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
+  package:
+    if: inputs.variant != 'security-comparison'
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/windows-native-test-installer.yml
+    with:
+      variant: ${{ inputs.variant }}
+      source_sha: ${{ inputs.source_sha }}
+
   compare:
+    if: inputs.variant == 'security-comparison'
     runs-on: windows-2025
     timeout-minutes: 45
     permissions:
