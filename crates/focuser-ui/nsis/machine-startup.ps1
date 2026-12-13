@@ -49,6 +49,18 @@ function Get-VerifiedTask($Task) {
     return $target
 }
 
+function Set-StartupBatterySettings($Settings) {
+    $Settings.DisallowStartIfOnBatteries = $false
+    $Settings.StopIfGoingOnBatteries = $false
+}
+
+function Assert-StartupBatterySettings($Settings) {
+    if ($Settings.DisallowStartIfOnBatteries -ne $false -or
+        $Settings.StopIfGoingOnBatteries -ne $false) {
+        throw 'The startup task did not retain the requested battery settings.'
+    }
+}
+
 function Get-TaskGrantMasks($Descriptor) {
     $grants = @{}
     foreach ($ace in $Descriptor.DiscretionaryAcl) {
@@ -207,6 +219,7 @@ try {
         $enableStartup = $journal.GetValue($sid, 1) -eq 1
         $definition.Settings.Enabled = $false
         $definition.Settings.ExecutionTimeLimit = 'PT0S'
+        Set-StartupBatterySettings $definition.Settings
         $trigger = $definition.Triggers.Create(9)
         $trigger.UserId = $sid
         $action = $definition.Actions.Create(0)
@@ -242,12 +255,14 @@ try {
             if ((Get-VerifiedTask $registered) -ine $installed -or $registered.Enabled) {
                 throw 'The new startup task does not match its disabled machine definition.'
             }
+            Assert-StartupBatterySettings $registered.Definition.Settings
             Set-MachineHostRegistrations Publish
             if ($enableStartup) { $registered.Enabled = $true }
             Assert-ProtectedTaskAcl $sddl ($registered.GetSecurityDescriptor(5))
             if ([bool] $registered.Enabled -ne $enableStartup) {
                 throw 'The startup task did not retain the saved enabled state.'
             }
+            Assert-StartupBatterySettings $registered.Definition.Settings
             $journal.DeleteValue($sid, $false)
         } catch {
             $failure = $_.Exception.Message

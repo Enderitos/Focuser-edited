@@ -1,5 +1,11 @@
 # Native Win32 validation
 
+## Live startup
+
+- Automatic startup passed in the latest live sign-in with the installed `250611a` prototype, without manually launching Focuser.
+- The earlier missed startup may have occurred on battery. Its cause has not been confirmed on the test PC.
+- Battery-powered sign-in and continued operation when switching from AC to battery still require live verification.
+
 ## Distribution hold
 
 Zen Browser blocked the GitHub Actions ZIP from commit `c8e5494` twice with a malware download warning. Windows Defender showed no new detection in the reported test. The browser's underlying reason and any specific flagged payload remain unresolved. The investigation is paused and that artifact remains on hold.

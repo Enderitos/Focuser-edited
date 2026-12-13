@@ -33,6 +33,9 @@ jobs:
           cargo build --locked --release --target $target -p focuser-native
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-FileHash "target/$target/release/focuser-ui.exe", "target/$target/release/focuser-native.exe"
+      - name: Test Windows startup task settings
+        shell: powershell
+        run: ./crates/focuser-ui/nsis/machine-startup.test.ps1
       - name: Run native Win32 regressions
         if: github.ref_name == 'native-win32-website-management'
         shell: pwsh
