@@ -213,6 +213,13 @@ unsafe fn message_loop(
             // A modal menu may dispatch the wake-up message itself. Service
             // pending opens once the outer UI loop regains control.
             show_requested_windows(window, state, &mut websites, &mut dialog);
+            #[cfg(feature = "native-slint")]
+            for (list, page) in preview.classic_requests() {
+                open_websites(window, state, &mut websites);
+                if let Some(classic) = &mut websites {
+                    classic.open_from_modern(state, list, page);
+                }
+            }
             match GetMessageW(&mut message, None, 0, 0).0 {
                 -1 => return Err(windows::core::Error::from_win32().into()),
                 0 => return Ok(()),

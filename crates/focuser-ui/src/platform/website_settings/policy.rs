@@ -187,6 +187,26 @@ impl PolicyWindow {
         Ok(panel)
     }
 
+    #[cfg(feature = "native-slint")]
+    pub(super) fn matches_modern_target(&self, list: EntityId, page: &super::ClassicPage) -> bool {
+        use super::ClassicPage;
+        self.list_id == Some(list)
+            && matches!(
+                (&self.form, page),
+                (Form::Schedule(_), ClassicPage::Schedule)
+                    | (Form::Allowances(_), ClassicPage::Allowances)
+                    | (Form::Protection(_), ClassicPage::Protection)
+            )
+    }
+
+    #[cfg(feature = "native-slint")]
+    pub(super) fn show_switch_hint(&self) {
+        set_text(
+            self.status,
+            "Close this dialog before opening a different list or policy.",
+        );
+    }
+
     pub(super) fn focus(&self) {
         // SAFETY: The window belongs to the tray thread.
         unsafe {

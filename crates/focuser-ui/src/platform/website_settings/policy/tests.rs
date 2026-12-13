@@ -237,3 +237,63 @@ fn native_policy_dialogs_apply_controls_and_destroy_their_windows() {
         }
     }
 }
+
+#[cfg(feature = "native-slint")]
+#[test]
+fn modern_requests_target_the_selected_list_and_never_retarget_an_open_dialog() {
+    use super::super::ClassicPage;
+
+    let (state, first) = state_with_list();
+    let CommandResult::BlockList(second) = execute(
+        &state,
+        Command::CreateBlockList {
+            name: "Second list".into(),
+        },
+    )
+    .unwrap() else {
+        panic!("second list")
+    };
+    let second = second.id;
+    // SAFETY: The test owns both windows and their controls on this thread.
+    let instance = HINSTANCE(unsafe { GetModuleHandleW(None) }.unwrap().0);
+    super::super::register_for_test(instance);
+    let mut owner = super::super::WebsiteWindow::open(HWND::default(), &state).unwrap();
+
+    owner.open_from_modern(&state, second, ClassicPage::Schedule);
+    assert_eq!(owner.selected().unwrap().id, second);
+    owner.open_from_modern(&state, first, ClassicPage::Protection);
+    let editor = owner.policy.as_mut().unwrap();
+    assert_eq!(editor.list_id, Some(second));
+    assert!(long_text(editor.status).contains("Close this dialog"));
+    let Form::Schedule(input) = editor.form else {
+        panic!("schedule dialog")
+    };
+    set_text(input, "Tue 08:30 09:00");
+    editor.apply(&state, SAVE_SCHEDULE).unwrap();
+    assert!(read_list(&state, second).unwrap().schedule.is_some());
+    assert!(read_list(&state, first).unwrap().schedule.is_none());
+    let hwnd = editor.window;
+    assert!(owner.handle(
+        &MSG {
+            hwnd,
+            message: CLOSE,
+            ..Default::default()
+        },
+        &state
+    ));
+
+    owner.open_from_modern(&state, first, ClassicPage::Protection);
+    let editor = owner.policy.as_ref().unwrap();
+    assert!(editor.matches_modern_target(first, &ClassicPage::Protection));
+    let hwnd = editor.window;
+    assert!(owner.handle(
+        &MSG {
+            hwnd,
+            message: CLOSE,
+            ..Default::default()
+        },
+        &state
+    ));
+    owner.open_from_modern(&state, second, ClassicPage::IntentionalOverride);
+    assert_eq!(owner.selected().unwrap().id, second);
+}

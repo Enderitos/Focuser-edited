@@ -2,7 +2,7 @@ name: Windows native tray milestone
 
 on:
   push:
-    branches: [native-win32-tray-milestone, native-win32-website-management]
+    branches: [native-win32-tray-milestone, native-win32-website-management, codex/slint-websites-ci]
   workflow_dispatch:
 
 permissions:
@@ -27,7 +27,7 @@ jobs:
           $target = 'x86_64-pc-windows-msvc'
           $deps = cargo tree --locked --target $target -p focuser-ui --no-default-features --features native-tray --prefix none
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($deps -match '^(tauri(?:-| )|wry |webview2)') { throw 'Unexpected webview dependency' }
+          if ($deps -match '^(slint |i-slint-|tauri(?:-| )|wry |webview2)') { throw 'Unexpected Slint or webview dependency' }
           cargo build --locked --release --target $target -p focuser-ui --no-default-features --features native-tray
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --locked --release --target $target -p focuser-native
@@ -37,7 +37,7 @@ jobs:
         shell: powershell
         run: ./crates/focuser-ui/nsis/machine-startup.test.ps1
       - name: Run native Win32 regressions
-        if: github.ref_name == 'native-win32-website-management'
+        if: github.ref_name != 'native-win32-tray-milestone'
         shell: pwsh
         run: |
           cargo test --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-tray --bin focuser-ui platform::

@@ -1110,3 +1110,7 @@ fn browser_launch_accepts_only_matching_focuser_extension_destinations() {
         "https://example.com/"
     ));
 }
+
+#[cfg(all(test, not(windows)))]
+#[path = "platform/slint_commands.rs"]
+mod slint_commands;

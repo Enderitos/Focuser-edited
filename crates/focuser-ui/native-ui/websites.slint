@@ -1,4 +1,4 @@
-import { AboutSlint, Button, ComboBox, LineEdit, ListView } from "std-widgets.slint";
+import { AboutSlint, Button, ComboBox, LineEdit, ListView, TextEdit } from "std-widgets.slint";
 import "InterVariable.ttf";
 
 export global Theme {
@@ -26,15 +26,19 @@ component Copy inherits Text {
 component AccentButton inherits Rectangle {
     in property <string> label;
     in property <bool> enabled;
+    in property <bool> tab-style: false;
+    in property <bool> selected: false;
     callback clicked();
-    min-width: 128px;
+    min-width: tab-style ? 100px : 128px;
     min-height: 36px;
     border-radius: 8px;
     border-width: keys.has-focus ? 2px : 0px;
     border-color: #ddd6fe;
-    background: !enabled ? #2e2642 : pointer.has-hover ? #9d76ff : Theme.violet;
+    background: !enabled ? #2e2642
+        : tab-style ? (selected ? #332651 : pointer.has-hover ? #262237 : Theme.card)
+        : pointer.has-hover ? #9d76ff : Theme.violet;
     accessible-role: button;
-    accessible-label: label;
+    accessible-label: tab-style && selected ? label + ", selected" : label;
     accessible-enabled: enabled;
     accessible-action-default => { if (enabled) { root.clicked(); } }
     forward-focus: keys;
@@ -56,7 +60,11 @@ component AccentButton inherits Rectangle {
         padding-left: 8px;
         padding-right: 8px;
         spacing: 8px;
-        Image { source: @image-url("plus.svg"); width: 16px; height: 16px; }
+        if !root.tab-style: VerticalLayout {
+            width: 16px;
+            alignment: center;
+            Image { source: @image-url("plus.svg"); width: 16px; height: 16px; }
+        }
         Copy { text: root.label; font-weight: 600; vertical-alignment: center; }
     }
 }
@@ -65,11 +73,32 @@ component NavItem inherits Rectangle {
     in property <string> label;
     in property <image> icon;
     in property <bool> selected;
+    in property <bool> implemented: false;
+    callback navigate();
+    forward-focus: navigation-keys;
     height: 36px;
     border-radius: 8px;
     background: selected ? #28203d : transparent;
-    accessible-role: list-item;
-    accessible-label: label;
+    border-width: navigation-keys.has-focus ? 1px : 0px;
+    border-color: Theme.violet;
+    accessible-role: button;
+    accessible-label: implemented ? label : label + " (not migrated)";
+    accessible-enabled: implemented;
+    accessible-action-default => { if (implemented) { root.navigate(); } }
+    navigation-keys := FocusScope {
+        enabled: root.implemented;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.Space) {
+                root.navigate();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    TouchArea {
+        enabled: root.implemented;
+        clicked => { navigation-keys.focus(); root.navigate(); }
+    }
     if selected: Rectangle {
         x: 0;
         y: 8px;
@@ -86,7 +115,7 @@ component NavItem inherits Rectangle {
             alignment: center;
             Image { source: icon; width: 16px; height: 16px; colorize: selected ? #a78bfa : Theme.muted; }
         }
-        Copy { text: label; color: selected ? Theme.ink : Theme.muted; vertical-alignment: center; }
+        Copy { text: label; color: selected ? Theme.ink : implemented ? Theme.muted : #818192; vertical-alignment: center; }
     }
 }
 
@@ -143,6 +172,60 @@ component RuleCard inherits Card {
     }
 }
 
+export struct ListRow {
+    id: string,
+    title: string,
+    counts: string,
+    protection: string,
+    enabled: bool,
+    active: bool,
+    restricted: bool,
+}
+
+component ListCard inherits Card {
+    in property <ListRow> item;
+    in property <bool> selected;
+    callback select();
+    callback manage();
+    callback toggle();
+    callback remove();
+    min-height: 76px;
+    border-color: selected ? Theme.violet : Theme.border;
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            Copy { text: root.item.title; font-weight: 600; overflow: elide; }
+            Copy {
+                text: root.item.counts;
+                color: Theme.muted;
+                font-size: 12px;
+            }
+            Copy {
+                text: (root.item.active ? "Active" : root.item.enabled ? "Enabled · inactive now" : "Disabled")
+                    + (root.item.protection == "" ? "" : " · " + root.item.protection);
+                color: root.item.restricted ? #fbbf24 : root.item.active ? #34d399 : Theme.muted;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        Button { text: root.selected ? "Selected" : "Select"; enabled: !root.selected; clicked => { root.select(); } }
+        Button { text: "Websites"; clicked => { root.manage(); } }
+        Button {
+            text: root.item.enabled ? "Disable" : "Enable";
+            enabled: !root.item.enabled || !root.item.restricted;
+            clicked => { root.toggle(); }
+        }
+        Button {
+            text: "Delete";
+            icon: @image-url("trash-2.svg");
+            enabled: !root.item.restricted;
+            clicked => { root.remove(); }
+        }
+    }
+}
+
 export component WebsitesWindow inherits Window {
     title: "Focuser";
     preferred-width: 1100px;
@@ -153,22 +236,72 @@ export component WebsitesWindow inherits Window {
     default-font-size: 14px;
     background: Theme.canvas;
 
+    in-out property <int> page: 0;
+    property <int> tab: 0;
+    property <int> rule-kind: 0;
+    property <int> import-kind: 0;
+    property <int> starter: 0;
+    in-out property <int> kind-filter: 0;
     in property <[string]> lists;
-    in-out property <int> selected: -1;
+    in property <[string]> website-kinds;
+    in property <[string]> exception-kinds;
+    in property <[string]> import-kinds;
+    in property <[string]> filter-kinds;
+    in property <[string]> starters;
+    in property <[string]> starter-descriptions;
+    in property <int> selected: -1;
+    in property <int> blocked-count;
+    in property <int> exception-count;
     in property <[RuleRow]> rules;
+    in property <[ListRow]> block-lists;
     in property <string> warning;
     in property <string> status;
     in property <bool> failed;
     in property <string> empty-message;
     in-out property <string> draft;
-    property <string> pending-remove;
-    property <string> pending-title;
+    in-out property <string> bulk-text;
+    in-out property <string> list-name;
+    property <string> search;
+    in property <string> confirmation;
     property <bool> about-open: false;
+
     callback select-list(int);
+    callback manage-list(string);
+    callback change-tab(int);
     callback filter(string);
-    callback add-domain(string);
-    callback remove-rule(string);
+    callback filter-kind(int);
+    callback add-rule(int, string);
+    callback import-rules(int, string);
+    callback import-starter(int);
+    callback remove-rule(string, string);
+    callback create-list(string);
+    callback toggle-list(string);
+    callback delete-list(string);
+    callback open-classic(int);
+    callback confirm-pending();
+    callback cancel-pending();
     callback refresh();
+
+    function edit-placeholder() -> string {
+        if (root.tab == 1) {
+            if (root.rule-kind == 1) { return "*.example.com"; }
+            if (root.rule-kind == 2) { return "example.com/path"; }
+            if (root.rule-kind == 3) { return ""; }
+            return "example.com";
+        }
+        if (root.rule-kind == 1) { return "keyword"; }
+        if (root.rule-kind == 2) { return "*.example.com"; }
+        if (root.rule-kind == 3) { return "example.com/path"; }
+        if (root.rule-kind == 4) { return ""; }
+        return "example.com";
+    }
+
+    function switch-tab(next: int) {
+        root.tab = next;
+        root.rule-kind = 0;
+        root.draft = "";
+        root.change-tab(next);
+    }
 
     HorizontalLayout {
         Rectangle {
@@ -185,125 +318,253 @@ export component WebsitesWindow inherits Window {
                     Copy { text: "Focuser"; font-size: 16px; font-weight: 600; vertical-alignment: center; }
                 }
                 NavItem { label: "Dashboard"; icon: @image-url("layout-dashboard.svg"); }
-                NavItem { label: "Block Lists"; icon: @image-url("list-checks.svg"); }
-                NavItem { label: "Websites"; icon: @image-url("globe.svg"); selected: true; }
+                NavItem {
+                    label: "Block Lists";
+                    icon: @image-url("list-checks.svg");
+                    implemented: true;
+                    selected: root.page == 1 && !root.about-open;
+                    navigate => { root.cancel-pending(); root.page = 1; root.about-open = false; }
+                }
+                NavItem {
+                    label: "Websites";
+                    icon: @image-url("globe.svg");
+                    implemented: true;
+                    selected: root.page == 0 && !root.about-open;
+                    navigate => { root.cancel-pending(); root.page = 0; root.about-open = false; }
+                }
                 NavItem { label: "Applications"; icon: @image-url("app-window.svg"); }
                 NavItem { label: "Schedule"; icon: @image-url("calendar-clock.svg"); }
                 NavItem { label: "Allowances"; icon: @image-url("hourglass.svg"); }
                 NavItem { label: "Statistics"; icon: @image-url("chart-no-axes-column-increasing.svg"); }
                 NavItem { label: "Settings"; icon: @image-url("settings.svg"); }
+                Copy {
+                    text: "Dimmed pages are not migrated.";
+                    color: Theme.muted;
+                    font-size: 11px;
+                    horizontal-alignment: center;
+                    height: 28px;
+                    vertical-alignment: center;
+                }
                 Rectangle { vertical-stretch: 1; }
-                Button { text: "About this preview"; clicked => { root.about-open = !root.about-open; } }
+                Button {
+                    text: root.about-open ? "Back" : "About";
+                    clicked => { root.cancel-pending(); root.about-open = !root.about-open; }
+                }
             }
         }
         Rectangle {
             horizontal-stretch: 1;
             background: @linear-gradient(135deg, #171326 0%, Theme.canvas 38%, #0d1218 100%);
             VerticalLayout {
-                padding-left: 32px;
-                padding-right: 32px;
-                padding-top: 28px;
-                padding-bottom: 20px;
-                spacing: 16px;
+                padding: 24px;
+                spacing: 12px;
                 if root.about-open: Card {
                     VerticalLayout {
                         padding: 12px;
                         spacing: 8px;
-                        Copy { text: "Focuser Websites preview"; font-weight: 600; }
+                        Copy { text: "Focuser"; font-weight: 600; }
                         AboutSlint {}
-                        Button { text: "Back to websites"; clicked => { root.about-open = false; } }
                     }
                 }
-                if !root.about-open: VerticalLayout {
-                    spacing: 14px;
-                    HorizontalLayout {
-                        spacing: 16px;
-                        VerticalLayout {
-                            spacing: 5px;
-                            Copy { text: "Websites"; font-size: 27px; font-weight: 600; }
-                            Copy { text: "Manage blocked website rules for a block list."; color: Theme.muted; }
+                if !root.about-open: HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        spacing: 5px;
+                        Copy { text: root.page == 0 ? "Websites" : "Block Lists"; font-size: 27px; font-weight: 600; }
+                        Copy {
+                            text: root.page == 0 ? "Manage website rules and exceptions." : "Group the sites and apps you want blocked together.";
+                            color: Theme.muted;
+                            wrap: word-wrap;
                         }
+                    }
+                    Button { text: "Refresh"; width: 88px; height: 32px; clicked => { root.refresh(); } }
+                }
+                if !root.about-open && root.warning != "": Card {
+                    VerticalLayout {
+                        padding: 10px;
+                        Copy { text: root.warning; color: #fbbf24; wrap: word-wrap; }
+                    }
+                }
+                if !root.about-open && root.status != "": Copy {
+                    text: root.status;
+                    accessible-live-region: polite;
+                    color: root.failed ? #f87171 : #34d399;
+                    wrap: word-wrap;
+                }
+                if !root.about-open && root.confirmation != "": Card {
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        Copy { text: root.confirmation; wrap: word-wrap; color: #fbbf24; accessible-live-region: polite; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button { text: "Cancel"; clicked => { root.cancel-pending(); } }
+                            Button { text: "Confirm"; clicked => { root.confirm-pending(); } }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+                }
+                if !root.about-open && root.confirmation == "" && root.page == 0: VerticalLayout {
+                    spacing: 12px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Copy { text: "Block list"; vertical-alignment: center; }
                         ComboBox {
+                            width: 175px;
                             model: root.lists;
-                            width: 210px;
+                            current-index: root.selected;
                             enabled: root.lists.length > 0;
                             accessible-label: "Block list";
-                            current-index: root.selected;
-                            selected => { root.pending-remove = ""; root.select-list(self.current-index); }
+                            selected => { root.select-list(self.current-index); }
+                        }
+                        AccentButton { label: "Blocked (" + root.blocked-count + ")"; tab-style: true; enabled: true; selected: root.tab == 0; clicked => { root.switch-tab(0); } }
+                        AccentButton { label: "Exceptions (" + root.exception-count + ")"; tab-style: true; enabled: true; selected: root.tab == 1; clicked => { root.switch-tab(1); } }
+                        AccentButton { label: "Bulk import"; tab-style: true; enabled: true; selected: root.tab == 2; clicked => { root.switch-tab(2); } }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    if root.selected < 0: Copy { text: "Create a list on the Block Lists page."; color: Theme.muted; }
+                    if root.selected >= 0 && root.tab < 2: VerticalLayout {
+                        spacing: 12px;
+                        Card {
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 8px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    ComboBox {
+                                        width: 152px;
+                                        model: root.tab == 0 ? root.website-kinds : root.exception-kinds;
+                                        current-index <=> root.rule-kind;
+                                        accessible-label: "Rule type";
+                                    }
+                                    LineEdit {
+                                        text <=> root.draft;
+                                        placeholder-text: root.edit-placeholder();
+                                        accessible-label: "Website rule";
+                                        enabled: !(root.tab == 0 && root.rule-kind == 4) && !(root.tab == 1 && root.rule-kind == 3);
+                                        accepted => { root.add-rule(root.rule-kind, root.draft); }
+                                    }
+                                    AccentButton {
+                                        label: root.tab == 0 ? "Add rule" : "Add exception";
+                                        enabled: root.draft != "" || (root.tab == 0 && root.rule-kind == 4) || (root.tab == 1 && root.rule-kind == 3);
+                                        clicked => { root.add-rule(root.rule-kind, root.draft); }
+                                    }
+                                }
+                                if root.tab == 0: HorizontalLayout {
+                                    spacing: 8px;
+                                    Copy { text: "Starter list"; vertical-alignment: center; }
+                                    ComboBox {
+                                        width: 200px;
+                                        accessible-label: "Starter list";
+                                        model: root.starters;
+                                        current-index <=> root.starter;
+                                    }
+                                    Button { text: "Import"; enabled: root.starters.length > 0; clicked => { root.import-starter(root.starter); } }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                if root.tab == 0 && root.starter >= 0 && root.starter < root.starter-descriptions.length: Copy {
+                                    text: root.starter-descriptions[root.starter];
+                                    color: Theme.muted;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            LineEdit {
+                                width: 280px;
+                                text <=> root.search;
+                                placeholder-text: "Search rules";
+                                accessible-label: "Search rules";
+                                edited => { root.filter(self.text); }
+                            }
+                            ComboBox {
+                                width: 152px;
+                                model: root.filter-kinds;
+                                current-index <=> root.kind-filter;
+                                accessible-label: "Filter rule type";
+                                selected => { root.filter-kind(self.current-index); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        if root.rules.length == 0: Copy { text: root.empty-message; color: Theme.muted; }
+                        ListView {
+                            vertical-stretch: 1;
+                            for entry in root.rules: RuleCard {
+                                rule: entry;
+                                remove => { root.remove-rule(entry.id, entry.title); }
+                            }
                         }
                     }
-                    if root.warning != "": Card {
+                    if root.selected >= 0 && root.tab == 2: Card {
                         VerticalLayout {
                             padding: 12px;
-                            Copy { text: root.warning; color: #fbbf24; wrap: word-wrap; accessible-role: text; }
-                        }
-                    }
-                    Copy { text: "Blocked websites"; color: #c4b5fd; font-weight: 600; }
-                    Card {
-                        VerticalLayout {
-                            padding: 12px;
-                            spacing: 7px;
+                            spacing: 8px;
+                            Copy { text: "Paste one rule per line. Lines starting with # are ignored."; wrap: word-wrap; }
                             HorizontalLayout {
                                 spacing: 8px;
-                                LineEdit {
-                                    max-width: 390px;
-                                    text <=> root.draft;
-                                    placeholder-text: "example.com";
-                                    accessible-label: "Domain to block";
-                                    enabled: root.selected >= 0;
-                                    accepted => { if (root.draft != "") { root.add-domain(root.draft); } }
+                                ComboBox {
+                                    width: 152px;
+                                    model: root.import-kinds;
+                                    current-index <=> root.import-kind;
+                                    accessible-label: "Import rule type";
                                 }
                                 AccentButton {
-                                    label: "Add domain";
-                                    enabled: root.selected >= 0 && root.draft != "";
-                                    clicked => { root.add-domain(root.draft); }
+                                    label: "Import rules";
+                                    enabled: root.bulk-text != "";
+                                    clicked => { root.import-rules(root.import-kind, root.bulk-text); }
                                 }
                                 Rectangle { horizontal-stretch: 1; }
                             }
-                            Copy { text: "Covers the domain and its subdomains."; color: Theme.muted; font-size: 12px; }
+                            TextEdit {
+                                text <=> root.bulk-text;
+                                accessible-label: "Rules to import";
+                                min-height: 184px;
+                            }
                         }
                     }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        LineEdit {
-                            width: 320px;
-                            placeholder-text: "Search rules";
-                            accessible-label: "Search rules";
-                            edited => { root.filter(self.text); }
+                }
+                if !root.about-open && root.confirmation == "" && root.page == 1: VerticalLayout {
+                    spacing: 12px;
+                    Card {
+                        HorizontalLayout {
+                            padding: 10px;
+                            spacing: 8px;
+                            LineEdit {
+                                text <=> root.list-name;
+                                accessible-label: "Block list name";
+                                placeholder-text: "Name a new block list";
+                                accepted => { root.create-list(root.list-name); }
+                            }
+                            AccentButton {
+                                label: "Create list";
+                                enabled: root.list-name != "";
+                                clicked => { root.create-list(root.list-name); }
+                            }
                         }
-                        Button { text: "Refresh"; clicked => { root.pending-remove = ""; root.refresh(); } }
-                        Rectangle { horizontal-stretch: 1; }
                     }
-                    if root.pending-remove != "": Card {
+                    if root.selected >= 0: Card {
                         HorizontalLayout {
                             padding: 8px;
                             spacing: 8px;
-                            Copy { text: "Remove " + root.pending-title + "?"; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
-                            Button { text: "Cancel"; clicked => { root.pending-remove = ""; } }
-                            Button {
-                                text: "Confirm removal";
-                                clicked => {
-                                    root.remove-rule(root.pending-remove);
-                                    root.pending-remove = "";
-                                }
-                            }
+                            Copy { text: "Selected list · classic dialogs"; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 1; }
+                            Button { text: "Schedule"; clicked => { root.open-classic(0); } }
+                            Button { text: "Allowances"; clicked => { root.open-classic(1); } }
+                            Button { text: "Protection"; clicked => { root.open-classic(2); } }
+                            Button { text: "Intentional Override"; clicked => { root.open-classic(3); } }
                         }
                     }
-                    if root.status != "": Copy {
-                        text: root.status;
-                        accessible-live-region: polite;
-                        color: root.failed ? #f87171 : #34d399;
-                        wrap: word-wrap;
-                    }
-                    if root.rules.length == 0: Copy { text: root.empty-message; color: Theme.muted; }
+                    if root.block-lists.length == 0: Copy { text: "No block lists yet."; color: Theme.muted; }
                     ListView {
                         vertical-stretch: 1;
-                        for entry in root.rules: RuleCard {
-                            rule: entry;
-                            remove => {
-                                root.pending-remove = entry.id;
-                                root.pending-title = entry.title;
-                            }
+                        for entry[index] in root.block-lists: ListCard {
+                            item: entry;
+                            selected: index == root.selected;
+                            select => { root.select-list(index); }
+                            manage => { root.manage-list(entry.id); }
+                            toggle => { root.toggle-list(entry.id); }
+                            remove => { root.delete-list(entry.id); }
                         }
                     }
                 }

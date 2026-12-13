@@ -77,6 +77,7 @@ cargo clippy --workspace             # Lint
 - Website blocking is the primary purpose. Preserve schedules, allowances, Intentional Override, lock protections, application blocking and Focus/Pomodoro. Keep the official Chrome and Firefox extensions and their protocols intact.
 - Preserve the machine installer, elevation checks, single-instance behavior, and maintenance commands. Validate Windows builds and report live Windows checks separately.
 - Profile application scans and foreground tracking. Consider suspending work only when active rules, allowances, warning, and protection checks do not need it. Get approval before removing an optional feature.
+- Keep Slint components, UI models, and shared logic platform-independent where practical. Isolate Windows-specific integrations without adding unnecessary abstractions.
 - Start with native startup and tray-only enforcement. Port settings in later milestones.
 - Build the prototype on Windows with `cargo build --locked --release -p focuser-ui --no-default-features --features native-tray`. Use one build at a time in a validation VM.
 

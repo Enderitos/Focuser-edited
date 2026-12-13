@@ -18,6 +18,14 @@ use crate::AppState;
 mod policy;
 use policy::{PolicyKind, PolicyWindow};
 
+#[cfg(feature = "native-slint")]
+pub(super) enum ClassicPage {
+    Schedule,
+    Allowances,
+    Protection,
+    IntentionalOverride,
+}
+
 const CLASS: PCWSTR = w!("FocuserNativeWebsiteSettings");
 const ACTION: u32 = WM_APP + 6;
 const CLOSE: u32 = WM_APP + 7;
@@ -224,6 +232,38 @@ impl WebsiteWindow {
 
     pub(super) fn is_open(&self) -> bool {
         self.window != HWND::default()
+    }
+
+    #[cfg(feature = "native-slint")]
+    pub(super) fn open_from_modern(&mut self, state: &AppState, list: EntityId, page: ClassicPage) {
+        if let Some(policy) = &self.policy {
+            if !policy.matches_modern_target(list, &page) {
+                policy.show_switch_hint();
+            }
+            policy.focus();
+            return;
+        }
+        self.reload(state, Some(list));
+        self.focus();
+        if self.selected().is_none_or(|selected| selected.id != list) {
+            set_text(self.status, "The requested list no longer exists.");
+            return;
+        }
+        let action = match page {
+            ClassicPage::Schedule => SCHEDULE,
+            ClassicPage::Allowances => ALLOWANCES,
+            ClassicPage::Protection => PROTECTION,
+            ClassicPage::IntentionalOverride => {
+                // SAFETY: This control belongs to the classic window on the tray thread.
+                unsafe {
+                    let _ = SetFocus(self.override_enabled);
+                }
+                return;
+            }
+        };
+        if let Err(error) = self.apply(state, action) {
+            set_text(self.status, &error);
+        }
     }
 
     pub(super) fn focus(&self) {

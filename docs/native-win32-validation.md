@@ -4,7 +4,21 @@
 
 - Automatic startup passed in the latest live sign-in with the installed `250611a` prototype, without manually launching Focuser.
 - The earlier missed startup may have occurred on battery. Its cause has not been confirmed on the test PC.
-- Battery-powered sign-in and continued operation when switching from AC to battery still require live verification.
+- At that milestone, battery-powered sign-in and continued operation when switching from AC to battery still awaited live verification.
+
+## Slint Websites proof of concept
+
+The user reported successful installation and personal testing of the Slint Websites interface and the website-management interactions delivered in the proof of concept. They also reported automatic startup working, including on battery. Continued operation across an AC-to-battery transition was not reported.
+
+| Observed state | User-reported RAM |
+| --- | --- |
+| Preview open | About 20.8 MB |
+| After repeated opens and closes | About 6.2 MB |
+| After 10 minutes closed | About 5.8 MB |
+| After restarting without opening the UI | About 1.2 MB |
+| After opening, closing and letting the process settle | About 3 MB |
+
+Reported CPU usage was 0–0.3% with the preview closed and 0–0.4% with it open. These are preliminary observations. The RAM counter, CPU normalization, sample length, and baseline conditions were not recorded. The figures cannot establish the private-memory targets, the idle CPU target, or resource retention over 50 controlled cycles. The subsequent Websites and Block Lists migration requires its own live Windows validation.
 
 ## Distribution hold
 

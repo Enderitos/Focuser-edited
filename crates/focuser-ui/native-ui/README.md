@@ -1,8 +1,8 @@
-# Websites preview
+# Modern Websites and Block Lists
 
 Build with `cargo build --locked --release --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint`. Use **Websites preview** in the existing tray menu. **Manage websites** still opens the classic editor. The preview opens on demand and drops its window, models and callbacks on close. One Slint thread and its event loop can remain parked until Quit. The closed-window cost of backend caches still needs measurement.
 
-The sidebar shows the original navigation as a visual reference. The preview edits literal domains and can search and remove existing rules of all kinds. Use the classic windows for other rule types and settings. Refresh reloads the engine view after external changes. The preview has no web or extension dependencies and does not change browser contracts.
+Websites has tabs for blocked rules, exceptions and bulk import, plus type filters and starter lists. Block Lists supports list creation, selection, enable and disable, and confirmed deletion. Schedule, Allowances, Protection and Intentional Override buttons open the corresponding classic controls for the selected list. Dimmed sidebar items show pages awaiting migration. Refresh reloads the engine view after classic or external changes.
 
 ## Assets and licensing
 
@@ -14,4 +14,4 @@ The sidebar shows the original navigation as a visual reference. The preview edi
 
 Use a disposable database and an isolated, Defender-enabled Windows system. Compare the baseline and preview release builds with the same database, browser activity, DPI and power settings. Open and close 50 times. Capture private working set and private committed bytes before opening, after 60 seconds closed, and throughout the cycles. Check the +2 MiB pre-open and +4 MiB post-close targets, the +0.1 percentage point idle CPU target and any upward trend in handles, threads or memory. Confirm there are no redraw callbacks with all windows closed.
 
-Personally compare matching Websites states at 100%, 125%, 150% and 200% scaling. Exercise list selection, search, empty/error states, domain adds, confirmed removal, locked rejection, keyboard focus, Narrator, repeated activation, closing and reopening. Verify the classic editor still opens and enforcement continues across the entire cycle. Test the existing official Chrome and Firefox extensions separately without modifications. Verify Intentional Override, protected startup on battery and native locks on the live system before expanding the experiment.
+Personally compare matching Websites states at 100%, 125%, 150% and 200% scaling. Exercise list creation, selection, activation and deletion, and verify protected actions are refused. Try all rule types, exceptions, search and type filters, both import paths, and cancel and accept the entire-internet prompt on a disposable list. Open each classic policy form from the selected list and refresh the modern page after saving. Check keyboard focus, Narrator, repeated activation, closing and reopening. Verify the classic editor still opens and enforcement continues across the entire cycle. Test the existing official Chrome and Firefox extensions separately without modifications. Verify Intentional Override, protected startup on battery and native locks on the live system before expanding the experiment.
