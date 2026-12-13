@@ -43,37 +43,72 @@ jobs:
             throw 'Use a full lowercase 40-character source commit SHA'
           }
 
-          function Find-ValidatedRun($workflow, $jobName, $requiredSteps) {
-            $runs = gh api --method GET "repos/$env:GITHUB_REPOSITORY/actions/workflows/$workflow/runs" `
-              -f "branch=$env:SOURCE_BRANCH" -f "head_sha=$env:SOURCE_SHA" -f 'status=success' -f 'event=push'
+          function Find-ValidatedRun($workflow, $jobName, $requiredSteps, $sourceSha) {
+            $query = @('-f', "branch=$env:SOURCE_BRANCH", '-f', 'status=success', '-f', 'per_page=100')
+            if ($sourceSha) { $query += @('-f', "head_sha=$sourceSha", '--paginate') }
+            $runs = gh api --method GET "repos/$env:GITHUB_REPOSITORY/actions/workflows/$workflow/runs" @query --jq '.workflow_runs[] | @json'
             if ($LASTEXITCODE -ne 0) { throw "Could not query $workflow" }
-            foreach ($run in ($runs | ConvertFrom-Json).workflow_runs) {
-              if ($run.head_sha -cne $env:SOURCE_SHA -or $run.head_branch -cne $env:SOURCE_BRANCH -or
-                  $run.head_repository.full_name -cne $env:GITHUB_REPOSITORY -or $run.conclusion -ne 'success') { continue }
-              $jobs = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$($run.id)/attempts/$($run.run_attempt)/jobs"
+            foreach ($runJson in $runs) {
+              $run = $runJson | ConvertFrom-Json
+              if ($run.event -cnotin @('push', 'workflow_dispatch') -or
+                  $run.head_sha -cnotmatch '\A[0-9a-f]{40}\z' -or ($sourceSha -and $run.head_sha -cne $sourceSha) -or
+                  $run.head_branch -cne $env:SOURCE_BRANCH -or $run.repository.full_name -cne $env:GITHUB_REPOSITORY -or
+                  $run.head_repository.full_name -cne $env:GITHUB_REPOSITORY -or
+                  $run.status -cne 'completed' -or $run.conclusion -cne 'success') { continue }
+              $jobs = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$($run.id)/attempts/$($run.run_attempt)/jobs?per_page=100" --paginate --jq '.jobs[] | @json'
               if ($LASTEXITCODE -ne 0) { throw "Could not inspect run $($run.id)" }
-              foreach ($job in ($jobs | ConvertFrom-Json).jobs) {
-                if ($job.name -cne $jobName -or $job.head_sha -cne $env:SOURCE_SHA -or $job.conclusion -ne 'success') { continue }
-                $passed = @($job.steps | Where-Object conclusion -eq 'success' | Select-Object -ExpandProperty name)
+              foreach ($jobJson in $jobs) {
+                $job = $jobJson | ConvertFrom-Json
+                if ($job.name -cne $jobName -or $job.head_sha -cne $run.head_sha -or
+                    $job.status -cne 'completed' -or $job.conclusion -cne 'success') { continue }
+                $passed = @($job.steps | Where-Object { $_.status -ceq 'completed' -and $_.conclusion -ceq 'success' } | Select-Object -ExpandProperty name)
                 $missing = @($requiredSteps | Where-Object { $_ -cnotin $passed })
-                if ($missing.Count -eq 0) { return $run.id }
+                if ($missing.Count -eq 0) { return $run }
               }
             }
-            throw "No successful $workflow validation for $env:SOURCE_SHA on $env:SOURCE_BRANCH"
           }
 
-          $tray = Find-ValidatedRun 'windows-native-tray.yml' 'compile' @(
-            'Test Windows startup task settings', 'Run native Win32 regressions'
-          )
-          "ORDINARY_CI=$tray" >> $env:GITHUB_ENV
+          function Test-SlintOnlyChanges($baselineSha) {
+            $response = gh api "repos/$env:GITHUB_REPOSITORY/compare/$baselineSha...$env:SOURCE_SHA"
+            if ($LASTEXITCODE -ne 0) { throw 'Could not compare the source with validated native-tray code' }
+            $comparison = $response | ConvertFrom-Json
+            # GitHub returns at most 300 changed files. Require complete data from an ancestor.
+            if ($comparison.status -cne 'ahead' -or $comparison.merge_base_commit.sha -cne $baselineSha -or
+                $null -eq $comparison.files -or $comparison.files.Count -ge 300) { return $false }
+            $slintOnlyPath = '\Acrates/focuser-ui/(native-ui/|src/platform/(slint_(commands|websites|override|pages)\.rs\z|slint_pages/))'
+            foreach ($file in $comparison.files) {
+              if ($file.filename -cnotmatch $slintOnlyPath -or
+                  ($file.previous_filename -and $file.previous_filename -cnotmatch $slintOnlyPath) -or
+                  ($file.status -ceq 'renamed' -and -not $file.previous_filename)) { return $false }
+            }
+            return $true
+          }
+
+          $traySteps = @('Test Windows startup task settings', 'Run native Win32 regressions')
           if ($env:PREVIEW_BUILD -eq 'true') {
             $preview = Find-ValidatedRun 'windows-slint-preview.yml' 'preview' @(
               'Check native runtime dependencies', 'Compile release preview and native messaging host',
               'Test the native preview and backend', 'Test isolated Win32 tray dispatch',
               'Test the native messaging host', 'Check startup task settings'
-            )
-            "PREVIEW_CI=$preview" >> $env:GITHUB_ENV
+            ) $env:SOURCE_SHA
+            if (-not $preview) { throw "No successful windows-slint-preview.yml validation for $env:SOURCE_SHA on $env:SOURCE_BRANCH" }
+            "PREVIEW_CI=$($preview.id)" >> $env:GITHUB_ENV
           }
+
+          $tray = Find-ValidatedRun 'windows-native-tray.yml' 'compile' $traySteps $env:SOURCE_SHA
+          if ($tray) {
+            "ORDINARY_CI=$($tray.id)" >> $env:GITHUB_ENV
+            return
+          }
+          if ($env:PREVIEW_BUILD -eq 'true') {
+            # Use a validated ancestor only to determine whether shared inputs changed.
+            $baseline = Find-ValidatedRun 'windows-native-tray.yml' 'compile' $traySteps
+            if ($baseline -and (Test-SlintOnlyChanges $baseline.head_sha)) {
+              Write-Output "Only Slint files changed since native-tray validation run $($baseline.id)"
+              return
+            }
+          }
+          throw "No successful windows-native-tray.yml validation for $env:SOURCE_SHA on $env:SOURCE_BRANCH"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
