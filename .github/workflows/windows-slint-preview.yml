@@ -32,9 +32,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --locked --release --target x86_64-pc-windows-msvc -p focuser-native
       - name: Test native preview, tray and protected startup
-        run: cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --bin focuser-ui
+        shell: pwsh
+        run: |
+          cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --bin focuser-ui 2>&1 | Tee-Object -FilePath native-tests.log
+          $testStatus = $LASTEXITCODE
+          if ($testStatus -ne 0) {
+            $diagnostic = (Get-Content native-tests.log -Tail 65) -join '%0A'
+            Write-Output "::error::$diagnostic"
+            exit $testStatus
+          }
       - name: Test the native messaging host
+        if: ${{ !cancelled() }}
         run: cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-native
       - name: Check startup task settings
+        if: ${{ !cancelled() }}
         shell: powershell
         run: ./crates/focuser-ui/nsis/machine-startup.test.ps1
