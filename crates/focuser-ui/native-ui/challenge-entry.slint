@@ -1,0 +1,39 @@
+import { Copy, Theme } from "theme.slint";
+
+// A challenge accepts typed characters and Backspace. There is no editable
+// clipboard, context menu or text insertion action for this field.
+export component ChallengeEntry inherits Rectangle {
+    in property <string> response;
+    callback type-key(string);
+    callback accepted;
+    height: 36px;
+    background: #1c1c27;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: typing.has-focus ? Theme.violet : Theme.border;
+    forward-focus: typing;
+    accessible-role: text-input;
+    accessible-label: "Type the challenge exactly as shown";
+    accessible-value: root.response;
+    init => { typing.focus(); }
+
+    typing := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return) { root.accepted(); return accept; }
+            if (event.text == Key.Backspace) { root.type-key(""); return accept; }
+            if (!event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) {
+                root.type-key(event.text);
+                return accept;
+            }
+            return reject;
+        }
+    }
+    TouchArea { clicked => { typing.focus(); } }
+    Copy {
+        x: 10px;
+        width: parent.width - 20px;
+        text: root.response == "" ? "Type the challenge" : root.response;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}

@@ -1,0 +1,21 @@
+export global Theme {
+    out property <color> canvas: #0b0b11;
+    out property <color> sidebar: #14141c;
+    out property <color> card: #14141c;
+    out property <color> border: #292934;
+    out property <color> ink: #f2f2f7;
+    out property <color> muted: #a9a9bd;
+    out property <color> violet: #8b5cf6;
+}
+
+export component Card inherits Rectangle {
+    background: Theme.card;
+    border-color: Theme.border;
+    border-width: 1px;
+    border-radius: 12px;
+}
+
+export component Copy inherits Text {
+    color: Theme.ink;
+    font-size: 14px;
+}

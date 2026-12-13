@@ -26,6 +26,7 @@ type ClassicRequest = (EntityId, ClassicPage);
 enum ViewRequest {
     Websites,
     Override(Vec<String>),
+    OverrideSettings(EntityId),
 }
 
 #[derive(Default)]
@@ -34,18 +35,11 @@ pub(super) struct Preview {
     worker: Option<std::thread::JoinHandle<()>>,
     pending: Vec<ViewRequest>,
     classic: Option<(mpsc::Sender<ClassicRequest>, mpsc::Receiver<ClassicRequest>)>,
-    classic_override: Option<(mpsc::Sender<Vec<String>>, mpsc::Receiver<Vec<String>>)>,
 }
 
 impl Preview {
     pub(super) fn classic_requests(&self) -> impl Iterator<Item = ClassicRequest> + '_ {
         self.classic
-            .iter()
-            .flat_map(|(_, receiver)| receiver.try_iter())
-    }
-
-    pub(super) fn classic_overrides(&self) -> impl Iterator<Item = Vec<String>> + '_ {
-        self.classic_override
             .iter()
             .flat_map(|(_, receiver)| receiver.try_iter())
     }
@@ -56,6 +50,10 @@ impl Preview {
 
     pub(super) fn open_override(&mut self, state: &Arc<AppState>, sites: Vec<String>) {
         self.enqueue(state, ViewRequest::Override(sites));
+    }
+
+    pub(super) fn open_override_settings(&mut self, state: &Arc<AppState>, list: EntityId) {
+        self.enqueue(state, ViewRequest::OverrideSettings(list));
     }
 
     fn enqueue(&mut self, state: &Arc<AppState>, request: ViewRequest) {
@@ -107,21 +105,15 @@ impl Preview {
         self.ready = None;
 
         let classic = self.classic.get_or_insert_with(mpsc::channel).0.clone();
-        let classic_override = self
-            .classic_override
-            .get_or_insert_with(mpsc::channel)
-            .0
-            .clone();
         for request in self.pending.drain(..) {
             if connected {
                 let state = state.clone();
                 let classic = classic.clone();
-                let fallback = classic_override.clone();
                 let queued = request.clone();
                 if slint::invoke_from_event_loop(move || {
                     if let Err(error) = show(state, classic, &queued) {
                         tracing::warn!(%error, "Could not open a modern Focuser window");
-                        open_classic(queued, &fallback);
+                        fallback(&queued);
                     }
                 })
                 .is_ok()
@@ -129,7 +121,7 @@ impl Preview {
                     continue;
                 }
             }
-            open_classic(request, &classic_override);
+            fallback(&request);
         }
     }
 }
@@ -142,13 +134,9 @@ impl Drop for Preview {
     }
 }
 
-fn open_classic(request: ViewRequest, fallback: &mpsc::Sender<Vec<String>>) {
-    match request {
-        ViewRequest::Websites => tray::request_websites(),
-        ViewRequest::Override(sites) => {
-            let _ = fallback.send(sites);
-            tray::notify();
-        }
+fn fallback(request: &ViewRequest) {
+    if matches!(request, ViewRequest::Websites) {
+        tray::request_websites();
     }
 }
 
@@ -165,7 +153,8 @@ fn show(
     request: &ViewRequest,
 ) -> anyhow::Result<()> {
     match request {
-        ViewRequest::Websites => show_websites(state, classic),
+        ViewRequest::Websites => show_websites(state, classic, None),
+        ViewRequest::OverrideSettings(list) => show_websites(state, classic, Some(*list)),
         ViewRequest::Override(sites) => show_override(state, sites),
     }
 }
@@ -173,12 +162,27 @@ fn show(
 fn show_websites(
     state: Arc<AppState>,
     classic: mpsc::Sender<ClassicRequest>,
+    override_list: Option<EntityId>,
 ) -> anyhow::Result<()> {
-    if VIEW.with_borrow(|slot| slot.as_ref().map(|view| focus(view.window())).is_some()) {
+    let select = |view: &WebsitesWindow| {
+        if let Some(list) = override_list {
+            view.invoke_refresh();
+            view.invoke_open_override_settings(list.to_string().into());
+        }
+    };
+    if VIEW.with_borrow(|slot| {
+        slot.as_ref()
+            .map(|view| {
+                select(view);
+                focus(view.window());
+            })
+            .is_some()
+    }) {
         return Ok(());
     }
     let view = WebsitesWindow::new()?;
     pages::bind(&view, state, classic)?;
+    select(&view);
     view.window().on_close_requested(|| {
         // Destroy the window and models after Slint has processed the hide.
         let _ = slint::invoke_from_event_loop(|| {

@@ -23,7 +23,6 @@ pub(super) enum ClassicPage {
     Schedule,
     Allowances,
     Protection,
-    IntentionalOverride,
 }
 
 const CLASS: PCWSTR = w!("FocuserNativeWebsiteSettings");
@@ -57,12 +56,17 @@ pub(super) struct WebsiteWindow {
     rules: HWND,
     kind: HWND,
     rule_value: HWND,
+    #[cfg(not(feature = "native-slint"))]
     question: HWND,
+    #[cfg(not(feature = "native-slint"))]
     answer: HWND,
+    #[cfg(not(feature = "native-slint"))]
     override_enabled: HWND,
     status: HWND,
     snapshot: Vec<BlockList>,
     policy: Option<PolicyWindow>,
+    #[cfg(feature = "native-slint")]
+    override_settings_request: Option<EntityId>,
 }
 
 pub(super) fn register(instance: HINSTANCE) -> anyhow::Result<()> {
@@ -171,21 +175,31 @@ impl WebsiteWindow {
                 button(w!("Add rule"), (435, 305, 90, 26), ADD)?;
                 button(w!("Remove rule"), (534, 305, 103, 26), REMOVE)?;
 
-                let override_enabled = child(
-                    w!("BUTTON"),
-                    w!("Enable Intentional Override"),
-                    WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
-                    (16, 350, 310, 24),
-                    0,
+                #[cfg(not(feature = "native-slint"))]
+                let (override_enabled, question, answer) = {
+                    let override_enabled = child(
+                        w!("BUTTON"),
+                        w!("Enable Intentional Override"),
+                        WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
+                        (16, 350, 310, 24),
+                        0,
+                    )?;
+                    label(w!("Question"), (16, 381, 160, 18))?;
+                    let question = edit((16, 402, 621, 25), WINDOW_STYLE::default())?;
+                    label(
+                        w!("Answer (leave blank to keep the saved answer)"),
+                        (16, 435, 610, 18),
+                    )?;
+                    let answer = edit((16, 456, 435, 25), WINDOW_STYLE(ES_PASSWORD as u32))?;
+                    button(w!("Save override"), (465, 456, 172, 26), SAVE_OVERRIDE)?;
+                    (override_enabled, question, answer)
+                };
+                #[cfg(feature = "native-slint")]
+                button(
+                    w!("Intentional Override settings…"),
+                    (16, 350, 260, 28),
+                    SAVE_OVERRIDE,
                 )?;
-                label(w!("Question"), (16, 381, 160, 18))?;
-                let question = edit((16, 402, 621, 25), WINDOW_STYLE::default())?;
-                label(
-                    w!("Answer (leave blank to keep the saved answer)"),
-                    (16, 435, 610, 18),
-                )?;
-                let answer = edit((16, 456, 435, 25), WINDOW_STYLE(ES_PASSWORD as u32))?;
-                button(w!("Save override"), (465, 456, 172, 26), SAVE_OVERRIDE)?;
                 button(w!("Schedule…"), (16, 501, 150, 26), SCHEDULE)?;
                 button(w!("Allowances…"), (176, 501, 150, 26), ALLOWANCES)?;
                 button(w!("Protection…"), (336, 501, 150, 26), PROTECTION)?;
@@ -203,12 +217,17 @@ impl WebsiteWindow {
                     rules,
                     kind,
                     rule_value,
+                    #[cfg(not(feature = "native-slint"))]
                     question,
+                    #[cfg(not(feature = "native-slint"))]
                     answer,
+                    #[cfg(not(feature = "native-slint"))]
                     override_enabled,
                     status,
                     snapshot: Vec::new(),
                     policy: None,
+                    #[cfg(feature = "native-slint")]
+                    override_settings_request: None,
                 })
             })();
             match result {
@@ -253,13 +272,6 @@ impl WebsiteWindow {
             ClassicPage::Schedule => SCHEDULE,
             ClassicPage::Allowances => ALLOWANCES,
             ClassicPage::Protection => PROTECTION,
-            ClassicPage::IntentionalOverride => {
-                // SAFETY: This control belongs to the classic window on the tray thread.
-                unsafe {
-                    let _ = SetFocus(self.override_enabled);
-                }
-                return;
-            }
         };
         if let Err(error) = self.apply(state, action) {
             set_text(self.status, &error);
@@ -358,8 +370,14 @@ impl WebsiteWindow {
         }
     }
 
+    #[cfg(feature = "native-slint")]
+    pub(super) fn take_override_settings_request(&mut self) -> Option<EntityId> {
+        self.override_settings_request.take()
+    }
+
     fn render_list(&self) {
         send(self.rules, LB_RESETCONTENT, 0);
+        #[cfg(not(feature = "native-slint"))]
         set_text(self.answer, "");
         set_text(self.status, "");
         let list = self.selected();
@@ -371,17 +389,20 @@ impl WebsiteWindow {
                 "Enable list"
             },
         );
-        let config = list.and_then(|list| list.intentional_override.as_ref());
-        set_text(self.question, config.map_or("", |config| &config.question));
-        send(
-            self.override_enabled,
-            BM_SETCHECK,
-            if config.is_some_and(|config| config.enabled) {
-                1
-            } else {
-                0
-            },
-        );
+        #[cfg(not(feature = "native-slint"))]
+        {
+            let config = list.and_then(|list| list.intentional_override.as_ref());
+            set_text(self.question, config.map_or("", |config| &config.question));
+            send(
+                self.override_enabled,
+                BM_SETCHECK,
+                if config.is_some_and(|config| config.enabled) {
+                    1
+                } else {
+                    0
+                },
+            );
+        }
         if let Some(list) = list {
             for rule in &list.websites {
                 let (kind, value) = match &rule.match_type {
@@ -431,6 +452,12 @@ impl WebsiteWindow {
         match action {
             LIST => self.render_list(),
             RELOAD => self.reload(state, current),
+            #[cfg(feature = "native-slint")]
+            SAVE_OVERRIDE => {
+                self.override_settings_request =
+                    Some(current.ok_or_else(|| "Choose or create a block list.".to_owned())?);
+            }
+
             CREATE => {
                 let response = execute(
                     state,
@@ -490,6 +517,7 @@ impl WebsiteWindow {
                             rule_id: rule.id,
                         }
                     }
+                    #[cfg(not(feature = "native-slint"))]
                     SAVE_OVERRIDE => override_command(
                         list_id,
                         send(self.override_enabled, BM_GETCHECK, 0) == 1,
@@ -519,6 +547,7 @@ impl Drop for WebsiteWindow {
     }
 }
 
+#[cfg(not(feature = "native-slint"))]
 fn override_command(list_id: EntityId, enabled: bool, question: String, answer: String) -> Command {
     Command::SetIntentionalOverride {
         list_id,
@@ -603,7 +632,7 @@ unsafe extern "system" fn window_proc(
     LRESULT(0)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "native-slint")))]
 mod tests {
     use super::*;
     use focuser_core::{BlockEngine, Database};

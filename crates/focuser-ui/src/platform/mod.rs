@@ -4,5 +4,6 @@ mod slint_commands;
 #[cfg(feature = "native-slint")]
 mod slint_websites;
 pub mod tray;
+#[cfg(not(feature = "native-slint"))]
 mod website_override;
 mod website_settings;

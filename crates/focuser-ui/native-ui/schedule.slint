@@ -1,0 +1,689 @@
+import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { Card, Copy, Theme } from "theme.slint";
+import { ChallengeEntry } from "challenge-entry.slint";
+
+export struct ScheduleSpan { offset: float, coverage: float }
+export struct ScheduleCell { parts: [ScheduleSpan], label: string, on: bool }
+export struct ScheduleDay { name: string, duration: string, count: int, hours: string }
+
+component ScheduleButton inherits Rectangle {
+    in property <string> label;
+    in property <string> hint: label;
+    in property <image> icon;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    in property <bool> primary;
+    in property <bool> outlined;
+    in property <bool> accepts-pointer: true;
+    out property <bool> hovered: pointer.has-hover;
+    callback clicked;
+    border-radius: 6px;
+    border-color: keys.has-focus ? Theme.violet : Theme.border;
+    border-width: keys.has-focus ? 2px : root.outlined ? 1px : 0px;
+    background: root.primary ? (!root.enabled ? #4d3580 : pointer.has-hover ? #9d76ff : Theme.violet)
+        : root.selected ? #1c1c27 : pointer.has-hover ? #252533 : root.outlined ? Theme.card : transparent;
+    in property <length> control-height: 32px;
+    min-height: root.control-height;
+    preferred-height: root.control-height;
+    forward-focus: keys;
+    accessible-role: button;
+    accessible-label: hint;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.Space) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    pointer := TouchArea {
+        enabled: root.enabled && root.accepts-pointer;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { keys.focus(); root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        spacing: 6px;
+        alignment: center;
+        if root.icon != @image-url(""): Image {
+            source: root.icon;
+            width: 14px;
+            height: 14px;
+            y: (parent.height - self.height) / 2;
+            colorize: root.enabled ? Theme.ink : Theme.muted;
+        }
+        Copy {
+            text: root.label;
+            font-size: 13px;
+            font-weight: 500;
+            color: root.enabled ? Theme.ink : Theme.muted;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component Toggle inherits ScheduleButton {
+    in property <bool> checked;
+    width: 32px;
+    height: 20px;
+    control-height: 20px;
+    border-radius: 10px;
+    background: !root.enabled ? #282735 : root.checked ? Theme.violet : #2e2e3f;
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: checked;
+    Rectangle {
+        width: 14px;
+        height: 14px;
+        x: root.checked ? 15px : 3px;
+        y: 3px;
+        border-radius: 7px;
+        background: root.enabled ? Theme.ink : #6e6e88;
+    }
+}
+
+component WeekGrid inherits Rectangle {
+    in property <[ScheduleCell]> cells;
+    in property <[ScheduleDay]> days;
+    in property <[string]> hours;
+    in property <bool> enabled: true;
+    callback day(int);
+    callback hour(int);
+    callback toggle-cell(int);
+    callback start-paint(int);
+    callback paint-to(int);
+    callback end-paint();
+    out property <string> hover-description: paint.has-hover && root.hit(paint.mouse-x, paint.mouse-y) >= 0
+        ? root.cells[root.hit(paint.mouse-x, paint.mouse-y)].label : "";
+    private property <length> column: (self.width - 86px) / 24;
+    private property <length> row-step: 47px;
+    height: 362px;
+
+    function hit(x: length, y: length) -> int {
+        if (x < 0px || y < 0px || x >= paint.width || y >= paint.height) { return -1; }
+        let row = floor(y / root.row-step);
+        let col = floor(x / root.column);
+        if (x - col * root.column >= root.column - 3px || y - row * root.row-step >= 44px) { return -1; }
+        return row * 24 + col;
+    }
+
+    for label[index] in root.hours: heading := ScheduleButton {
+        x: 83px + index * root.column;
+        y: 0px;
+        width: root.column - 3px;
+        height: 25px;
+        control-height: 25px;
+        label: "";
+        hint: "Toggle " + label + " on every day";
+        enabled: root.enabled;
+        clicked => { root.hour(index); }
+        Copy {
+            text: mod(index, 3) == 0 ? label : "·";
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            color: heading.hovered ? Theme.ink : #6e6e88;
+        }
+    }
+    for entry[index] in root.days: day-heading := ScheduleButton {
+        x: 3px;
+        y: 30px + index * root.row-step + 6px;
+        width: 70px;
+        height: 32px;
+        label: "";
+        hint: "Toggle every hour on " + entry.name;
+        enabled: root.enabled;
+        clicked => { root.day(index); }
+        HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 6px;
+            Copy { text: entry.name; vertical-alignment: center; color: entry.count == 0 ? Theme.muted : Theme.ink; }
+            Copy {
+                text: entry.count;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                font-size: 11px;
+                color: entry.count == 0 ? #6e6e88 : Theme.violet;
+            }
+        }
+    }
+    for cell[index] in root.cells: tile := ScheduleButton {
+        x: 83px + mod(index, 24) * root.column;
+        y: 30px + floor(index / 24.0) * root.row-step;
+        width: root.column - 3px;
+        height: 44px;
+        label: "";
+        hint: cell.label;
+        enabled: root.enabled;
+        accepts-pointer: false;
+        accessible-checkable: true;
+        accessible-checked: cell.on;
+        clicked => { root.toggle-cell(index); }
+        background: paint.has-hover && root.hit(paint.mouse-x, paint.mouse-y) == index ? #252533 : #191923;
+        clip: true;
+        if mod(index, 6) == 0 && mod(index, 24) != 0: Rectangle {
+            x: 0; width: 1px; height: 100%; background: Theme.border;
+        }
+        for part in cell.parts: Rectangle {
+            x: part.offset * parent.width;
+            width: part.coverage * parent.width;
+            height: 100%;
+            border-radius: 6px;
+            background: paint.has-hover && root.hit(paint.mouse-x, paint.mouse-y) == index ? #9d76ff : Theme.violet;
+        }
+    }
+    // One pointer grab keeps the starting paint direction while crossing tiles.
+    paint := TouchArea {
+        x: 83px;
+        y: 30px;
+        width: root.column * 24;
+        height: root.row-step * 7;
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                if (root.hit(self.mouse-x, self.mouse-y) >= 0) {
+                    root.start-paint(root.hit(self.mouse-x, self.mouse-y));
+                }
+            }
+            if (event.kind == PointerEventKind.cancel || (event.button == PointerEventButton.left && event.kind == PointerEventKind.up)) {
+                root.end-paint();
+            }
+        }
+        moved => {
+            if (self.pressed && root.hit(self.mouse-x, self.mouse-y) >= 0) {
+                root.paint-to(root.hit(self.mouse-x, self.mouse-y));
+            }
+        }
+    }
+}
+
+component Tag inherits Rectangle {
+    in property <string> label;
+    in property <color> tone: Theme.violet;
+    in property <color> fill: #28203d;
+    height: 17px;
+    border-radius: 8px;
+    background: fill;
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        Copy { text: root.label; color: root.tone; font-size: 11px; vertical-alignment: center; }
+    }
+}
+
+export component SchedulePage inherits Rectangle {
+    in property <[string]> lists;
+    in property <int> selected: -1;
+    in property <bool> always: true;
+    in property <bool> dirty;
+    in property <bool> locked;
+    in property <[ScheduleCell]> cells;
+    in property <[ScheduleDay]> days;
+    in property <[string]> hours;
+    in property <string> total;
+    in property <int> coverage;
+    in property <bool> empty;
+    in property <bool> ending-hours;
+    in property <int> lock-state;
+    in property <string> lock-method;
+    in property <bool> can-unlock;
+    in property <int> allowance;
+    in property <string> allowance-status;
+    in property <string> allowance-warning;
+    in property <int> dialog;
+    in property <string> notice;
+    in property <string> status;
+    in property <string> warning;
+    in property <bool> failed;
+    in property <string> setup-length;
+    in property <int> setup-method;
+    in property <string> challenge;
+    in property <string> response;
+    callback select-list(int);
+    callback refresh;
+    callback mode(bool);
+    callback preset(int);
+    callback day(int);
+    callback hour(int);
+    callback toggle-cell(int);
+    callback start-paint(int);
+    callback paint-to(int);
+    callback end-paint;
+    callback save;
+    callback classic;
+    callback lock-toggle;
+    callback lock-setup;
+    callback lock-save(int, string, string);
+    callback unlock;
+    callback submit-unlock(string);
+    callback type-challenge(string);
+    callback relock;
+    callback allowance-toggle;
+    callback allowance-save(string);
+    callback close-dialog;
+    private property <bool> editable: root.dialog == 0;
+    private property <string> grid-hover;
+
+    scroll := ScrollView {
+        horizontal-scrollbar-policy: always-off;
+        enabled: root.editable;
+        content-width: self.visible-width;
+        content-height: max(self.visible-height, body.preferred-height);
+        body := VerticalLayout {
+            width: min(1600px, scroll.visible-width);
+            x: (scroll.visible-width - self.width) / 2;
+            y: 0;
+            height: self.preferred-height;
+            padding-left: 32px;
+            padding-right: 32px;
+            padding-top: 27px;
+            padding-bottom: 27px;
+            spacing: 20px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 6px;
+                    Copy { text: "Schedule"; font-size: 27px; font-weight: 600; }
+                    Copy { text: "When this block list is active."; color: Theme.muted; }
+                }
+                if root.selected >= 0: Copy { text: "Block list"; color: Theme.muted; vertical-alignment: center; height: 36px; }
+                if root.selected >= 0: ComboBox {
+                    width: 192px;
+                    height: 36px;
+                    model: root.lists;
+                    current-index: root.selected;
+                    enabled: root.editable;
+                    accessible-label: "Block list";
+                    selected => { root.select-list(self.current-index); }
+                }
+                ScheduleButton { label: "Refresh"; enabled: root.editable; clicked => { root.refresh(); } }
+            }
+
+            if root.warning != "": Copy {
+                text: root.warning;
+                color: #fbbf24;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
+            if root.status != "": Copy {
+                text: root.status;
+                color: root.failed ? #f87171 : #34d399;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
+            if root.selected < 0: Card {
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 5px;
+                    Copy { text: "No block lists yet"; font-weight: 600; }
+                    Copy { text: "Create a list on the Block Lists page to set a schedule."; color: Theme.muted; }
+                }
+            }
+            if root.selected >= 0: HorizontalLayout {
+                alignment: start;
+                Rectangle {
+                    background: #111119;
+                    border-color: Theme.border;
+                    border-width: 1px;
+                    border-radius: 8px;
+                    HorizontalLayout {
+                        padding: 4px;
+                        spacing: 4px;
+                        ScheduleButton {
+                            label: "Always active";
+                            hint: root.always ? "Always active, selected" : "Always active";
+                            selected: root.always;
+                            enabled: root.editable;
+                            clicked => { root.mode(true); }
+                        }
+                        ScheduleButton {
+                            label: "On a schedule";
+                            hint: !root.always ? "On a schedule, selected" : "On a schedule";
+                            selected: !root.always;
+                            enabled: root.editable;
+                            clicked => { root.mode(false); }
+                        }
+                    }
+                }
+            }
+
+            if root.selected >= 0 && root.always: Card {
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 24px;
+                    HorizontalLayout {
+                        spacing: 16px;
+                        Rectangle {
+                            width: 48px; height: 48px; border-radius: 12px;
+                            background: #28203d; border-color: #483364; border-width: 1px;
+                            Image { source: @image-url("infinity.svg"); width: 24px; height: 24px; colorize: Theme.violet; }
+                        }
+                        VerticalLayout {
+                            spacing: 4px;
+                            Copy { text: "Blocking is always on"; font-size: 16px; font-weight: 500; }
+                            Copy {
+                                text: "This list applies whenever it is enabled, at any hour of any day. Switch to On a schedule to limit it to certain hours, useful when you only want to be blocked during work, or only in the evenings.";
+                                color: Theme.muted;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        for entry in root.days: Rectangle {
+                            horizontal-stretch: 1;
+                            height: 58px;
+                            border-radius: 8px;
+                            background: #28203d;
+                            border-color: #413058;
+                            border-width: 1px;
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 3px;
+                                Copy { text: entry.name; color: #a78bfa; font-size: 12px; horizontal-alignment: center; }
+                                Copy { text: "24h"; color: #a78bfa; font-size: 10px; horizontal-alignment: center; }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.selected >= 0 && !root.always: Card {
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 14px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Copy { text: "Presets"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                        ScheduleButton { label: "Work hours"; icon: @image-url("briefcase.svg"); enabled: root.editable; outlined: true; clicked => { root.preset(0); } }
+                        ScheduleButton { label: "Evenings"; icon: @image-url("moon.svg"); enabled: root.editable; outlined: true; clicked => { root.preset(1); } }
+                        ScheduleButton { label: "Weekends"; icon: @image-url("sunrise.svg"); enabled: root.editable; outlined: true; clicked => { root.preset(2); } }
+                        ScheduleButton { label: "Every hour"; icon: @image-url("infinity.svg"); enabled: root.editable; outlined: true; clicked => { root.preset(3); } }
+                        Rectangle { horizontal-stretch: 1; }
+                        ScheduleButton { label: "Clear"; icon: @image-url("eraser.svg"); enabled: root.editable && !root.empty; clicked => { root.preset(4); } }
+                    }
+
+                    grid-scroll := ScrollView {
+                        vertical-scrollbar-policy: always-off;
+                        content-width: max(960px, self.visible-width);
+                        content-height: 362px;
+                        height: self.visible-width < 960px ? 376px : 362px;
+                        WeekGrid {
+                            width: grid-scroll.content-width;
+                            changed hover-description => { root.grid-hover = self.hover-description; }
+                            cells: root.cells;
+                            days: root.days;
+                            hours: root.hours;
+                            enabled: root.editable;
+                            day(index) => { root.day(index); }
+                            hour(index) => { root.hour(index); }
+                            toggle-cell(index) => { root.toggle-cell(index); }
+                            start-paint(index) => { root.start-paint(index); }
+                            paint-to(index) => { root.paint-to(index); }
+                            end-paint => { root.end-paint(); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 7px;
+                        Rectangle { width: 10px; height: 10px; y: 4px; border-radius: 3px; background: Theme.violet; }
+                        Copy { text: "Blocking"; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+                        Rectangle { width: 8px; }
+                        Rectangle { width: 10px; height: 10px; y: 4px; border-radius: 3px; background: #1c1c27; }
+                        Copy { text: "Off"; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        Copy { text: root.grid-hover == "" ? "Drag to paint · click a day or hour heading to fill the whole row or column" : root.grid-hover; font-size: 12px; color: #85859c; vertical-alignment: center; }
+                    }
+                }
+            }
+
+            if root.selected >= 0: Card {
+                clip: true;
+                VerticalLayout {
+                    HorizontalLayout {
+                        padding-left: 20px; padding-right: 20px;
+                        padding-top: 14px; padding-bottom: 14px;
+                        spacing: 22px;
+                        VerticalLayout {
+                            alignment: end;
+                            spacing: 4px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Image { source: @image-url("calendar-range.svg"); width: 14px; height: 14px; colorize: Theme.muted; }
+                                Copy { text: "Blocking each week"; color: Theme.muted; font-size: 12px; }
+                            }
+                            HorizontalLayout {
+                                spacing: 9px;
+                                Copy { text: root.total; font-size: 30px; font-weight: 600; }
+                                Copy { text: "of 168 hours"; color: #85859c; font-size: 12px; vertical-alignment: bottom; }
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: end;
+                            spacing: 8px;
+                            HorizontalLayout {
+                                Copy { text: "Coverage"; color: #85859c; font-size: 12px; horizontal-stretch: 1; }
+                                Tag { label: root.coverage + "%"; tone: root.coverage > 0 ? #a78bfa : Theme.muted; }
+                            }
+                            Rectangle {
+                                height: 8px;
+                                background: #1c1c27;
+                                border-radius: 4px;
+                                Rectangle { x: 0; width: parent.width * root.coverage / 100; background: Theme.violet; border-radius: 4px; }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: end;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                if root.dirty: Tag { label: "Unsaved"; y: 10px; fill: #362819; tone: #fbbf24; }
+                                ScheduleButton {
+                                    label: root.dirty ? "Save schedule" : "Saved";
+                                    icon: root.dirty ? @image-url("") : @image-url("check.svg");
+                                    primary: true;
+                                    enabled: root.dirty && root.editable;
+                                    control-height: 36px;
+                                    clicked => { root.save(); }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.border; }
+                    Rectangle {
+                        height: 62px;
+                        for entry[index] in root.days: Rectangle {
+                            x: index * parent.width / 7;
+                            width: parent.width / 7;
+                            accessible-role: text;
+                            accessible-label: entry.name + " " + entry.hours;
+                            if index > 0: Rectangle { x: 0; width: 1px; height: 100%; background: Theme.border; }
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 5px;
+                                HorizontalLayout {
+                                    Copy {
+                                        text: entry.name;
+                                        font-weight: 500;
+                                        color: entry.count > 0 ? Theme.ink : #85859c;
+                                        horizontal-stretch: 1;
+                                    }
+                                    Copy {
+                                        text: entry.count > 0 ? entry.duration : "off";
+                                        font-size: 12px;
+                                        color: entry.count > 0 ? #a78bfa : #85859c;
+                                    }
+                                }
+                                Copy { text: entry.hours; font-size: 12px; color: Theme.muted; overflow: elide; }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.selected >= 0: Card {
+                VerticalLayout {
+                    HorizontalLayout {
+                        padding: 10px; spacing: 10px;
+                        Toggle {
+                            hint: "Lock during schedule";
+                            checked: root.lock-state > 0;
+                            enabled: root.editable && !root.locked && (root.ending-hours || self.checked);
+                            clicked => { root.lock-toggle(); }
+                        }
+                        Copy { text: "Lock during schedule"; color: root.ending-hours ? Theme.ink : Theme.muted; vertical-alignment: center; }
+                        if root.lock-state == 2: Tag { label: "LOCKED"; fill: #362819; tone: #fbbf24; }
+                        if root.lock-state == 3: Tag { label: "UNLOCKED FOR EDITING"; fill: #143a31; tone: #34d399; }
+                        if root.lock-state > 0: Copy { text: root.lock-method; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        if root.lock-state == 1: Copy { text: "Locks when the schedule starts"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                        if root.lock-state > 0 && root.lock-state != 2 && !root.locked: ScheduleButton {
+                            label: "Change unlock method"; enabled: root.editable; clicked => { root.lock-setup(); }
+                        }
+                        if root.lock-state == 2 && root.can-unlock: ScheduleButton {
+                            label: "Unlock for editing"; outlined: true; enabled: root.editable; clicked => { root.unlock(); }
+                        }
+                        if root.lock-state == 3: ScheduleButton {
+                            label: "Lock again now"; outlined: true; enabled: root.editable; clicked => { root.relock(); }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.border; }
+                    HorizontalLayout {
+                        padding: 10px; spacing: 10px;
+                        Toggle {
+                            hint: "Shared allowance";
+                            checked: root.allowance > 0;
+                            enabled: root.editable && !root.locked && (root.ending-hours || self.checked);
+                            clicked => { root.allowance-toggle(); }
+                        }
+                        Copy { text: "Shared allowance"; color: root.ending-hours ? Theme.ink : Theme.muted; vertical-alignment: center; }
+                        if root.allowance > 0: minutes := LineEdit {
+                            width: 62px;
+                            text: root.allowance;
+                            enabled: root.editable && !root.locked;
+                            input-type: number;
+                            accessible-label: "Shared allowance minutes";
+                            accepted => { root.allowance-save(self.text); self.text = root.allowance; }
+                            changed has-focus => {
+                                if (!self.has-focus && self.text != root.allowance) {
+                                    root.allowance-save(self.text);
+                                    self.text = root.allowance;
+                                }
+                            }
+                        }
+                        if root.allowance > 0: Copy { text: "minutes per scheduled block"; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        if root.allowance-status != "": Tag { label: root.allowance-status; }
+                    }
+                    if root.allowance-warning != "": Copy {
+                        text: root.allowance-warning; font-size: 12px; color: #fbbf24; wrap: word-wrap;
+                    }
+                    if !root.ending-hours: Rectangle { height: 1px; background: Theme.border; }
+                    if !root.ending-hours: HorizontalLayout {
+                        padding: 12px;
+                        Copy { text: "Both options need a schedule with a gap. Set the hours above and save."; font-size: 12px; color: Theme.muted; }
+                    }
+                }
+            }
+            if root.selected >= 0: HorizontalLayout {
+                alignment: end;
+                ScheduleButton { label: "Open classic schedule"; enabled: root.editable; clicked => { root.classic(); } }
+            }
+        }
+    }
+
+    if root.dialog != 0: Rectangle {
+        background: #000a;
+        TouchArea {}
+        Card {
+            width: 490px;
+            height: content.preferred-height;
+            content := VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+                Copy {
+                    text: root.dialog == 1 ? "This schedule needs a gap" : root.dialog == 2 ? "Lock " + root.lists[root.selected] + " during its schedule" : "Unlock for editing";
+                    font-size: 19px; font-weight: 600; wrap: word-wrap;
+                }
+                if root.dialog == 1: Copy { text: root.notice; color: Theme.muted; wrap: word-wrap; }
+                if root.dialog == 2: VerticalLayout {
+                    spacing: 10px;
+                    Copy {
+                        text: "While the schedule is running, things can be added to the list but not taken off, and Focuser cannot be closed or uninstalled.";
+                        color: Theme.muted; wrap: word-wrap;
+                    }
+                    Copy { text: "How can you unlock early?"; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        for name[index] in ["Random text", "Password", "No early unlock"]: ScheduleButton {
+                            label: name; outlined: true; selected: method.value == index; clicked => { method.value = index; }
+                        }
+                    }
+                    if method.value == 0: HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit { width: 74px; text <=> method.length; input-type: number; accessible-label: "Random text length"; }
+                        Copy { text: "characters"; color: Theme.muted; vertical-alignment: center; }
+                    }
+                    if method.value == 1: LineEdit { text <=> method.password; input-type: password; placeholder-text: "Password"; accessible-label: "Password"; }
+                    if method.value == 1: LineEdit { text <=> method.confirmation; input-type: password; placeholder-text: "Confirm password"; accessible-label: "Confirm password"; }
+                    HorizontalLayout {
+                        alignment: end; spacing: 8px;
+                        ScheduleButton { label: "Cancel"; clicked => { root.close-dialog(); } }
+                        ScheduleButton {
+                            label: root.lock-state == 0 ? "Turn on lock" : "Save";
+                            primary: true;
+                            enabled: method.value != 1 || (method.password != "" && method.password == method.confirmation);
+                            clicked => { root.lock-save(method.value, method.length, method.password); }
+                        }
+                    }
+                }
+                if root.dialog == 3: VerticalLayout {
+                    spacing: 10px;
+                    if root.challenge != "": ScrollView {
+                        height: min(180px, challenge-copy.preferred-height + 8px);
+                        horizontal-scrollbar-policy: always-off;
+                        challenge-copy := Copy { text: root.challenge; wrap: char-wrap; font-family: "monospace"; width: parent.width - 14px; }
+                    }
+                    if root.challenge != "": ChallengeEntry {
+                        response: root.response;
+                        type-key(key) => { root.type-challenge(key); }
+                        accepted => { root.submit-unlock(root.response); }
+                    }
+                    if root.challenge == "": LineEdit {
+                        text <=> method.password; input-type: password; accessible-label: "Unlock password"; placeholder-text: "Password";
+                        accepted => { root.submit-unlock(self.text); }
+                    }
+                    HorizontalLayout {
+                        alignment: end; spacing: 8px;
+                        ScheduleButton { label: "Cancel"; clicked => { root.close-dialog(); } }
+                        ScheduleButton {
+                            label: "Unlock for editing"; primary: true;
+                            enabled: root.challenge == "" ? method.password != "" : root.response == root.challenge;
+                            clicked => { root.submit-unlock(root.challenge == "" ? method.password : root.response); }
+                        }
+                    }
+                }
+                if root.dialog >= 2 && root.notice != "": Copy { text: root.notice; color: #fbbf24; wrap: word-wrap; accessible-live-region: polite; }
+                if root.dialog == 1: HorizontalLayout {
+                    alignment: end;
+                    ScheduleButton { label: "OK"; outlined: true; clicked => { root.close-dialog(); } }
+                }
+            }
+            method := Rectangle {
+                visible: false;
+                property <int> value: root.setup-method;
+                property <string> length: root.setup-length;
+                property <string> password;
+                property <string> confirmation;
+            }
+        }
+    }
+}

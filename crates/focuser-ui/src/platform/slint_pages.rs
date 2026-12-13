@@ -1,4 +1,8 @@
-//! Slint models and command callbacks for Websites and Block Lists.
+//! Slint models and command callbacks for Websites, Block Lists and Schedule.
+#[path = "slint_pages/override_settings.rs"]
+mod override_settings;
+#[path = "slint_pages/schedule.rs"]
+mod schedule;
 use super::{ClassicRequest, ListRow, RuleRow, WebsitesWindow};
 use crate::AppState;
 use crate::platform::{
@@ -33,6 +37,7 @@ pub(super) fn bind(
         tab: 0,
         filter: 0,
         pending: None,
+        schedule: schedule::Draft::default(),
         starters: slint_commands::starter_lists()?,
     }));
 
@@ -43,7 +48,7 @@ pub(super) fn bind(
             let page = Rc::clone(&page);
             view.$event(move |$($arg),*| {
                 if let Some($view) = weak.upgrade() {
-                    let mut $page = page.borrow_mut();
+                    let $page = &mut *page.borrow_mut();
                     $body
                 }
             });
@@ -74,6 +79,227 @@ pub(super) fn bind(
             .map(|starter| starter.description.as_str().into())
             .collect(),
     ));
+    view.set_schedule_hours(model(
+        (0..schedule::HOURS)
+            .map(|hour| schedule::hour_label(hour).into())
+            .collect(),
+    ));
+    on!(on_open_schedule, |page, view, id| {
+        if !id.is_empty() {
+            let Some(list) = id
+                .parse::<EntityId>()
+                .ok()
+                .and_then(|id| page.lists.iter().find(|list| list.id == id))
+            else {
+                return;
+            };
+            let selected = list.id;
+            let set_hours = !schedule::ending_hours(list);
+            page.select(&view, Some(selected));
+            page.schedule.sync(
+                page.lists.iter().find(|list| list.id == selected),
+                set_hours,
+            );
+        }
+        view.set_page(2);
+        page.cancel(&view);
+        page.refresh(&view);
+    });
+    on!(on_schedule_mode, |page, view, always| {
+        page.schedule.always = always;
+        page.schedule.paint = None;
+        page.publish_schedule_grid(&view);
+    });
+    on!(on_schedule_preset, |page, view, preset| {
+        page.schedule.week = schedule::Week::preset(preset);
+        page.publish_schedule_grid(&view);
+    });
+    on!(on_schedule_day, |page, view, day| {
+        if (0..7).contains(&day) {
+            let start = day as usize * schedule::HOURS;
+            page.schedule.week.toggle(start..start + schedule::HOURS);
+            page.publish_schedule_grid(&view);
+        }
+    });
+    on!(on_schedule_hour, |page, view, hour| {
+        if (0..schedule::HOURS as i32).contains(&hour) {
+            page.schedule
+                .week
+                .toggle((hour as usize..schedule::WEEK).step_by(schedule::HOURS));
+            page.publish_schedule_grid(&view);
+        }
+    });
+    on!(on_schedule_toggle_cell, |page, view, index| {
+        if let Some(index) = schedule::cell_index(index) {
+            page.schedule.start_paint(index);
+            page.schedule.paint = None;
+            page.publish_schedule_grid(&view);
+        }
+    });
+    on!(on_schedule_start_paint, |page, view, index| {
+        if let Some(index) = schedule::cell_index(index) {
+            page.schedule.start_paint(index);
+            page.publish_schedule_grid(&view);
+        }
+    });
+    on!(on_schedule_paint_to, |page, view, index| {
+        if let Some(index) = schedule::cell_index(index)
+            && page.schedule.paint_to(index)
+        {
+            page.publish_schedule_grid(&view);
+        }
+    });
+    on!(on_schedule_end_paint, |page, view| {
+        page.schedule.paint = None;
+        let _ = view;
+    });
+    on!(on_schedule_save, |page, view| {
+        page.save_schedule(&view);
+    });
+    on!(on_schedule_close_dialog, |page, view| {
+        page.close_schedule_dialog(&view);
+    });
+    on!(on_schedule_lock_toggle, |page, view| {
+        if let Some(list) = page.selected_list() {
+            let list_id = list.id;
+            if list.scheduled_protection.is_some() {
+                page.apply(
+                    &view,
+                    Command::ConfigureScheduledProtection {
+                        list_id,
+                        enabled: false,
+                        lock: None,
+                    },
+                    "Scheduled protection turned off.",
+                );
+            } else {
+                page.setup_schedule_lock(&view);
+            }
+        }
+    });
+    on!(on_schedule_lock_setup, |page, view| {
+        page.setup_schedule_lock(&view);
+    });
+    on!(
+        on_schedule_lock_save,
+        |page, view, method, length, password| {
+            page.save_schedule_lock(&view, method, &length, &password);
+        }
+    );
+    on!(on_schedule_unlock, |page, view| {
+        page.prepare_schedule_unlock(&view);
+    });
+    on!(on_schedule_submit_unlock, |page, view, response| {
+        if let Some(list_id) = page.selected
+            && (view.get_schedule_challenge().is_empty()
+                || response == view.get_schedule_challenge())
+        {
+            page.apply_schedule_dialog(
+                &view,
+                Command::UnlockProtection {
+                    list_id,
+                    response: response.into(),
+                },
+            );
+        }
+    });
+    on!(on_schedule_type_challenge, |page, view, key| {
+        page.type_schedule_challenge(&view, &key);
+    });
+    on!(on_schedule_relock, |page, view| {
+        if let Some(list_id) = page.selected {
+            page.apply(
+                &view,
+                Command::RelockScheduledProtection { list_id },
+                "Scheduled protection locked again.",
+            );
+        }
+    });
+    on!(on_schedule_allowance_toggle, |page, view| {
+        if let Some(list) = page.selected_list() {
+            let list_id = list.id;
+            let minutes = list.shared_allowance.is_none().then_some(30);
+            page.apply(
+                &view,
+                Command::ConfigureSharedAllowance { list_id, minutes },
+                "Shared allowance updated.",
+            );
+        }
+    });
+    on!(on_schedule_allowance_save, |page, view, minutes| {
+        match minutes.parse::<u32>() {
+            Ok(minutes) => {
+                if let Some(list_id) = page.selected {
+                    page.apply(
+                        &view,
+                        Command::ConfigureSharedAllowance {
+                            list_id,
+                            minutes: Some(minutes),
+                        },
+                        "Shared allowance updated.",
+                    );
+                }
+            }
+            Err(_) => feedback(
+                &view,
+                "Enter an allowance between 1 and 1440 minutes.",
+                true,
+            ),
+        }
+    });
+    on!(on_open_override_settings, |page, view, id| {
+        if let Ok(id) = id.parse::<EntityId>()
+            && page.lists.iter().any(|list| list.id == id)
+        {
+            view.set_page(3);
+            view.invoke_close_about();
+            page.select(&view, Some(id));
+        } else {
+            feedback(&view, "This block list no longer exists.", true);
+        }
+    });
+    on!(
+        on_save_override_settings,
+        |page, view, enabled, question, answer| {
+            if let Some(list_id) = page.selected {
+                page.apply(
+                    &view,
+                    Command::SetIntentionalOverride {
+                        list_id,
+                        enabled,
+                        question: question.into(),
+                        answer: (!answer.is_empty()).then(|| answer.into()),
+                    },
+                    "Intentional Override settings saved.",
+                );
+            }
+        }
+    );
+    on!(
+        on_protect_override_settings,
+        |page, view, method, duration, length, password| {
+            page.protect_override_settings(&view, method, &duration, &length, &password);
+        }
+    );
+    on!(on_start_override_unlock, |page, view| {
+        page.prepare_override_unlock(&view);
+    });
+    on!(on_cancel_override_unlock, |page, view| {
+        page.close_override_unlock(&view);
+    });
+    on!(on_type_override_challenge, |page, view, key| {
+        let (response, notice) = schedule::type_challenge(
+            &view.get_override_challenge(),
+            &view.get_override_response(),
+            &key,
+        );
+        view.set_override_notice(notice.into());
+        view.set_override_response(response.into());
+        let _ = page;
+    });
+    on!(on_unlock_override_settings, |page, view, response| {
+        page.unlock_override_settings(&view, &response);
+    });
     on!(on_select_list, |page, view, index| {
         let id = usize::try_from(index)
             .ok()
@@ -241,7 +467,7 @@ pub(super) fn bind(
                 0 => ClassicPage::Schedule,
                 1 => ClassicPage::Allowances,
                 2 => ClassicPage::Protection,
-                _ => ClassicPage::IntentionalOverride,
+                _ => return,
             };
             if let Some(id) = page.selected {
                 if page.classic.send((id, classic)).is_ok() {
@@ -272,6 +498,7 @@ struct Page {
     tab: i32,
     filter: i32,
     pending: Option<(Command, &'static str)>,
+    schedule: schedule::Draft,
     starters: Vec<Starter>,
 }
 
@@ -324,6 +551,8 @@ impl Page {
         };
         view.set_warning(warning.into());
         self.publish(view);
+        self.refresh_schedule(view);
+        self.publish_override_settings(view);
     }
 
     fn select(&mut self, view: &WebsitesWindow, selected: Option<EntityId>) {
@@ -331,10 +560,15 @@ impl Page {
         self.cancel(view);
         feedback(view, "", false);
         self.publish(view);
+        self.refresh_schedule(view);
+        self.publish_override_settings(view);
     }
 
     fn cancel(&mut self, view: &WebsitesWindow) {
         self.pending = None;
+        self.schedule.paint = None;
+        self.close_schedule_dialog(view);
+        self.close_override_unlock(view);
         view.set_confirmation("".into());
     }
 
@@ -489,6 +723,7 @@ impl Page {
                         active: list.is_effectively_active(),
                         protection: protection.into(),
                         restricted: lock.is_some() || scheduled || focus,
+                        has_hours: schedule::ending_hours(list),
                         counts: format!(
                             "{} sites · {} apps · {} exceptions",
                             list.websites.len(),
@@ -550,6 +785,251 @@ mod tests {
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
             Ok(MinimalSoftwareWindow::new(Default::default()))
         }
+    }
+
+    #[test]
+    fn schedule_actions_keep_list_scope_and_exact_saved_boundaries() {
+        use chrono::{NaiveTime, Weekday};
+        use focuser_common::types::TimeSlot;
+        use slint::{
+            LogicalPosition, PhysicalSize,
+            platform::{PointerEventButton, WindowEvent},
+        };
+
+        let surface = MinimalSoftwareWindow::new(Default::default());
+        struct Surface(Rc<MinimalSoftwareWindow>);
+        impl Platform for Surface {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+        slint::platform::set_platform(Box::new(Surface(surface.clone()))).unwrap();
+        let state = Arc::new(AppState::new_headless(
+            BlockEngine::new(Database::open_in_memory().unwrap()).unwrap(),
+        ));
+        let view = WebsitesWindow::new().unwrap();
+        let (sender, receiver) = mpsc::channel();
+        bind(&view, Arc::clone(&state), sender).unwrap();
+        view.show().unwrap();
+        surface.set_size(PhysicalSize::new(1440, 960));
+
+        view.invoke_create_list("First".into());
+        let first = view
+            .get_block_lists()
+            .row_data(view.get_selected() as usize)
+            .unwrap();
+        view.invoke_create_list("Second".into());
+        let second = view
+            .get_block_lists()
+            .row_data(view.get_selected() as usize)
+            .unwrap();
+        let second_id = second.id.parse().unwrap();
+
+        view.invoke_open_schedule("".into());
+        assert_eq!(view.get_page(), 2);
+        assert!(view.get_schedule_always());
+        view.invoke_open_schedule(first.id.clone());
+        assert!(!view.get_schedule_always());
+        view.invoke_schedule_preset(0);
+        assert_eq!(view.get_schedule_total(), "40h");
+        view.invoke_open_schedule(second.id.clone());
+        assert!(!view.get_schedule_always());
+        assert!(view.get_schedule_empty());
+        view.invoke_schedule_hour(9);
+        view.invoke_schedule_day(6);
+        assert_eq!(view.get_schedule_total(), "30h");
+        view.invoke_schedule_save();
+        assert!(!view.get_schedule_dirty());
+        view.invoke_open_classic(0);
+        assert!(
+            matches!(receiver.try_recv().unwrap(), (id, ClassicPage::Schedule) if id == second_id)
+        );
+
+        let start = NaiveTime::from_hms_opt(22, 15, 12).unwrap();
+        let end = NaiveTime::from_hms_milli_opt(1, 45, 10, 150).unwrap();
+        execute(
+            &state,
+            Command::UpdateSchedule {
+                list_id: second_id,
+                slots: vec![TimeSlot::new(Weekday::Sun, start, end)],
+                always_active: false,
+            },
+        )
+        .unwrap();
+        view.invoke_refresh();
+        assert_eq!(
+            view.get_schedule_cells()
+                .row_data(0)
+                .unwrap()
+                .parts
+                .row_count(),
+            1
+        );
+        assert!(
+            view.get_schedule_cells()
+                .row_data(1)
+                .unwrap()
+                .parts
+                .row_data(0)
+                .unwrap()
+                .coverage
+                < 1.0
+        );
+        view.invoke_schedule_start_paint(9);
+        view.invoke_schedule_paint_to(12);
+        view.invoke_schedule_end_paint();
+        view.invoke_schedule_paint_to(14);
+        assert!(view.get_schedule_cells().row_data(10).unwrap().on);
+        assert!(!view.get_schedule_cells().row_data(14).unwrap().on);
+        view.invoke_schedule_save();
+
+        let lists = execute(&state, Command::ListBlockLists).unwrap();
+        let lists = lists.as_block_lists().unwrap();
+        assert!(
+            lists
+                .iter()
+                .find(|list| list.id.to_string() == first.id.as_str())
+                .unwrap()
+                .schedule
+                .is_none()
+        );
+        let slots = &lists
+            .iter()
+            .find(|list| list.id == second_id)
+            .unwrap()
+            .schedule
+            .as_ref()
+            .unwrap()
+            .time_slots;
+        assert!(
+            slots
+                .iter()
+                .any(|slot| slot.day == Weekday::Sun && slot.start == start && slot.end == end)
+        );
+
+        view.invoke_schedule_allowance_toggle();
+        assert_eq!(view.get_schedule_allowance(), 30);
+        view.invoke_schedule_mode(true);
+        view.invoke_schedule_save();
+        assert_eq!(view.get_schedule_dialog(), 1);
+        view.invoke_schedule_close_dialog();
+        view.invoke_schedule_mode(false);
+
+        // Exercise pointer dispatch through Slint's nested scroll views and the grid grab.
+        let mut pixels = vec![slint::Rgb8Pixel::default(); 1440 * 960];
+        assert!(surface.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, 1440);
+        }));
+        let purple = |pixel: slint::Rgb8Pixel| pixel.r == 139 && pixel.g == 92 && pixel.b == 246;
+        let (x, y) = (260..400)
+            .find_map(|y| {
+                (340..390)
+                    .find(|&x| purple(pixels[y * 1440 + x]) && purple(pixels[(y + 12) * 1440 + x]))
+                    .map(|x| (x, y + 6))
+            })
+            .expect("first Monday cell is visible");
+        let p = LogicalPosition::new(x as f32, y as f32);
+        view.window().dispatch_event(WindowEvent::PointerPressed {
+            position: p,
+            button: PointerEventButton::Left,
+        });
+        view.window().dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(p.x + 95.0, p.y),
+        });
+        view.window().dispatch_event(WindowEvent::PointerReleased {
+            position: LogicalPosition::new(210.0, p.y),
+            button: PointerEventButton::Left,
+        });
+        view.window().dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(p.x + 210.0, p.y),
+        });
+        assert!(!view.get_schedule_cells().row_data(0).unwrap().on);
+        assert!(!view.get_schedule_cells().row_data(1).unwrap().on);
+        assert!(view.get_schedule_cells().row_data(9).unwrap().on);
+        execute(
+            &state,
+            Command::EnableProtection {
+                list_id: second_id,
+                duration_minutes: Some(5),
+                prevent_uninstall: true,
+                prevent_service_stop: true,
+                prevent_modification: true,
+                lock: None,
+            },
+        )
+        .unwrap();
+        view.invoke_schedule_save();
+        assert!(view.get_failed());
+        assert!(view.get_schedule_dirty());
+        assert!(view.get_schedule_locked());
+    }
+
+    #[test]
+    fn modern_override_settings_target_the_requested_list_and_reuse_its_native_lock() {
+        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        let state = Arc::new(AppState::new_headless(
+            BlockEngine::new(Database::open_in_memory().unwrap()).unwrap(),
+        ));
+        let view = WebsitesWindow::new().unwrap();
+        let (sender, receiver) = mpsc::channel();
+        bind(&view, Arc::clone(&state), sender).unwrap();
+
+        view.invoke_create_list("Focus".into());
+        let focus = view
+            .get_block_lists()
+            .row_data(view.get_selected() as usize)
+            .unwrap();
+        view.invoke_create_list("Evening".into());
+        view.invoke_open_override_settings(focus.id.clone());
+        assert_eq!(view.get_page(), 3);
+        assert_eq!(
+            view.get_block_lists()
+                .row_data(view.get_selected() as usize)
+                .unwrap()
+                .title,
+            "Focus"
+        );
+        assert!(receiver.try_recv().is_err());
+        view.invoke_save_override_settings(true, "Why?".into(), "Reading".into());
+        assert!(view.get_override_enabled());
+        view.invoke_protect_override_settings(2, "".into(), "8".into(), "".into());
+        assert!(view.get_override_locked());
+        view.invoke_save_override_settings(false, "Changed?".into(), "".into());
+        assert!(view.get_failed());
+        assert_eq!(view.get_override_question(), "Why?");
+        view.invoke_start_override_unlock();
+        assert!(view.get_override_unlocking());
+        let challenge = view.get_override_challenge();
+        assert_eq!(challenge.len(), 8);
+        view.invoke_type_override_challenge(challenge.clone());
+        assert!(view.get_override_response().is_empty());
+        for key in challenge.chars() {
+            view.invoke_type_override_challenge(key.to_string().into());
+        }
+        view.invoke_unlock_override_settings(view.get_override_response());
+        assert!(!view.get_override_locked());
+        view.invoke_save_override_settings(false, "Changed?".into(), "".into());
+
+        let result = execute(&state, Command::ListBlockLists).unwrap();
+        let lists = result.as_block_lists().unwrap();
+        let config = lists
+            .iter()
+            .find(|list| list.id.to_string() == focus.id.as_str())
+            .unwrap()
+            .intentional_override
+            .as_ref()
+            .unwrap();
+        assert!(!config.enabled);
+        assert_eq!(config.question, "Changed?");
+        assert!(config.accepts("Reading"));
+        assert!(
+            lists
+                .iter()
+                .find(|list| list.name == "Evening")
+                .unwrap()
+                .intentional_override
+                .is_none()
+        );
     }
 
     #[test]
@@ -638,7 +1118,7 @@ mod tests {
         assert!(!view.get_confirmation().is_empty());
         view.invoke_cancel_pending();
 
-        for index in 0..4 {
+        for index in 0..3 {
             view.invoke_open_classic(index);
             let (id, page) = receiver.try_recv().unwrap();
             assert_eq!(id.to_string(), second.id.as_str());
@@ -647,7 +1127,6 @@ mod tests {
                 (0, ClassicPage::Schedule)
                     | (1, ClassicPage::Allowances)
                     | (2, ClassicPage::Protection)
-                    | (3, ClassicPage::IntentionalOverride)
             ));
         }
         view.invoke_toggle_list(second.id.clone());

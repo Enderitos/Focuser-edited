@@ -142,6 +142,7 @@ fn daily_and_shared_allowance_edits_use_engine_validation() {
     assert!(read_list(&state, id).unwrap().shared_allowance.is_none());
 }
 
+#[cfg(not(feature = "native-slint"))]
 #[test]
 fn override_protection_uses_engine_challenges_and_preserves_the_answer() {
     let (state, id) = state_with_list();
@@ -294,6 +295,8 @@ fn modern_requests_target_the_selected_list_and_never_retarget_an_open_dialog() 
         },
         &state
     ));
-    owner.open_from_modern(&state, second, ClassicPage::IntentionalOverride);
-    assert_eq!(owner.selected().unwrap().id, second);
+    owner.reload(&state, Some(second));
+    owner.apply(&state, super::super::SAVE_OVERRIDE).unwrap();
+    assert_eq!(owner.take_override_settings_request(), Some(second));
+    assert_eq!(owner.take_override_settings_request(), None);
 }

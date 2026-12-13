@@ -28,8 +28,6 @@ const QUIT: usize = 2;
 const WEBSITES: usize = 3;
 #[cfg(feature = "native-slint")]
 const WEBSITES_PREVIEW: usize = 4;
-#[cfg(feature = "native-slint")]
-const OVERRIDE_PREVIEW: usize = 5;
 static RECEIVER: AtomicIsize = AtomicIsize::new(0);
 static SHOW_WEBSITES_REQUESTED: AtomicBool = AtomicBool::new(false);
 
@@ -74,6 +72,7 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
     // pointers passed to the APIs reference live values for each call.
     unsafe {
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
+        #[cfg(not(feature = "native-slint"))]
         super::website_override::register(instance)?;
         super::website_settings::register(instance)?;
         let tray_icon = match TrayIcon::load() {
@@ -201,9 +200,8 @@ unsafe fn message_loop(
     icon: &NOTIFYICONDATAW,
     state: &Arc<AppState>,
 ) -> anyhow::Result<()> {
-    use super::website_override::OverrideWindow;
-
-    let mut dialog = None::<OverrideWindow>;
+    #[cfg(not(feature = "native-slint"))]
+    let mut dialog = None::<super::website_override::OverrideWindow>;
     let mut websites = None::<super::website_settings::WebsiteWindow>;
     #[cfg(feature = "native-slint")]
     let mut preview = super::slint_websites::Preview::default();
@@ -229,9 +227,6 @@ unsafe fn message_loop(
                         classic.open_from_modern(state, list, page);
                     }
                 }
-                for sites in preview.classic_overrides() {
-                    open_override(window, &mut dialog, sites);
-                }
             }
             match GetMessageW(&mut message, None, 0, 0).0 {
                 -1 => return Err(windows::core::Error::from_win32().into()),
@@ -241,9 +236,10 @@ unsafe fn message_loop(
             match message.message {
                 TRAY_ACTION if message.hwnd == window => match message.lParam.0 as u32 {
                     WM_RBUTTONUP => match tray_menu(window) {
+                        #[cfg(not(feature = "native-slint"))]
                         OPEN => open_override(window, &mut dialog, override_sites(state)),
                         #[cfg(feature = "native-slint")]
-                        OVERRIDE_PREVIEW => preview.open_override(state, override_sites(state)),
+                        OPEN => request_override_from_tray(state),
                         WEBSITES => open_websites(window, state, &mut websites),
                         #[cfg(feature = "native-slint")]
                         WEBSITES_PREVIEW => preview.open(state),
@@ -320,11 +316,16 @@ unsafe fn message_loop(
                     if let Some(settings) = websites.as_mut()
                         && settings.handle(&message, state)
                     {
+                        #[cfg(feature = "native-slint")]
+                        if let Some(list) = settings.take_override_settings_request() {
+                            preview.open_override_settings(state, list);
+                        }
                         if !settings.is_open() {
                             websites = None;
                         }
                         continue;
                     }
+                    #[cfg(not(feature = "native-slint"))]
                     if let Some(override_window) = dialog.as_mut()
                         && override_window.handle(&message, state)
                     {
@@ -403,6 +404,12 @@ fn open_websites(
     }
 }
 
+#[cfg(feature = "native-slint")]
+fn request_override_from_tray(state: &AppState) {
+    state.request_website_override_offer();
+    api::request_show();
+}
+
 fn override_sites(state: &AppState) -> Vec<String> {
     match state.take_website_override_offer() {
         Ok(sites) => sites.unwrap_or_default(),
@@ -413,6 +420,7 @@ fn override_sites(state: &AppState) -> Vec<String> {
     }
 }
 
+#[cfg(not(feature = "native-slint"))]
 fn open_override(
     window: HWND,
     dialog: &mut Option<super::website_override::OverrideWindow>,
@@ -437,17 +445,6 @@ unsafe fn tray_menu(window: HWND) -> usize {
         let _ = AppendMenuW(menu, MF_STRING, WEBSITES, w!("Manage websites"));
         #[cfg(feature = "native-slint")]
         let _ = AppendMenuW(menu, MF_STRING, WEBSITES_PREVIEW, w!("Websites preview"));
-        #[cfg(feature = "native-slint")]
-        {
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                OVERRIDE_PREVIEW,
-                w!("Intentional Override"),
-            );
-            let _ = AppendMenuW(menu, MF_STRING, OPEN, w!("Intentional Override (classic)"));
-        }
-        #[cfg(not(feature = "native-slint"))]
         let _ = AppendMenuW(menu, MF_STRING, OPEN, w!("Intentional Override"));
         let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("Quit"));
         let mut point = POINT::default();
@@ -557,6 +554,7 @@ mod tests {
         let instance = HINSTANCE(unsafe { GetModuleHandleW(None) }.unwrap().0);
         let window = create_tray_window(instance).unwrap();
         super::super::website_settings::register_for_test(instance);
+        #[cfg(not(feature = "native-slint"))]
         super::super::website_override::register(instance).unwrap();
         let _icon = TrayIcon::load().unwrap();
         let input = LPARAM(WM_LBUTTONUP as isize);
@@ -589,7 +587,10 @@ mod tests {
         std::thread::spawn(move || api::serve(server, api_state));
         RECEIVER.store(window.0 as isize, Ordering::Relaxed);
         let mut settings = None;
+        #[cfg(not(feature = "native-slint"))]
         let mut override_dialog = None;
+        #[cfg(feature = "native-slint")]
+        let mut override_activations = Vec::new();
         for (request, is_get) in [
             ("GET /api/show HTTP/1.0\r\n\r\n", true),
             (
@@ -607,12 +608,24 @@ mod tests {
             assert!(response.starts_with("HTTP/1.1 200"));
             next_message(window, WORKER);
             show_requested_windows(window, &state, &mut settings, || {
+                #[cfg(not(feature = "native-slint"))]
                 open_override(window, &mut override_dialog, override_sites(&state));
+                #[cfg(feature = "native-slint")]
+                override_activations.push(override_sites(&state));
             });
             let hwnd = if is_get {
+                #[cfg(not(feature = "native-slint"))]
                 assert!(override_dialog.is_none());
+                #[cfg(feature = "native-slint")]
+                assert!(override_activations.is_empty());
                 settings.as_ref().unwrap().hwnd()
             } else {
+                #[cfg(feature = "native-slint")]
+                {
+                    assert_eq!(override_activations.len(), 1);
+                    continue;
+                }
+                #[cfg(not(feature = "native-slint"))]
                 override_dialog.as_ref().unwrap().hwnd()
             };
             // SAFETY: The on-demand window is alive and owned by this thread.
@@ -631,8 +644,19 @@ mod tests {
                 );
             }
         }
+        #[cfg(feature = "native-slint")]
+        {
+            request_override_from_tray(&state);
+            next_message(window, WORKER);
+            show_requested_windows(window, &state, &mut settings, || {
+                override_activations.push(override_sites(&state));
+            });
+            assert_eq!(override_activations.len(), 2);
+            assert!(override_activations.iter().all(Vec::is_empty));
+        }
         RECEIVER.store(0, Ordering::Relaxed);
         drop(settings);
+        #[cfg(not(feature = "native-slint"))]
         drop(override_dialog);
         // SAFETY: The test no longer uses the hidden owner.
         unsafe { DestroyWindow(window).unwrap() };
