@@ -14,7 +14,10 @@ native-tray = [
     "windows/Win32_System_RemoteDesktop",
 ]
 
+native-slint = ["native-tray", "dep:slint", "dep:slint-build"]
+
 [build-dependencies]
+slint-build = { version = "=1.19.1", optional = true }
 tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
@@ -50,6 +53,9 @@ specta-typescript = { workspace = true, optional = true }
 tauri-specta = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
+slint = { version = "=1.19.1", optional = true, default-features = false, features = [
+    "std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "unstable-winit-030",
+] }
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_System_Threading",

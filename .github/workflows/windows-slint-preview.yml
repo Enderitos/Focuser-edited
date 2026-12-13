@@ -1,0 +1,40 @@
+name: Windows Slint preview
+
+on:
+  push:
+    branches: [native-win32-website-management, codex/slint-websites-ci]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: 1.100.1
+          targets: x86_64-pc-windows-msvc
+      - name: Check native runtime dependencies
+        shell: pwsh
+        run: |
+          $deps = cargo tree --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --edges normal --prefix none
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($deps -match '^(tauri(?:-| )|wry |webview2|wgpu |femtovg |skia-safe )') { throw 'Unexpected browser or GPU renderer dependency' }
+      - name: Compile release preview and native messaging host
+        run: |
+          cargo build --locked --release --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --release --target x86_64-pc-windows-msvc -p focuser-native
+      - name: Test native preview, tray and protected startup
+        run: cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --bin focuser-ui
+      - name: Test the native messaging host
+        run: cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-native
+      - name: Check startup task settings
+        shell: powershell
+        run: ./crates/focuser-ui/nsis/machine-startup.test.ps1

@@ -1,0 +1,313 @@
+import { AboutSlint, Button, ComboBox, LineEdit, ListView } from "std-widgets.slint";
+import "InterVariable.ttf";
+
+export global Theme {
+    out property <color> canvas: #0b0b11;
+    out property <color> sidebar: #14141c;
+    out property <color> card: #14141c;
+    out property <color> border: #292934;
+    out property <color> ink: #f2f2f7;
+    out property <color> muted: #a9a9bd;
+    out property <color> violet: #8b5cf6;
+}
+
+component Card inherits Rectangle {
+    background: Theme.card;
+    border-color: Theme.border;
+    border-width: 1px;
+    border-radius: 12px;
+}
+
+component Copy inherits Text {
+    color: Theme.ink;
+    font-size: 14px;
+}
+
+component AccentButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled;
+    callback clicked();
+    min-width: 128px;
+    min-height: 36px;
+    border-radius: 8px;
+    border-width: keys.has-focus ? 2px : 0px;
+    border-color: #ddd6fe;
+    background: !enabled ? #2e2642 : pointer.has-hover ? #9d76ff : Theme.violet;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (enabled) { root.clicked(); } }
+    forward-focus: keys;
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    pointer := TouchArea {
+        enabled: root.enabled;
+        clicked => { keys.focus(); root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 8px;
+        Image { source: @image-url("plus.svg"); width: 16px; height: 16px; }
+        Copy { text: root.label; font-weight: 600; vertical-alignment: center; }
+    }
+}
+
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> selected;
+    height: 36px;
+    border-radius: 8px;
+    background: selected ? #28203d : transparent;
+    accessible-role: list-item;
+    accessible-label: label;
+    if selected: Rectangle {
+        x: 0;
+        y: 8px;
+        width: 3px;
+        height: 20px;
+        background: Theme.violet;
+        border-radius: 2px;
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            width: 16px;
+            alignment: center;
+            Image { source: icon; width: 16px; height: 16px; colorize: selected ? #a78bfa : Theme.muted; }
+        }
+        Copy { text: label; color: selected ? Theme.ink : Theme.muted; vertical-alignment: center; }
+    }
+}
+
+export struct RuleRow {
+    id: string,
+    title: string,
+    kind: string,
+    paused: bool,
+    mark: string,
+    tint: color,
+}
+
+component RuleCard inherits Card {
+    in property <RuleRow> rule;
+    callback remove();
+    min-height: 52px;
+    HorizontalLayout {
+        padding: 8px;
+        spacing: 10px;
+        Rectangle {
+            width: 34px;
+            height: 34px;
+            border-radius: 8px;
+            background: rule.tint;
+            Copy {
+                text: rule.mark;
+                font-size: 13px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+        Copy { text: rule.title; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                background: #28203d;
+                border-radius: 8px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    padding-top: 3px;
+                    padding-bottom: 3px;
+                    Copy {
+                        text: rule.kind + (rule.paused ? " · Paused" : "");
+                        color: #c4b5fd;
+                        font-size: 12px;
+                    }
+                }
+            }
+        }
+        Button { text: "Remove"; icon: @image-url("trash-2.svg"); clicked => { root.remove(); } }
+    }
+}
+
+export component WebsitesWindow inherits Window {
+    title: "Focuser";
+    preferred-width: 1100px;
+    preferred-height: 720px;
+    min-width: 900px;
+    min-height: 600px;
+    default-font-family: "Inter Variable";
+    default-font-size: 14px;
+    background: Theme.canvas;
+
+    in property <[string]> lists;
+    in-out property <int> selected: -1;
+    in property <[RuleRow]> rules;
+    in property <string> warning;
+    in property <string> status;
+    in property <bool> failed;
+    in property <string> empty-message;
+    in-out property <string> draft;
+    property <string> pending-remove;
+    property <string> pending-title;
+    property <bool> about-open: false;
+    callback select-list(int);
+    callback filter(string);
+    callback add-domain(string);
+    callback remove-rule(string);
+    callback refresh();
+
+    HorizontalLayout {
+        Rectangle {
+            width: 224px;
+            background: Theme.sidebar;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 2px;
+                HorizontalLayout {
+                    padding: 8px;
+                    spacing: 10px;
+                    height: 54px;
+                    Image { source: @image-url("../frontend/public/icon.png"); width: 32px; height: 32px; }
+                    Copy { text: "Focuser"; font-size: 16px; font-weight: 600; vertical-alignment: center; }
+                }
+                NavItem { label: "Dashboard"; icon: @image-url("layout-dashboard.svg"); }
+                NavItem { label: "Block Lists"; icon: @image-url("list-checks.svg"); }
+                NavItem { label: "Websites"; icon: @image-url("globe.svg"); selected: true; }
+                NavItem { label: "Applications"; icon: @image-url("app-window.svg"); }
+                NavItem { label: "Schedule"; icon: @image-url("calendar-clock.svg"); }
+                NavItem { label: "Allowances"; icon: @image-url("hourglass.svg"); }
+                NavItem { label: "Statistics"; icon: @image-url("chart-no-axes-column-increasing.svg"); }
+                NavItem { label: "Settings"; icon: @image-url("settings.svg"); }
+                Rectangle { vertical-stretch: 1; }
+                Button { text: "About this preview"; clicked => { root.about-open = !root.about-open; } }
+            }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            background: @linear-gradient(135deg, #171326 0%, Theme.canvas 38%, #0d1218 100%);
+            VerticalLayout {
+                padding-left: 32px;
+                padding-right: 32px;
+                padding-top: 28px;
+                padding-bottom: 20px;
+                spacing: 16px;
+                if root.about-open: Card {
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        Copy { text: "Focuser Websites preview"; font-weight: 600; }
+                        AboutSlint {}
+                        Button { text: "Back to websites"; clicked => { root.about-open = false; } }
+                    }
+                }
+                if !root.about-open: VerticalLayout {
+                    spacing: 14px;
+                    HorizontalLayout {
+                        spacing: 16px;
+                        VerticalLayout {
+                            spacing: 5px;
+                            Copy { text: "Websites"; font-size: 27px; font-weight: 600; }
+                            Copy { text: "Manage blocked website rules for a block list."; color: Theme.muted; }
+                        }
+                        ComboBox {
+                            model: root.lists;
+                            width: 210px;
+                            enabled: root.lists.length > 0;
+                            accessible-label: "Block list";
+                            current-index: root.selected;
+                            selected => { root.pending-remove = ""; root.select-list(self.current-index); }
+                        }
+                    }
+                    if root.warning != "": Card {
+                        VerticalLayout {
+                            padding: 12px;
+                            Copy { text: root.warning; color: #fbbf24; wrap: word-wrap; accessible-role: text; }
+                        }
+                    }
+                    Copy { text: "Blocked websites"; color: #c4b5fd; font-weight: 600; }
+                    Card {
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 7px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                LineEdit {
+                                    max-width: 390px;
+                                    text <=> root.draft;
+                                    placeholder-text: "example.com";
+                                    accessible-label: "Domain to block";
+                                    enabled: root.selected >= 0;
+                                    accepted => { if (root.draft != "") { root.add-domain(root.draft); } }
+                                }
+                                AccentButton {
+                                    label: "Add domain";
+                                    enabled: root.selected >= 0 && root.draft != "";
+                                    clicked => { root.add-domain(root.draft); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            Copy { text: "Covers the domain and its subdomains."; color: Theme.muted; font-size: 12px; }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            width: 320px;
+                            placeholder-text: "Search rules";
+                            accessible-label: "Search rules";
+                            edited => { root.filter(self.text); }
+                        }
+                        Button { text: "Refresh"; clicked => { root.pending-remove = ""; root.refresh(); } }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    if root.pending-remove != "": Card {
+                        HorizontalLayout {
+                            padding: 8px;
+                            spacing: 8px;
+                            Copy { text: "Remove " + root.pending-title + "?"; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                            Button { text: "Cancel"; clicked => { root.pending-remove = ""; } }
+                            Button {
+                                text: "Confirm removal";
+                                clicked => {
+                                    root.remove-rule(root.pending-remove);
+                                    root.pending-remove = "";
+                                }
+                            }
+                        }
+                    }
+                    if root.status != "": Copy {
+                        text: root.status;
+                        accessible-live-region: polite;
+                        color: root.failed ? #f87171 : #34d399;
+                        wrap: word-wrap;
+                    }
+                    if root.rules.length == 0: Copy { text: root.empty-message; color: Theme.muted; }
+                    ListView {
+                        vertical-stretch: 1;
+                        for entry in root.rules: RuleCard {
+                            rule: entry;
+                            remove => {
+                                root.pending-remove = entry.id;
+                                root.pending-title = entry.title;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -26,6 +26,8 @@ const TRAY_RETRY_TIMER: usize = 1;
 const OPEN: usize = 1;
 const QUIT: usize = 2;
 const WEBSITES: usize = 3;
+#[cfg(feature = "native-slint")]
+const WEBSITES_PREVIEW: usize = 4;
 static RECEIVER: AtomicIsize = AtomicIsize::new(0);
 static SHOW_WEBSITES_REQUESTED: AtomicBool = AtomicBool::new(false);
 
@@ -201,6 +203,8 @@ unsafe fn message_loop(
 
     let mut dialog = None::<OverrideWindow>;
     let mut websites = None::<super::website_settings::WebsiteWindow>;
+    #[cfg(feature = "native-slint")]
+    let mut preview = super::slint_websites::Preview::default();
     let mut message = MSG::default();
     // SAFETY: The window, icon descriptor and message storage stay live on
     // the GUI thread for the loop. The override window owns its controls.
@@ -219,6 +223,8 @@ unsafe fn message_loop(
                     WM_RBUTTONUP => match tray_menu(window) {
                         OPEN => open_override(window, state, &mut dialog),
                         WEBSITES => open_websites(window, state, &mut websites),
+                        #[cfg(feature = "native-slint")]
+                        WEBSITES_PREVIEW => preview.open(state),
                         QUIT => {
                             if let Some(reason) = crate::quit_blocked_by(state) {
                                 balloon(icon, "Focuser is locked", &reason);
@@ -404,6 +410,8 @@ unsafe fn tray_menu(window: HWND) -> usize {
             return 0;
         };
         let _ = AppendMenuW(menu, MF_STRING, WEBSITES, w!("Manage websites"));
+        #[cfg(feature = "native-slint")]
+        let _ = AppendMenuW(menu, MF_STRING, WEBSITES_PREVIEW, w!("Websites preview"));
         let _ = AppendMenuW(menu, MF_STRING, OPEN, w!("Intentional Override"));
         let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("Quit"));
         let mut point = POINT::default();
