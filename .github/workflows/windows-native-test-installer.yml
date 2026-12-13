@@ -1,7 +1,20 @@
 name: Windows native prototype test installer
 
 on:
+  push:
+    branches: [codex/slint-preview-package]
   workflow_dispatch:
+    inputs:
+      variant:
+        description: Native UI variant
+        type: choice
+        default: native-tray
+        options: [native-tray, native-slint]
+
+env:
+  PREVIEW_BUILD: ${{ github.ref_name == 'codex/slint-preview-package' || inputs.variant == 'native-slint' }}
+  PREVIEW_SOURCE_SHA: 7390ace003c32de16b29aa3f6e990f7fb2740b97
+  PREVIEW_WORKFLOW_SHA: ${{ github.workflow_sha }}
 
 permissions:
   contents: read
@@ -17,7 +30,16 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: ${{ env.PREVIEW_BUILD == 'true' && env.PREVIEW_SOURCE_SHA || github.sha }}
           persist-credentials: false
+      - name: Verify packaged source
+        shell: pwsh
+        run: |
+          $expected = if ($env:PREVIEW_BUILD -eq 'true') { $env:PREVIEW_SOURCE_SHA } else { $env:GITHUB_SHA }
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $expected) { throw 'Unexpected source revision' }
+          if (git status --porcelain) { throw 'Source checkout is dirty' }
+          Write-Output "Packaging source $actual"
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
         with:
           toolchain: 1.100.1
@@ -30,14 +52,28 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $target = 'x86_64-pc-windows-msvc'
-          $nativeFlags = @('--locked', '--target', $target, '-p', 'focuser-ui', '--no-default-features', '--features', 'native-tray')
-          $deps = cargo tree @nativeFlags --prefix none
+          $preview = $env:PREVIEW_BUILD -eq 'true'
+          $feature = if ($preview) { 'native-slint' } else { 'native-tray' }
+          $nativeFlags = @('--locked', '--target', $target, '-p', 'focuser-ui', '--no-default-features', '--features', $feature)
+          $deps = cargo tree @nativeFlags --edges normal,build --prefix none
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($deps -match '^(tauri(?:-| )|wry |webview2)') { throw 'Unexpected webview dependency' }
+          if ($deps -match '^(tauri(?:-| )|wry |webview2|electron|cef(?:-| )|wgpu |femtovg |skia-safe )') { throw 'Unexpected browser or GPU renderer dependency' }
+          if ($preview -and -not ($deps -match '^i-slint-renderer-software ')) { throw 'Slint software renderer is missing' }
+          if (-not $preview -and ($deps -match '^(slint |i-slint-)')) { throw 'Slint selected for ordinary native tray' }
           cargo build --release @nativeFlags
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --release @nativeFlags --bin focuser-ui platform::website_settings::tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($preview) {
+            cargo test --release @nativeFlags --bin focuser-ui -- --skip platform::tray::tests::native_tray_dispatches_shell_and_http_events
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            # Separate process keeps the production dispatch assertions isolated from API test flags.
+            cargo test --release @nativeFlags --bin focuser-ui -- platform::tray::tests::native_tray_dispatches_shell_and_http_events --exact
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo test --locked --release --target $target -p focuser-native
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            cargo test --release @nativeFlags --bin focuser-ui platform::website_settings::tests
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           cargo build --locked --release --target $target -p focuser-native -p focuser-cli
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -49,7 +85,32 @@ jobs:
 
           $payload = (Resolve-Path "target/$target/release").Path
           $stage = (New-Item -ItemType Directory native-test-output).FullName
-          $installerName = 'Focuser-Native-Prototype-x64-setup.exe'
+          $installerName = if ($preview) { 'Focuser-Slint-Websites-Preview-x64-setup.exe' } else { 'Focuser-Native-Prototype-x64-setup.exe' }
+          if ($preview) {
+            $deps | Set-Content (Join-Path $stage 'native-dependencies.txt') -Encoding utf8
+            Copy-Item LICENSE (Join-Path $stage 'Focuser-LICENSE.txt')
+            Copy-Item crates/focuser-ui/native-ui/Inter-OFL.txt,crates/focuser-ui/native-ui/Lucide-LICENSE.txt -Destination $stage
+            $metadata = cargo metadata --format-version 1 --locked --filter-platform $target --manifest-path crates/focuser-ui/Cargo.toml --no-default-features --features native-slint | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $slint = @($metadata.packages | Where-Object { $_.name -eq 'slint' -and $_.version -eq '1.19.1' })
+            if ($slint.Count -ne 1) { throw 'Unexpected Slint package or version' }
+            $notice = Join-Path (Split-Path $slint[0].manifest_path) 'LICENSES/LicenseRef-Slint-Royalty-free-2.0.md'
+            Copy-Item $notice (Join-Path $stage 'Slint-Royalty-free-2.0.md')
+            $runtime = @(cargo tree @nativeFlags --edges normal --prefix none --format '{p}')
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $runtime += @(cargo tree --locked --target $target -p focuser-native -p focuser-cli --edges normal --prefix none --format '{p}')
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $crateKeys = @($runtime | ForEach-Object { if ($_ -match '^([^ ]+ v[^ ]+)') { $Matches[1] } } | Sort-Object -Unique)
+            $noticePath = Join-Path $stage 'Third-party-notices.txt'
+            foreach ($crate in $metadata.packages | Where-Object { $_.source -and "$($_.name) v$($_.version)" -in $crateKeys } | Sort-Object name,version) {
+              "$($crate.name) $($crate.version) | $($crate.license) | $($crate.repository)" | Add-Content $noticePath -Encoding utf8
+              foreach ($file in Get-ChildItem (Split-Path $crate.manifest_path) -File | Where-Object Name -match '^(licen[cs]e[s]?|copying|copyright|notice)(\b|[_.-])') {
+                "[$($file.Name)]" | Add-Content $noticePath -Encoding utf8
+                Get-Content $file.FullName -Raw | Add-Content $noticePath -Encoding utf8
+              }
+              '' | Add-Content $noticePath -Encoding utf8
+            }
+          }
           $installer = Join-Path $stage $installerName
           $makensis = Join-Path $env:RUNNER_TEMP 'nsis-3.13/makensis.exe'
           & $makensis "/DPAYLOAD=$payload" "/DOUTPUT=$installer" 'crates/focuser-ui/nsis/native-test.nsi'
@@ -77,14 +138,36 @@ jobs:
             }
             @{ name = $entry.Key; sha256 = $hash.ToLowerInvariant() }
           }
+          if ($preview) {
+            $ui = @($inventory | Where-Object Name -eq 'focuser-ui.exe')[0]
+            $bytes = [IO.File]::ReadAllBytes($ui.FullName)
+            if ($bytes.Length -lt 64 -or [BitConverter]::ToUInt16($bytes, 0) -ne 0x5a4d) { throw 'Missing DOS signature' }
+            $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+            if ($pe -lt 64 -or $pe -gt $bytes.Length - 6 -or
+                [BitConverter]::ToUInt32($bytes, $pe) -ne 0x4550 -or
+                [BitConverter]::ToUInt16($bytes, $pe + 4) -ne 0x8664) { throw 'Packaged UI is not a Windows x64 PE' }
+            $utf16 = [Text.Encoding]::Unicode
+            $even = $utf16.GetString($bytes)
+            $odd = $utf16.GetString($bytes, 1, $bytes.Length - 1)
+            foreach ($label in 'Websites preview', 'Manage websites') {
+              if (-not ($even.Contains($label) -or $odd.Contains($label))) { throw "Missing tray label $label" }
+            }
+          }
           $digest = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
           "$digest  $installerName" | Set-Content (Join-Path $stage "$installerName.sha256") -Encoding ascii
           [ordered]@{
             commit = (git rev-parse HEAD)
-            native_baseline = 'c8e5494c259968dcc0eabb1c00953984f1344ec5'
+            source_tree = (git rev-parse 'HEAD^{tree}')
+            workflow_sha = $env:PREVIEW_WORKFLOW_SHA
+            workflow_run = $env:GITHUB_RUN_ID
+            feature = $feature
+            preview_ci = if ($preview) { 49127277341 } else { $null }
+            ordinary_tray_ci = if ($preview) { 49127277282 } else { $null }
             target = $target
             rust = (rustc -Vv | Out-String).Trim()
             cargo_lock_sha256 = (Get-FileHash Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant()
+            runner_image = $env:ImageVersion
+            extractor = (& $extractor i | Select-Object -First 5 | Out-String).Trim()
             nsis_version = (& $makensis /VERSION | Out-String).Trim()
             nsis_zip_sha256 = $nsisHash
             installer = $installerName
@@ -93,6 +176,7 @@ jobs:
             validation = 'Compilation, dependency inspection and archive extraction only. Installer execution was excluded.'
           } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $stage 'build-evidence.json') -Encoding utf8
           "Installer SHA-256: $digest" >> $env:GITHUB_STEP_SUMMARY
+          Write-Output "::notice title=Installer SHA-256::$digest"
 
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         if: ${{ github.event.repository.visibility == 'public' }}
@@ -102,7 +186,7 @@ jobs:
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: Focuser-Native-Websites-x64
+          name: ${{ env.PREVIEW_BUILD == 'true' && 'Focuser-Slint-Websites-Preview-x64' || 'Focuser-Native-Websites-x64' }}
           path: native-test-output/*
           if-no-files-found: error
           retention-days: 14
