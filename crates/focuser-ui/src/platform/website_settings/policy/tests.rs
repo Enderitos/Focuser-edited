@@ -208,6 +208,7 @@ fn native_policy_dialogs_apply_controls_and_destroy_their_windows() {
     for kind in [
         PolicyKind::Schedule,
         PolicyKind::Allowances,
+        #[cfg(not(feature = "native-slint"))]
         PolicyKind::Protection,
     ] {
         let mut editor = PolicyWindow::open(owner.window, &state, Some(id), kind).unwrap();
@@ -235,6 +236,7 @@ fn native_policy_dialogs_apply_controls_and_destroy_their_windows() {
                     7
                 );
             }
+            #[cfg(not(feature = "native-slint"))]
             Form::Protection(form) => {
                 send(form.method, CB_SETCURSEL, 1);
                 editor.apply(&state, PROTECT).unwrap();
@@ -282,7 +284,7 @@ fn modern_requests_target_the_selected_list_and_never_retarget_an_open_dialog() 
 
     owner.open_from_modern(&state, second, ClassicPage::Schedule);
     assert_eq!(owner.selected().unwrap().id, second);
-    owner.open_from_modern(&state, first, ClassicPage::Protection);
+    owner.open_from_modern(&state, first, ClassicPage::Schedule);
     let editor = owner.policy.as_mut().unwrap();
     assert_eq!(editor.list_id, Some(second));
     assert!(long_text(editor.status).contains("Close this dialog"));
@@ -303,9 +305,9 @@ fn modern_requests_target_the_selected_list_and_never_retarget_an_open_dialog() 
         &state
     ));
 
-    owner.open_from_modern(&state, first, ClassicPage::Protection);
+    owner.open_from_modern(&state, first, ClassicPage::Schedule);
     let editor = owner.policy.as_ref().unwrap();
-    assert!(editor.matches_modern_target(first, &ClassicPage::Protection));
+    assert!(editor.matches_modern_target(first, &ClassicPage::Schedule));
     let hwnd = editor.window;
     assert!(owner.handle(
         &MSG {

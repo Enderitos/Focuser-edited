@@ -11,14 +11,17 @@ use focuser_common::{
     types::{BlockList, EntityId, TimeSlot},
 };
 #[cfg(not(feature = "native-slint"))]
-use windows::Win32::UI::{
-    Controls::EM_SETPASSWORDCHAR,
-    Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_INSERT, VK_SHIFT},
-    Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+use windows::Win32::{
+    Foundation::{LPARAM, LRESULT, WPARAM},
+    UI::{
+        Controls::EM_SETPASSWORDCHAR,
+        Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_INSERT, VK_SHIFT},
+        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+    },
 };
 use windows::{
     Win32::{
-        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{HINSTANCE, HWND},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Controls::EM_SETLIMITTEXT, Input::KeyboardAndMouse::EnableWindow,
@@ -391,7 +394,6 @@ fn parse_time(value: &str) -> Option<NaiveTime> {
         .ok()
 }
 
-#[cfg(not(feature = "native-slint"))]
 fn optional_number(text: &str, name: &str) -> anyhow::Result<Option<u32>> {
     if text.trim().is_empty() {
         Ok(None)
@@ -500,7 +502,6 @@ impl Controls {
         Ok(edit)
     }
 
-    #[cfg(not(feature = "native-slint"))]
     fn combo(&self, rect: Rect, id: usize, choices: &[&str]) -> anyhow::Result<HWND> {
         let combo = self.child(
             w!("COMBOBOX"),
