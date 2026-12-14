@@ -604,6 +604,9 @@ export component WebsitesWindow inherits Window {
                                         text <=> root.draft;
                                         placeholder-text: root.edit-placeholder();
                                         accessible-label: "Website rule";
+                                        edited(text) => {
+                                            if text.ends-with("*") { root.rule-kind = root.tab == 0 ? 2 : 1; }
+                                        }
                                         enabled: !(root.tab == 0 && root.rule-kind == 4) && !(root.tab == 1 && root.rule-kind == 3);
                                         accepted => { root.add-rule(root.rule-kind, root.draft); }
                                     }
