@@ -1,0 +1,405 @@
+import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { Card, Copy, Theme } from "theme.slint";
+import { ScheduleButton, Toggle } from "schedule.slint";
+
+export struct AllowanceRow {
+    id: string,
+    target: string,
+    mark: string,
+    tint: color,
+    minutes: int,
+    focused: bool,
+    enabled: bool,
+    spent: bool,
+    shared-pause: bool,
+    usage: string,
+    progress: float,
+}
+
+export struct SharedAllowanceRow {
+    name: string,
+    locked: bool,
+    has-hours: bool,
+    minutes: int,
+    status: string,
+}
+
+component Caption inherits Copy {
+    font-size: 12px;
+    color: Theme.muted;
+}
+
+component AllowanceWarning inherits Card {
+    in property <string> title;
+    in property <string> description;
+    border-color: #685122;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 5px;
+        Copy { text: root.title; color: #fbbf24; font-weight: 600; wrap: word-wrap; }
+        Caption { text: root.description; wrap: word-wrap; }
+    }
+}
+
+component Minutes inherits Rectangle {
+    in property <int> value: 30;
+    in property <bool> enabled: true;
+    in property <string> label;
+    out property <int> amount: entry.text.is-float() ? clamp(round(entry.text.to-float()), 1, 1440) : root.value;
+    callback committed(int);
+    width: 98px;
+    height: 32px;
+    border-radius: 6px;
+    border-color: entry.has-focus ? Theme.violet : Theme.border;
+    border-width: 1px;
+    background: #181821;
+    forward-focus: entry;
+
+    function commit(minutes: int) {
+        entry.text = minutes;
+        if minutes != root.value { root.committed(minutes); }
+        entry.text = root.value;
+    }
+
+    changed value => { entry.text = root.value; }
+    HorizontalLayout {
+        padding-left: 7px;
+        spacing: 4px;
+        entry := TextInput {
+            text: root.value;
+            enabled: root.enabled;
+            color: root.enabled ? Theme.ink : Theme.muted;
+            input-type: number;
+            accessible-label: root.label + " in minutes";
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            accepted => { root.commit(root.amount); }
+            changed has-focus => { if !self.has-focus && root.enabled { root.commit(root.amount); } }
+            key-pressed(event) => {
+                if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                    root.commit(clamp(root.amount + (event.text == Key.UpArrow ? 1 : -1), 1, 1440));
+                    return accept;
+                }
+                return reject;
+            }
+        }
+        Caption { text: "min"; vertical-alignment: center; }
+        VerticalLayout {
+            padding: 2px;
+            for step[index] in [1, -1]: Rectangle {
+                width: 18px;
+                background: arrow.has-hover && root.enabled ? #292937 : transparent;
+                border-radius: 3px;
+                Copy {
+                    text: index == 0 ? "⌃" : "⌄";
+                    font-size: 12px;
+                    color: Theme.muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                arrow := TouchArea {
+                    enabled: root.enabled;
+                    clicked => { root.commit(clamp(root.amount + step, 1, 1440)); }
+                }
+            }
+        }
+    }
+}
+
+component Badge inherits Rectangle {
+    in property <string> label;
+    in property <bool> warning;
+    width: badge-text.preferred-width + 14px;
+    height: 20px;
+    border-radius: 6px;
+    background: warning ? #42212b : #262631;
+    badge-text := Caption {
+        text: root.label;
+        color: root.warning ? #fda4af : Theme.muted;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component DailyCard inherits Card {
+    in property <AllowanceRow> item;
+    in property <bool> locked;
+    callback set-minutes(int);
+    callback toggle-enabled();
+    callback toggle-focused();
+    callback reset();
+    callback remove();
+    vertical-stretch: 0;
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 10px;
+            Rectangle {
+                width: 36px;
+                height: 36px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 8px;
+                background: root.item.tint;
+                Copy {
+                    text: root.item.mark;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                HorizontalLayout {
+                    spacing: 6px;
+                    Copy { text: root.item.target; font-weight: 600; overflow: elide; vertical-alignment: center; }
+                    if root.item.spent: Badge { label: "Spent"; warning: true; }
+                    if !root.item.enabled: Badge { label: "Paused"; }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    ScheduleButton {
+                        label: root.item.focused ? "Counted only while focused" : "Counted whenever open";
+                        hint: "Change counting mode for " + root.item.target;
+                        enabled: !root.locked;
+                        control-height: 22px;
+                        clicked => { root.toggle-focused(); }
+                    }
+                }
+                if root.item.shared-pause: Caption { text: "Paused while shared allowance is active."; color: #fbbf24; }
+            }
+            VerticalLayout {
+                alignment: center;
+                Minutes {
+                    value: root.item.minutes;
+                    label: "Daily limit for " + root.item.target;
+                    enabled: !root.locked;
+                    committed(value) => { root.set-minutes(value); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Toggle {
+                    checked: root.item.enabled;
+                    enabled: !root.locked;
+                    hint: "Enable allowance for " + root.item.target;
+                    clicked => { root.toggle-enabled(); }
+                }
+            }
+            ScheduleButton {
+                icon: @image-url("rotate-ccw.svg");
+                hint: "Reset today's usage for " + root.item.target;
+                enabled: !root.locked;
+                clicked => { root.reset(); }
+            }
+            ScheduleButton {
+                icon: @image-url("trash-2.svg");
+                hint: "Delete allowance for " + root.item.target;
+                clicked => { root.remove(); }
+            }
+        }
+        Rectangle {
+            height: 5px;
+            border-radius: 3px;
+            background: #22222e;
+            accessible-role: progress-indicator;
+            accessible-label: "Usage for " + root.item.target;
+            accessible-value: root.item.usage;
+            Rectangle {
+                x: 0px;
+                width: parent.width * root.item.progress;
+                height: parent.height;
+                border-radius: parent.border-radius;
+                background: root.item.spent ? #fb7185 : root.item.progress > 0.75 ? #fbbf24 : #34d399;
+            }
+        }
+        Caption { text: root.item.usage; }
+    }
+}
+
+export component AllowancesPage inherits Rectangle {
+    in property <[AllowanceRow]> rows;
+    in property <bool> locked;
+    in property <SharedAllowanceRow> shared;
+    in property <bool> website-warning;
+    in property <bool> app-warning;
+    in property <string> load-error;
+    in property <string> action-error;
+    in-out property <string> target;
+    callback refresh();
+    callback add(int, string, int, bool);
+    callback set-minutes(string, int);
+    callback set-enabled(string, bool);
+    callback set-focused(string, bool);
+    callback reset(string);
+    callback remove(string);
+    callback set-shared(int);
+
+    private property <bool> focused: true;
+    private property <int> kind: 0;
+    private property <int> minutes: 30;
+
+    Timer { interval: 5s; running: true; triggered => { root.refresh(); } }
+    ScrollView {
+        content-width: self.visible-width;
+        VerticalLayout {
+            width: min(parent.width, 1096px);
+            x: (parent.width - self.width) / 2;
+            padding: 24px;
+            spacing: 16px;
+            alignment: start;
+            VerticalLayout {
+                spacing: 6px;
+                Copy { text: "Allowances"; font-size: 27px; font-weight: 600; }
+                Copy {
+                    text: "A daily budget instead of an outright block. When it runs out, the site or app is blocked for the rest of the day.";
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
+            }
+            if root.website-warning: AllowanceWarning {
+                title: "Website allowances need the browser extension";
+                description: "The extension measures which tab is open. Those sites stay blocked while it is disconnected.";
+            }
+            if root.app-warning: AllowanceWarning {
+                title: "Application allowances cannot be measured on this desktop";
+                description: "Those apps stay blocked while the active window cannot be measured.";
+            }
+            if root.shared.name != "": Card {
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 8px;
+                    Copy { text: "Shared allowance · " + root.shared.name; font-weight: 600; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        Toggle {
+                            checked: root.shared.minutes > 0;
+                            enabled: !root.shared.locked && (root.shared.has-hours || self.checked);
+                            hint: "Shared allowance for " + root.shared.name;
+                            clicked => { root.set-shared(self.checked ? 0 : 30); }
+                        }
+                        if root.shared.minutes > 0: Minutes {
+                            value: root.shared.minutes;
+                            label: "Shared allowance minutes";
+                            enabled: !root.shared.locked;
+                            committed(value) => { root.set-shared(value); }
+                        }
+                        Caption {
+                            text: root.shared.minutes > 0 ? "per scheduled block" : "Off";
+                            vertical-alignment: center;
+                        }
+                        Caption { text: root.shared.status; color: #c4b5fd; vertical-alignment: center; }
+                    }
+                    Caption {
+                        text: root.shared.locked ? "This block list is locked."
+                            : !root.shared.has-hours ? "Set hours on the Schedule page to enable a shared allowance."
+                            : "Individual site and app allowances pause while the shared allowance is active.";
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            Card {
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 12px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        VerticalLayout {
+                            spacing: 5px;
+                            width: 118px;
+                            Caption { text: "Type"; }
+                            ComboBox {
+                                min-width: 118px;
+                                model: ["Website", "Application"];
+                                current-index <=> root.kind;
+                                accessible-label: "Type";
+                            }
+                        }
+                        VerticalLayout {
+                            spacing: 5px;
+                            min-width: 126px;
+                            preferred-width: 224px;
+                            Caption { text: root.kind == 0 ? "Domain" : "Executable"; }
+                            LineEdit {
+                                min-width: 126px;
+                                text <=> root.target;
+                                placeholder-text: root.kind == 0 ? "youtube.com" : "steam.exe";
+                                accessible-label: root.kind == 0 ? "Domain" : "Executable";
+                                accepted => { if add-button.enabled { add-button.clicked(); } }
+                            }
+                        }
+                        VerticalLayout {
+                            spacing: 5px;
+                            Caption { text: "Daily limit"; }
+                            limit := Minutes {
+                                value: root.minutes;
+                                label: "Daily limit";
+                                committed(value) => { root.minutes = value; }
+                            }
+                        }
+                        VerticalLayout {
+                            spacing: 7px;
+                            Caption { text: "Only while focused"; }
+                            Toggle {
+                                checked: root.focused;
+                                hint: "Only while focused";
+                                clicked => { root.focused = !root.focused; }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: end;
+                            add-button := ScheduleButton {
+                                label: "Add";
+                                icon: @image-url("plus.svg");
+                                primary: true;
+                                enabled: !root.locked && root.load-error == "" && root.target != "";
+                                clicked => { root.add(root.kind, root.target, limit.amount, root.focused); }
+                            }
+                        }
+                    }
+                    Caption {
+                        text: root.locked ? "Allowances can't be added, changed or reset while a block list is locked."
+                            : "A block list with set hours still blocks during those hours, whatever is left here. Allowances cover the time outside them.";
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            if root.action-error != "": Copy { text: root.action-error; color: #fda4af; wrap: word-wrap; }
+            if root.load-error != "": HorizontalLayout {
+                spacing: 10px;
+                Copy { text: root.load-error; color: #fda4af; wrap: word-wrap; horizontal-stretch: 1; }
+                ScheduleButton { label: "Retry"; outlined: true; clicked => { root.refresh(); } }
+            }
+            if root.rows.length == 0 && root.load-error == "": Card {
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 8px;
+                    Image { source: @image-url("hourglass.svg"); colorize: Theme.muted; width: 24px; height: 24px; }
+                    Copy { text: "No allowances yet"; font-weight: 600; horizontal-alignment: center; }
+                    Caption {
+                        text: "An allowance is a daily budget rather than a wall, thirty minutes of something and then it closes for the day.";
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: 8px;
+                alignment: start;
+                for row in root.rows: DailyCard {
+                    item: row;
+                    locked: root.locked;
+                    set-minutes(value) => { root.set-minutes(row.id, value); }
+                    toggle-enabled => { root.set-enabled(row.id, !row.enabled); }
+                    toggle-focused => { root.set-focused(row.id, !row.focused); }
+                    reset => { root.reset(row.id); }
+                    remove => { root.remove(row.id); }
+                }
+            }
+        }
+    }
+}

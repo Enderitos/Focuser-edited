@@ -194,7 +194,6 @@ impl PolicyWindow {
             && matches!(
                 (&self.form, page),
                 (Form::Schedule(_), ClassicPage::Schedule)
-                    | (Form::Allowances(_), ClassicPage::Allowances)
                     | (Form::Protection(_), ClassicPage::Protection)
             )
     }

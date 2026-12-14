@@ -6,7 +6,7 @@ export struct ScheduleSpan { offset: float, coverage: float }
 export struct ScheduleCell { parts: [ScheduleSpan], label: string, on: bool }
 export struct ScheduleDay { name: string, duration: string, count: int, hours: string }
 
-component ScheduleButton inherits Rectangle {
+export component ScheduleButton inherits Rectangle {
     in property <string> label;
     in property <string> hint: label;
     in property <image> icon;
@@ -67,7 +67,7 @@ component ScheduleButton inherits Rectangle {
     }
 }
 
-component Toggle inherits ScheduleButton {
+export component Toggle inherits ScheduleButton {
     in property <bool> checked;
     width: 32px;
     height: 20px;

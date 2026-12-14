@@ -21,7 +21,6 @@ use policy::{PolicyKind, PolicyWindow};
 #[cfg(feature = "native-slint")]
 pub(super) enum ClassicPage {
     Schedule,
-    Allowances,
     Protection,
 }
 
@@ -201,6 +200,7 @@ impl WebsiteWindow {
                     SAVE_OVERRIDE,
                 )?;
                 button(w!("Schedule…"), (16, 501, 150, 26), SCHEDULE)?;
+                #[cfg(not(feature = "native-slint"))]
                 button(w!("Allowances…"), (176, 501, 150, 26), ALLOWANCES)?;
                 button(w!("Protection…"), (336, 501, 150, 26), PROTECTION)?;
                 let status = label(w!(""), (16, 545, 621, 38))?;
@@ -270,7 +270,6 @@ impl WebsiteWindow {
         }
         let action = match page {
             ClassicPage::Schedule => SCHEDULE,
-            ClassicPage::Allowances => ALLOWANCES,
             ClassicPage::Protection => PROTECTION,
         };
         if let Err(error) = self.apply(state, action) {
@@ -469,7 +468,10 @@ impl WebsiteWindow {
                 set_text(self.list_name, "");
                 self.reload(state, response.as_block_list().map(|list| list.id));
             }
-            SCHEDULE | ALLOWANCES | PROTECTION => {
+            action
+                if matches!(action, SCHEDULE | PROTECTION)
+                    || (!cfg!(feature = "native-slint") && action == ALLOWANCES) =>
+            {
                 if let Some(policy) = &self.policy {
                     policy.focus();
                 } else {
@@ -608,16 +610,9 @@ unsafe extern "system" fn window_proc(
         WM_COMMAND
             if (matches!(
                 id,
-                CREATE
-                    | TOGGLE
-                    | ADD
-                    | REMOVE
-                    | SAVE_OVERRIDE
-                    | RELOAD
-                    | SCHEDULE
-                    | ALLOWANCES
-                    | PROTECTION
-            ) || policy::is_button(id))
+                CREATE | TOGGLE | ADD | REMOVE | SAVE_OVERRIDE | RELOAD | SCHEDULE | PROTECTION
+            ) || (!cfg!(feature = "native-slint") && id == ALLOWANCES)
+                || policy::is_button(id))
                 && notification == BN_CLICKED as usize =>
         {
             ACTION

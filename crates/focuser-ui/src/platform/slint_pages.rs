@@ -1,4 +1,6 @@
-//! Slint models and command callbacks for Websites, Block Lists and Schedule.
+//! Slint models and command callbacks for the modern settings window.
+#[path = "slint_pages/allowances.rs"]
+mod allowances;
 #[path = "slint_pages/override_settings.rs"]
 mod override_settings;
 #[path = "slint_pages/schedule.rs"]
@@ -38,6 +40,7 @@ pub(super) fn bind(
         filter: 0,
         pending: None,
         schedule: schedule::Draft::default(),
+        allowances: allowances::PageState::default(),
         starters: slint_commands::starter_lists()?,
     }));
 
@@ -54,6 +57,39 @@ pub(super) fn bind(
             });
         }};
     }
+    page.borrow().allowances.bind_model(view);
+    on!(on_open_allowances, |page, view, id| {
+        page.open_allowances(&view, &id);
+    });
+    on!(on_refresh_allowances, |page, view| {
+        page.refresh_allowances(&view);
+    });
+    on!(on_add_allowance, |page,
+                           view,
+                           kind,
+                           target,
+                           minutes,
+                           focused| {
+        page.add_allowance(&view, kind, &target, minutes, focused);
+    });
+    on!(on_set_allowance_minutes, |page, view, id, minutes| {
+        page.edit_allowance(&view, &id, allowances::Edit::Minutes(minutes));
+    });
+    on!(on_set_allowance_enabled, |page, view, id, enabled| {
+        page.edit_allowance(&view, &id, allowances::Edit::Enabled(enabled));
+    });
+    on!(on_set_allowance_focused, |page, view, id, focused| {
+        page.edit_allowance(&view, &id, allowances::Edit::Focused(focused));
+    });
+    on!(on_reset_allowance, |page, view, id| {
+        page.edit_allowance(&view, &id, allowances::Edit::Reset);
+    });
+    on!(on_delete_allowance, |page, view, id| {
+        page.edit_allowance(&view, &id, allowances::Edit::Delete);
+    });
+    on!(on_set_shared_allowance, |page, view, minutes| {
+        page.set_shared_allowance(&view, minutes);
+    });
     view.set_website_kinds(labels(WEBSITE_KINDS));
     view.set_exception_kinds(labels(EXCEPTION_KINDS));
     view.set_import_kinds(labels(WEBSITE_KINDS[..4].iter().copied()));
@@ -465,7 +501,6 @@ pub(super) fn bind(
             let page = page.borrow();
             let classic = match kind {
                 0 => ClassicPage::Schedule,
-                1 => ClassicPage::Allowances,
                 2 => ClassicPage::Protection,
                 _ => return,
             };
@@ -499,6 +534,7 @@ struct Page {
     filter: i32,
     pending: Option<(Command, &'static str)>,
     schedule: schedule::Draft,
+    allowances: allowances::PageState,
     starters: Vec<Starter>,
 }
 
@@ -553,6 +589,7 @@ impl Page {
         self.publish(view);
         self.refresh_schedule(view);
         self.publish_override_settings(view);
+        self.refresh_allowances(view);
     }
 
     fn select(&mut self, view: &WebsitesWindow, selected: Option<EntityId>) {
@@ -785,6 +822,112 @@ mod tests {
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
             Ok(MinimalSoftwareWindow::new(Default::default()))
         }
+    }
+
+    #[test]
+    fn allowances_use_engine_usage_and_keep_shared_edits_scoped() {
+        use chrono::{Datelike, Local, NaiveTime};
+        use focuser_common::types::{Schedule, TimeSlot, WebsiteRule};
+
+        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let mut work = BlockList::new("Work");
+        work.websites.push(WebsiteRule::domain("example.com"));
+        let today = Local::now().weekday();
+        work.schedule = Some(Schedule {
+            id: work.id,
+            name: "Work hours".into(),
+            enabled: true,
+            time_slots: [today, today.succ()]
+                .into_iter()
+                .map(|day| TimeSlot::new(day, NaiveTime::MIN, NaiveTime::MIN))
+                .collect(),
+        });
+        db.create_block_list(&work).unwrap();
+        let other = BlockList::new("Other");
+        db.create_block_list(&other).unwrap();
+        let state = Arc::new(AppState::new_headless(BlockEngine::new(db).unwrap()));
+        let view = WebsitesWindow::new().unwrap();
+        let (sender, receiver) = mpsc::channel();
+        bind(&view, Arc::clone(&state), sender).unwrap();
+
+        view.invoke_open_allowances("".into());
+        assert_eq!(view.get_page(), 4);
+        assert!(view.get_shared_allowance().name.is_empty());
+        assert_eq!(view.get_allowance_rows().row_count(), 0);
+        view.invoke_add_allowance(0, " example.com ".into(), 30, true);
+        view.invoke_add_allowance(1, "steam.exe".into(), 15, false);
+
+        let find_row = |target: &str| {
+            view.get_allowance_rows()
+                .iter()
+                .find(|row| row.target == target)
+                .unwrap()
+        };
+        let site = find_row("example.com");
+        let app = find_row("steam.exe");
+        assert!(site.focused);
+        assert!(!app.focused);
+        assert!(view.get_allowance_website_warning());
+
+        let site_id = site.id.parse().unwrap();
+        state
+            .engine
+            .lock()
+            .unwrap()
+            .db()
+            .increment_allowance_usage(site_id, 1800)
+            .unwrap();
+        view.invoke_refresh_allowances();
+        assert!(find_row("example.com").spent);
+        assert_eq!(find_row("example.com").progress, 1.0);
+        view.invoke_reset_allowance(site.id.clone());
+        assert_eq!(find_row("example.com").usage, "0s used · 30m left");
+        view.invoke_set_allowance_minutes(app.id.clone(), 25);
+        view.invoke_set_allowance_enabled(app.id.clone(), false);
+        view.invoke_set_allowance_focused(app.id.clone(), true);
+        let app = find_row("steam.exe");
+        assert_eq!(app.minutes, 25);
+        assert!(!app.enabled);
+        assert!(app.focused);
+
+        view.invoke_open_allowances(work.id.to_string().into());
+        assert_eq!(view.get_shared_allowance().name, "Work");
+        view.invoke_set_shared_allowance(30);
+        assert_eq!(view.get_shared_allowance().status, "30 min left");
+        assert!(find_row("example.com").shared_pause);
+        view.invoke_open_allowances(other.id.to_string().into());
+        assert!(!view.get_shared_allowance().has_hours);
+        assert_eq!(view.get_shared_allowance().minutes, 0);
+        view.invoke_set_shared_allowance(30);
+        assert!(!view.get_allowance_action_error().is_empty());
+        view.invoke_open_allowances(work.id.to_string().into());
+        assert_eq!(view.get_shared_allowance().minutes, 30);
+        view.invoke_set_shared_allowance(0);
+        assert!(!find_row("example.com").shared_pause);
+        view.invoke_set_shared_allowance(15);
+
+        execute(
+            &state,
+            Command::ConfigureScheduledProtection {
+                list_id: work.id,
+                enabled: true,
+                lock: None,
+            },
+        )
+        .unwrap();
+        // A lock may take effect after the previous refresh.
+        view.invoke_reset_allowance(site.id);
+        assert!(!view.get_allowance_action_error().is_empty());
+        assert!(view.get_allowances_locked());
+        assert!(view.get_shared_allowance().locked);
+        view.invoke_set_shared_allowance(20);
+        assert_eq!(view.get_shared_allowance().minutes, 15);
+        view.invoke_add_allowance(0, "blocked.example".into(), 30, true);
+        assert_eq!(view.get_allowance_rows().row_count(), 2);
+        view.invoke_delete_allowance(app.id);
+        assert_eq!(view.get_allowance_rows().row_count(), 1);
+        assert!(receiver.try_recv().is_err());
     }
 
     #[test]
@@ -1118,15 +1261,15 @@ mod tests {
         assert!(!view.get_confirmation().is_empty());
         view.invoke_cancel_pending();
 
-        for index in 0..3 {
+        view.invoke_open_classic(1);
+        assert!(receiver.try_recv().is_err());
+        for index in [0, 2] {
             view.invoke_open_classic(index);
             let (id, page) = receiver.try_recv().unwrap();
             assert_eq!(id.to_string(), second.id.as_str());
             assert!(matches!(
                 (index, page),
-                (0, ClassicPage::Schedule)
-                    | (1, ClassicPage::Allowances)
-                    | (2, ClassicPage::Protection)
+                (0, ClassicPage::Schedule) | (2, ClassicPage::Protection)
             ));
         }
         view.invoke_toggle_list(second.id.clone());
