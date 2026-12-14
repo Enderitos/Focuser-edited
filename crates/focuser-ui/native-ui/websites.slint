@@ -255,6 +255,7 @@ export component WebsitesWindow inherits Window {
     in property <int> exception-count;
     in property <[RuleRow]> rules;
     in property <[ListRow]> block-lists;
+    in property <[ListRow]> sorted-block-lists;
     in property <string> warning;
     in property <string> status;
     in property <bool> failed;
@@ -772,7 +773,7 @@ export component WebsitesWindow inherits Window {
                             if root.block-lists.length == 0: Copy { text: "No block lists yet."; color: Theme.muted; }
                             ListView {
                                 vertical-stretch: 1;
-                                for entry in root.block-lists: ListCard {
+                                for entry in root.sorted-block-lists: ListCard {
                                     item: entry;
                                     protection => { root.open-protection(entry.id); }
                                     toggle => { root.toggle-list(entry.id); }

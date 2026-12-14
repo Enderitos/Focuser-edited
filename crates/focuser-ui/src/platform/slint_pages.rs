@@ -798,8 +798,24 @@ impl Page {
                 }
             })
             .collect();
-        let previous = view.get_block_lists();
-        if !previous.iter().eq(rows.iter().cloned()) {
+        let mut sorted = rows.clone();
+        sorted.sort_by_key(|row| {
+            if row.active {
+                0
+            } else if row.enabled {
+                1
+            } else {
+                2
+            }
+        });
+        if !view
+            .get_sorted_block_lists()
+            .iter()
+            .eq(sorted.iter().cloned())
+        {
+            view.set_sorted_block_lists(model(sorted));
+        }
+        if !view.get_block_lists().iter().eq(rows.iter().cloned()) {
             view.set_block_lists(model(rows));
         }
     }
@@ -1325,6 +1341,58 @@ mod tests {
                 .intentional_override
                 .is_none()
         );
+    }
+
+    #[test]
+    fn list_status_sort_is_stable_and_does_not_change_selection_or_storage() {
+        use chrono::{Datelike, Local, NaiveTime};
+        use focuser_common::types::{Schedule, TimeSlot};
+
+        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let mut disabled = BlockList::new("Disabled");
+        disabled.enabled = false;
+        let mut inactive = BlockList::new("Inactive");
+        let tomorrow = Local::now().weekday().succ();
+        inactive.schedule = Some(Schedule {
+            id: inactive.id,
+            name: "Tomorrow".into(),
+            enabled: true,
+            time_slots: vec![TimeSlot::new(
+                tomorrow,
+                NaiveTime::MIN,
+                NaiveTime::from_hms_opt(0, 1, 0).unwrap(),
+            )],
+        });
+        let active = BlockList::new("Active");
+        let active2 = BlockList::new("Active 2");
+        for list in [&disabled, &inactive, &active, &active2] {
+            db.create_block_list(list).unwrap();
+        }
+        let state = Arc::new(AppState::new_headless(BlockEngine::new(db).unwrap()));
+        let view = WebsitesWindow::new().unwrap();
+        let (sender, _) = mpsc::channel();
+        bind(&view, Arc::clone(&state), sender).unwrap();
+        view.set_page(1);
+        view.invoke_refresh();
+        let titles = || {
+            view.get_sorted_block_lists()
+                .iter()
+                .map(|row| row.title.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(titles(), ["Active", "Active 2", "Inactive", "Disabled"]);
+        view.invoke_select_list(3);
+        view.invoke_toggle_list(active.id.to_string().into());
+        assert_eq!(titles(), ["Active 2", "Inactive", "Disabled", "Active"]);
+        assert_eq!(view.get_selected(), 3);
+        let engine = state.engine.lock().unwrap();
+        let stored: Vec<_> = engine
+            .block_lists()
+            .iter()
+            .map(|list| list.name.as_str())
+            .collect();
+        assert_eq!(stored, ["Disabled", "Inactive", "Active", "Active 2"]);
     }
 
     #[test]
