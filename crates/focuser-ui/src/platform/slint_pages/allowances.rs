@@ -9,7 +9,8 @@ use std::rc::Rc;
 
 use super::super::{AllowanceRow, SharedAllowanceRow};
 
-const PAGE: i32 = 4;
+const BLOCK_LISTS_PAGE: i32 = 1;
+const ALLOWANCES_TAB: i32 = 1;
 
 #[derive(Default)]
 pub(super) struct PageState {
@@ -51,15 +52,24 @@ impl Page {
     pub(super) fn open_allowances(&mut self, view: &WebsitesWindow, id: &str) {
         self.allowances.list = id.parse().ok();
         self.cancel(view);
-        view.set_override_grants_tab(false);
         view.invoke_close_about();
         view.set_allowance_action_error("".into());
         self.load_allowances(view);
-        view.set_page(PAGE);
+        view.set_page(BLOCK_LISTS_PAGE);
+        view.set_block_lists_tab(ALLOWANCES_TAB);
+    }
+
+    pub(super) fn block_lists_tab_changed(&mut self, view: &WebsitesWindow) {
+        if view.get_block_lists_tab() != ALLOWANCES_TAB {
+            self.allowances.list = None;
+            view.set_allowance_action_error("".into());
+        } else {
+            self.refresh_allowances(view);
+        }
     }
 
     pub(super) fn refresh_allowances(&self, view: &WebsitesWindow) {
-        if view.get_page() == PAGE && !view.get_override_grants_tab() {
+        if view.get_showing_allowances() {
             self.load_allowances(view);
         }
     }

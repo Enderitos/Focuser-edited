@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use focuser_common::error::{FocuserError, Result};
-use focuser_core::intentional_override::{ActiveOverrideGrant, OverrideReply, OverrideRequest};
+use focuser_core::intentional_override::{OverrideReply, OverrideRequest};
 
 const RECENT_BLOCK_WINDOW: Duration = Duration::from_secs(60);
 const MAX_RECENT_BLOCKS: usize = 8;
@@ -247,17 +247,6 @@ impl AppContext {
         engine.refresh()?;
         let allowances = self.allowance_exempt_domains(&engine);
         engine.intentional_override(request, &allowances)
-    }
-
-    pub fn active_override_grants(
-        &self,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<Vec<ActiveOverrideGrant>> {
-        self.engine
-            .lock()
-            .map_err(|err| FocuserError::Ipc(err.to_string()))?
-            .db()
-            .active_override_grants(now)
     }
 
     pub fn push_pomodoro_event(&self, event: PomodoroEvent) {

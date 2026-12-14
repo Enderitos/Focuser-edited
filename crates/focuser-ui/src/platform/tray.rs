@@ -23,6 +23,7 @@ const WORKER: u32 = WM_APP + 2;
 const RESTORE_TRAY: u32 = WM_APP + 5;
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 const TRAY_RETRY_TIMER: usize = 1;
+const TRAY_MENU: usize = 0;
 const OPEN: usize = 1;
 const QUIT: usize = 2;
 const WEBSITES: usize = 3;
@@ -177,14 +178,17 @@ unsafe extern "system" fn default_window_proc(
     if message == TRAY {
         // Sent messages arrive directly here. Posted ones reach here via
         // DispatchMessageW. Defer actions in both cases to the outer loop.
-        if wparam.0 == ICON_ID as usize
-            && matches!(
-                lparam.0 as u32,
-                WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONUP
-            )
-        {
-            // SAFETY: Post only the scalar notification to this same window.
-            let _ = unsafe { PostMessageW(window, TRAY_ACTION, WPARAM(0), lparam) };
+        if wparam.0 == ICON_ID as usize {
+            let action = match lparam.0 as u32 {
+                WM_RBUTTONUP => TRAY_MENU,
+                #[cfg(feature = "native-slint")]
+                WM_LBUTTONUP => WEBSITES_PREVIEW,
+                #[cfg(not(feature = "native-slint"))]
+                WM_LBUTTONUP => WEBSITES,
+                _ => return LRESULT(0),
+            };
+            // SAFETY: Post only the scalar action to this same window.
+            let _ = unsafe { PostMessageW(window, TRAY_ACTION, WPARAM(action), LPARAM(0)) };
         }
         return LRESULT(0);
     }
@@ -234,8 +238,13 @@ unsafe fn message_loop(
                 _ => {}
             }
             match message.message {
-                TRAY_ACTION if message.hwnd == window => match message.lParam.0 as u32 {
-                    WM_RBUTTONUP => match tray_menu(window) {
+                TRAY_ACTION if message.hwnd == window => {
+                    let action = if message.wParam.0 == TRAY_MENU {
+                        tray_menu(window)
+                    } else {
+                        message.wParam.0
+                    };
+                    match action {
                         #[cfg(not(feature = "native-slint"))]
                         OPEN => open_override(window, &mut dialog, override_sites(state)),
                         #[cfg(feature = "native-slint")]
@@ -257,10 +266,8 @@ unsafe fn message_loop(
                             }
                         }
                         _ => {}
-                    },
-                    WM_LBUTTONDBLCLK | WM_LBUTTONUP => open_websites(window, state, &mut websites),
-                    _ => {}
-                },
+                    }
+                }
                 WORKER if message.hwnd == window => {
                     if api::EXTENSION_PROMPT_REQUESTED.swap(false, Ordering::Relaxed)
                         && let Some(prompt) = api::take_browser_prompt()
@@ -557,10 +564,16 @@ mod tests {
         #[cfg(not(feature = "native-slint"))]
         super::super::website_override::register(instance).unwrap();
         let _icon = TrayIcon::load().unwrap();
-        let input = LPARAM(WM_LBUTTONUP as isize);
         // SAFETY: All messages use scalar parameters and the test owns the window.
         unsafe {
-            SendMessageW(window, TRAY, WPARAM(ICON_ID as usize), input);
+            for input in [WM_LBUTTONUP, WM_LBUTTONDBLCLK] {
+                SendMessageW(
+                    window,
+                    TRAY,
+                    WPARAM(ICON_ID as usize),
+                    LPARAM(input as isize),
+                );
+            }
             PostMessageW(
                 window,
                 TRAY,
@@ -569,13 +582,15 @@ mod tests {
             )
             .unwrap();
         }
-        assert_eq!(next_message(window, TRAY_ACTION).lParam, input);
+        let click = next_message(window, TRAY_ACTION).wParam.0;
+        #[cfg(feature = "native-slint")]
+        assert_eq!(click, WEBSITES_PREVIEW);
+        #[cfg(not(feature = "native-slint"))]
+        assert_eq!(click, WEBSITES);
+
         // SAFETY: This is the posted notification retrieved above.
         unsafe { DispatchMessageW(&next_message(window, TRAY)) };
-        assert_eq!(
-            next_message(window, TRAY_ACTION).lParam.0,
-            WM_RBUTTONUP as isize
-        );
+        assert_eq!(next_message(window, TRAY_ACTION).wParam.0, TRAY_MENU);
 
         let state = Arc::new(AppState::new_headless(
             focuser_core::BlockEngine::new(focuser_core::Database::open_in_memory().unwrap())

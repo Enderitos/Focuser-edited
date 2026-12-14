@@ -1,4 +1,4 @@
-import { AboutSlint, Button, ComboBox, LineEdit, ListView, ScrollView, TextEdit } from "std-widgets.slint";
+import { AboutSlint, Button, ComboBox, LineEdit, ListView, ScrollView, TabWidget, TextEdit } from "std-widgets.slint";
 import "InterVariable.ttf";
 
 import { Theme, Card, Copy } from "theme.slint";
@@ -7,8 +7,6 @@ import { SchedulePage, ScheduleCell, ScheduleDay, ScheduleSpan } from "schedule.
 export { ScheduleCell, ScheduleDay, ScheduleSpan }
 import { AllowancesPage, AllowanceRow, SharedAllowanceRow } from "allowances.slint";
 export { AllowanceRow, SharedAllowanceRow }
-import { OverrideGrants, OverrideGrantRow } from "override-grants.slint";
-export { OverrideGrantRow }
 
 component AccentButton inherits Rectangle {
     in property <string> label;
@@ -279,15 +277,11 @@ export component WebsitesWindow inherits Window {
     in property <string> schedule-response;
     property <bool> about-open: false;
 
-    in-out property <bool> override-grants-tab;
-    out property <bool> showing-override-grants: root.page == 4 && !root.about-open
-        && root.override-grants-tab && !root.minimized;
-    in property <[OverrideGrantRow]> override-grant-rows;
-    in property <string> override-grant-error;
-    callback refresh-override-grants();
-    changed showing-override-grants => {
-        if root.showing-override-grants { root.refresh-override-grants(); }
-    }
+    in-out property <int> block-lists-tab;
+    out property <bool> showing-allowances: root.page == 1 && root.block-lists-tab == 1
+        && !root.about-open && !root.minimized && root.confirmation == "";
+    callback block-lists-tab-changed();
+    changed block-lists-tab => { root.block-lists-tab-changed(); }
 
     in property <[AllowanceRow]> allowance-rows;
     in property <SharedAllowanceRow> shared-allowance;
@@ -322,6 +316,11 @@ export component WebsitesWindow inherits Window {
 
     callback open-override-settings(string);
     public function close-about() { root.about-open = false; }
+    public function show-websites() {
+        root.cancel-pending();
+        root.page = 0;
+        root.close-about();
+    }
     callback save-override-settings(bool, string, string);
     callback protect-override-settings(int, string, string, string);
     callback start-override-unlock();
@@ -388,7 +387,7 @@ export component WebsitesWindow inherits Window {
 
     HorizontalLayout {
         Rectangle {
-            width: 236px;
+            width: 224px;
             background: Theme.sidebar;
             VerticalLayout {
                 padding: 12px;
@@ -406,14 +405,19 @@ export component WebsitesWindow inherits Window {
                     icon: @image-url("list-checks.svg");
                     implemented: true;
                     selected: root.page == 1 && !root.about-open;
-                    navigate => { root.cancel-pending(); root.page = 1; root.about-open = false; }
+                    navigate => {
+                        if root.page != 1 { root.block-lists-tab = 0; }
+                        root.cancel-pending();
+                        root.page = 1;
+                        root.close-about();
+                    }
                 }
                 NavItem {
                     label: "Websites";
                     icon: @image-url("globe.svg");
                     implemented: true;
                     selected: root.page == 0 && !root.about-open;
-                    navigate => { root.cancel-pending(); root.page = 0; root.about-open = false; }
+                    navigate => { root.show-websites(); }
                 }
                 NavItem { label: "Applications"; icon: @image-url("app-window.svg"); }
                 NavItem {
@@ -422,13 +426,6 @@ export component WebsitesWindow inherits Window {
                     implemented: true;
                     selected: root.page == 2 && !root.about-open;
                     navigate => { root.about-open = false; root.open-schedule(""); }
-                }
-                NavItem {
-                    label: "Allowances & Overrides";
-                    icon: @image-url("hourglass.svg");
-                    implemented: true;
-                    selected: root.page == 4 && !root.about-open;
-                    navigate => { root.open-allowances(""); }
                 }
                 NavItem { label: "Statistics"; icon: @image-url("chart-no-axes-column-increasing.svg"); }
                 NavItem { label: "Settings"; icon: @image-url("settings.svg"); }
@@ -502,73 +499,7 @@ export component WebsitesWindow inherits Window {
                 close-dialog => { root.schedule-close-dialog(); }
             }
 
-            if !root.about-open && root.page == 4: VerticalLayout {
-                Rectangle {
-                    height: section-header.preferred-height;
-                    section-header := VerticalLayout {
-                        x: (parent.width - self.width) / 2;
-                        width: min(parent.width, 1096px);
-                        padding-left: 24px;
-                        padding-right: 24px;
-                        padding-top: 24px;
-                        spacing: 12px;
-                        Copy { text: "Allowances & Overrides"; font-size: 27px; font-weight: 600; }
-                        HorizontalLayout {
-                            alignment: start;
-                            spacing: 6px;
-                            AccentButton {
-                                tab-style: true;
-                                label: "Allowances";
-                                enabled: true;
-                                selected: !root.override-grants-tab;
-                                clicked => {
-                                    if root.override-grants-tab {
-                                        root.override-grants-tab = false;
-                                        root.refresh-allowances();
-                                    }
-                                }
-                            }
-                            AccentButton {
-                                tab-style: true;
-                                label: "Intentional Override";
-                                enabled: true;
-                                selected: root.override-grants-tab;
-                                clicked => { root.override-grants-tab = true; }
-                            }
-                        }
-                    }
-                }
-                Rectangle {
-                    vertical-stretch: 1;
-                    AllowancesPage {
-                        visible: !root.override-grants-tab;
-                        refreshing: self.visible && !root.minimized;
-                        rows: root.allowance-rows;
-                        shared: root.shared-allowance;
-                        locked: root.allowances-locked;
-                        website-warning: root.allowance-website-warning;
-                        app-warning: root.allowance-app-warning;
-                        load-error: root.allowance-load-error;
-                        action-error: root.allowance-action-error;
-                        target <=> root.allowance-target;
-                        refresh => { root.refresh-allowances(); }
-                        add(kind, value, minutes, focused) => { root.add-allowance(kind, value, minutes, focused); }
-                        set-minutes(id, minutes) => { root.set-allowance-minutes(id, minutes); }
-                        set-enabled(id, enabled) => { root.set-allowance-enabled(id, enabled); }
-                        set-focused(id, focused) => { root.set-allowance-focused(id, focused); }
-                        reset(id) => { root.reset-allowance(id); }
-                        remove(id) => { root.delete-allowance(id); }
-                        set-shared(minutes) => { root.set-shared-allowance(minutes); }
-                    }
-                    if root.override-grants-tab: OverrideGrants {
-                        refreshing: root.showing-override-grants;
-                        grants: root.override-grant-rows;
-                        error: root.override-grant-error;
-                        refresh => { root.refresh-override-grants(); }
-                    }
-                }
-            }
-            if root.about-open || (root.page != 2 && root.page != 4): VerticalLayout {
+            if root.about-open || root.page != 2: VerticalLayout {
                 padding: 24px;
                 spacing: 12px;
                 if root.about-open: Card {
@@ -592,7 +523,7 @@ export component WebsitesWindow inherits Window {
                     }
                     Button { text: "Refresh"; width: 88px; height: 32px; clicked => { root.refresh(); } }
                 }
-                if !root.about-open && root.warning != "": Card {
+                if !root.about-open && root.page != 1 && root.warning != "": Card {
                     VerticalLayout {
                         padding: 10px;
                         Copy { text: root.warning; color: #fbbf24; wrap: word-wrap; }
@@ -759,47 +690,83 @@ export component WebsitesWindow inherits Window {
                     cancel-unlock => { root.cancel-override-unlock(); }
                 }
                 if !root.about-open && root.page == 3 && root.selected < 0: Copy { text: "This block list no longer exists."; color: Theme.muted; }
-                if !root.about-open && root.confirmation == "" && root.page == 1: VerticalLayout {
-                    spacing: 12px;
-                    Card {
-                        HorizontalLayout {
-                            padding: 10px;
-                            spacing: 8px;
-                            LineEdit {
-                                text <=> root.list-name;
-                                accessible-label: "Block list name";
-                                placeholder-text: "Name a new block list";
-                                accepted => { root.create-list(root.list-name); }
+                if !root.about-open && root.confirmation == "" && root.page == 1: TabWidget {
+                    vertical-stretch: 1;
+                    current-index <=> root.block-lists-tab;
+                    Tab {
+                        title: "Lists";
+                        VerticalLayout {
+                            padding-top: 12px;
+                            spacing: 12px;
+                            if root.warning != "": Card {
+                                VerticalLayout {
+                                    padding: 10px;
+                                    Copy { text: root.warning; color: #fbbf24; wrap: word-wrap; }
+                                }
                             }
-                            AccentButton {
-                                label: "Create list";
-                                enabled: root.list-name != "";
-                                clicked => { root.create-list(root.list-name); }
+                            Card {
+                                HorizontalLayout {
+                                    padding: 10px;
+                                    spacing: 8px;
+                                    LineEdit {
+                                        text <=> root.list-name;
+                                        accessible-label: "Block list name";
+                                        placeholder-text: "Name a new block list";
+                                        accepted => { root.create-list(root.list-name); }
+                                    }
+                                    AccentButton {
+                                        label: "Create list";
+                                        enabled: root.list-name != "";
+                                        clicked => { root.create-list(root.list-name); }
+                                    }
+                                }
+                            }
+                            if root.selected >= 0: Card {
+                                HorizontalLayout {
+                                    padding: 8px;
+                                    spacing: 8px;
+                                    Copy { text: "Selected list"; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 1; }
+                                    Button { text: root.block-lists[root.selected].has-hours ? "Edit schedule" : "Set schedule"; clicked => { root.open-schedule(root.block-lists[root.selected].id); } }
+                                    Button { text: "Protection"; clicked => { root.open-classic(2); } }
+                                    Button { text: "Intentional Override"; clicked => { root.open-override-settings(root.block-lists[root.selected].id); } }
+                                }
+                            }
+                            if root.block-lists.length == 0: Copy { text: "No block lists yet."; color: Theme.muted; }
+                            ListView {
+                                vertical-stretch: 1;
+                                for entry[index] in root.block-lists: ListCard {
+                                    item: entry;
+                                    selected: index == root.selected;
+                                    select => { root.select-list(index); }
+                                    manage => { root.manage-list(entry.id); }
+                                    schedule => { root.open-schedule(entry.id); }
+                                    allowances => { root.open-allowances(entry.id); }
+                                    toggle => { root.toggle-list(entry.id); }
+                                    remove => { root.delete-list(entry.id); }
+                                }
                             }
                         }
                     }
-                    if root.selected >= 0: Card {
-                        HorizontalLayout {
-                            padding: 8px;
-                            spacing: 8px;
-                            Copy { text: "Selected list"; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 1; }
-                            Button { text: root.block-lists[root.selected].has-hours ? "Edit schedule" : "Set schedule"; clicked => { root.open-schedule(root.block-lists[root.selected].id); } }
-                            Button { text: "Protection"; clicked => { root.open-classic(2); } }
-                            Button { text: "Intentional Override"; clicked => { root.open-override-settings(root.block-lists[root.selected].id); } }
-                        }
-                    }
-                    if root.block-lists.length == 0: Copy { text: "No block lists yet."; color: Theme.muted; }
-                    ListView {
-                        vertical-stretch: 1;
-                        for entry[index] in root.block-lists: ListCard {
-                            item: entry;
-                            selected: index == root.selected;
-                            select => { root.select-list(index); }
-                            manage => { root.manage-list(entry.id); }
-                            schedule => { root.open-schedule(entry.id); }
-                            allowances => { root.open-allowances(entry.id); }
-                            toggle => { root.toggle-list(entry.id); }
-                            remove => { root.delete-list(entry.id); }
+                    Tab {
+                        title: "Allowances";
+                        AllowancesPage {
+                            refreshing: root.showing-allowances;
+                            rows: root.allowance-rows;
+                            shared: root.shared-allowance;
+                            locked: root.allowances-locked;
+                            website-warning: root.allowance-website-warning;
+                            app-warning: root.allowance-app-warning;
+                            load-error: root.allowance-load-error;
+                            action-error: root.allowance-action-error;
+                            target <=> root.allowance-target;
+                            refresh => { root.refresh-allowances(); }
+                            add(kind, value, minutes, focused) => { root.add-allowance(kind, value, minutes, focused); }
+                            set-minutes(id, minutes) => { root.set-allowance-minutes(id, minutes); }
+                            set-enabled(id, enabled) => { root.set-allowance-enabled(id, enabled); }
+                            set-focused(id, focused) => { root.set-allowance-focused(id, focused); }
+                            reset(id) => { root.reset-allowance(id); }
+                            remove(id) => { root.delete-allowance(id); }
+                            set-shared(minutes) => { root.set-shared-allowance(minutes); }
                         }
                     }
                 }

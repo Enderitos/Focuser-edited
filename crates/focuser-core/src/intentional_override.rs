@@ -80,13 +80,6 @@ pub enum OverrideReply {
     Granted,
 }
 
-/// An unexpired grant and the current name of the list that granted it.
-pub struct ActiveOverrideGrant {
-    pub hostname: String,
-    pub list_name: String,
-    pub expires_at_ms: i64,
-}
-
 pub(crate) type OverrideChallenges = HashMap<(EntityId, String), Challenge>;
 
 pub(crate) struct Challenge {
@@ -478,18 +471,6 @@ mod tests {
             OverrideReply::Granted
         ));
         let expires = now + chrono::Duration::minutes(2);
-        let grants = engine.db().active_override_grants(now.to_utc()).unwrap();
-        assert_eq!(grants.len(), 1);
-        assert_eq!(grants[0].hostname, "example.com");
-        assert_eq!(grants[0].list_name, list.name);
-        assert_eq!(grants[0].expires_at_ms, expires.timestamp_millis());
-        assert!(
-            engine
-                .db()
-                .active_override_grants(expires.to_utc())
-                .unwrap()
-                .is_empty()
-        );
         let rules = engine
             .extension_rules_with_overrides_at(&[], &[], now)
             .unwrap();

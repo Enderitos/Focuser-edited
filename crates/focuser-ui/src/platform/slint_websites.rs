@@ -168,6 +168,8 @@ fn show_websites(
         if let Some(list) = override_list {
             view.invoke_refresh();
             view.invoke_open_override_settings(list.to_string().into());
+        } else {
+            view.invoke_show_websites();
         }
     };
     if VIEW.with_borrow(|slot| {
