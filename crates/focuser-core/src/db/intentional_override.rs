@@ -4,27 +4,40 @@ use focuser_common::types::{BlockList, EntityId, IntentionalOverride};
 use rusqlite::{OptionalExtension, params};
 use std::collections::HashMap;
 
+use crate::intentional_override::SiteGrant;
+
 impl Database {
     pub(crate) fn active_site_grants(&self, now: i64) -> Result<HashMap<String, Vec<String>>> {
+        let mut grants: HashMap<String, Vec<String>> = HashMap::new();
+        for (list, grant) in self.unexpired_site_grants(now)? {
+            grants.entry(list).or_default().push(grant.hostname);
+        }
+        Ok(grants)
+    }
+
+    pub(crate) fn unexpired_site_grants(&self, now: i64) -> Result<Vec<(String, SiteGrant)>> {
         let conn = self
             .conn
             .lock()
             .map_err(|e| FocuserError::Database(e.to_string()))?;
         let mut stmt = conn
-            .prepare(
-                "SELECT list_id, hostname FROM intentional_overrides
+            .prepare_cached(
+                "SELECT list_id, hostname, expires_at FROM intentional_overrides
                  WHERE expires_at > ?1 ORDER BY list_id, hostname",
             )
             .map_err(db_error)?;
-        let mut grants: HashMap<String, Vec<String>> = HashMap::new();
         let rows = stmt
-            .query_map([now], |row| Ok((row.get(0)?, row.get(1)?)))
+            .query_map([now], |row| {
+                Ok((
+                    row.get(0)?,
+                    SiteGrant {
+                        hostname: row.get(1)?,
+                        expires_at_ms: row.get(2)?,
+                    },
+                ))
+            })
             .map_err(db_error)?;
-        for row in rows {
-            let (list, grant) = row.map_err(db_error)?;
-            grants.entry(list).or_default().push(grant);
-        }
-        Ok(grants)
+        rows.collect::<rusqlite::Result<_>>().map_err(db_error)
     }
 
     pub(crate) fn save_site_grant(

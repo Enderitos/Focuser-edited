@@ -89,6 +89,7 @@ fn submit(view: &OverrideDialog, state: &AppState, challenge: &mut Challenge) {
             view.set_prompt_label(Default::default());
         }
         Ok(OverrideReply::Granted) => {
+            crate::platform::tray::notify_overrides_changed();
             challenge.ticket = None;
             advance(view, OverrideStage::Granted);
         }

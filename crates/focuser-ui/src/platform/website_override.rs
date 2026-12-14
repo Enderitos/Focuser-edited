@@ -262,6 +262,7 @@ impl OverrideWindow {
                 }
             }
             Some(OverrideReply::Granted) => {
+                crate::platform::tray::notify_overrides_changed();
                 self.display(
                     "Override granted for this list. Reload the site if needed.",
                     "Close",

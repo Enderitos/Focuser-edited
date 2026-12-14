@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, Utc};
@@ -80,6 +80,13 @@ pub enum OverrideReply {
     Granted,
 }
 
+/// A persisted website override with its UTC expiry in Unix milliseconds.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SiteGrant {
+    pub hostname: String,
+    pub expires_at_ms: i64,
+}
+
 pub(crate) type OverrideChallenges = HashMap<(EntityId, String), Challenge>;
 
 pub(crate) struct Challenge {
@@ -89,6 +96,30 @@ pub(crate) struct Challenge {
 }
 
 impl BlockEngine {
+    /// List the unexpired grants on currently active lists with IOV enabled.
+    pub fn active_website_overrides(&self, now: DateTime<Local>) -> Result<Vec<SiteGrant>> {
+        let active_lists: HashSet<_> = self
+            .block_lists()
+            .iter()
+            .filter(|list| {
+                list.intentional_override
+                    .as_ref()
+                    .is_some_and(|config| config.enabled)
+                    && list.is_effectively_active_at(now)
+            })
+            .map(|list| list.id.to_string())
+            .collect();
+        if active_lists.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .db()
+            .unexpired_site_grants(now.timestamp_millis())?
+            .into_iter()
+            .filter_map(|(list, grant)| active_lists.contains(&list).then_some(grant))
+            .collect())
+    }
+
     #[tracing::instrument(skip_all)]
     pub fn intentional_override(
         &mut self,
@@ -471,6 +502,16 @@ mod tests {
             OverrideReply::Granted
         ));
         let expires = now + chrono::Duration::minutes(2);
+        assert_eq!(
+            engine
+                .active_website_overrides(expires - chrono::Duration::milliseconds(1))
+                .unwrap(),
+            [SiteGrant {
+                hostname: "example.com".into(),
+                expires_at_ms: expires.timestamp_millis()
+            }]
+        );
+        assert!(engine.active_website_overrides(expires).unwrap().is_empty());
         let rules = engine
             .extension_rules_with_overrides_at(&[], &[], now)
             .unwrap();
@@ -547,10 +588,12 @@ mod tests {
             expiration(now.timestamp_millis(), "9999999999999999999999999"),
             Some(DateTime::<Utc>::MAX_UTC.timestamp_millis())
         );
+        assert_eq!(reopened.active_website_overrides(now).unwrap().len(), 1);
         for enabled in [false, true] {
             list.intentional_override.as_mut().unwrap().enabled = enabled;
             reopened.db().update_block_list(&list).unwrap();
             reopened.refresh().unwrap();
+            assert!(reopened.active_website_overrides(now).unwrap().is_empty());
             assert!(
                 reopened
                     .extension_rules_with_overrides_at(&[], &[], now)
@@ -700,6 +743,13 @@ mod tests {
                 .unwrap()
                 .scopes[0]
                 .scheduled
+        );
+        assert_eq!(engine.active_website_overrides(now).unwrap().len(), 1);
+        assert!(
+            engine
+                .active_website_overrides(now + chrono::Duration::hours(2))
+                .unwrap()
+                .is_empty()
         );
         assert!(
             engine

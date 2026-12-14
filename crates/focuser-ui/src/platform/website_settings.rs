@@ -532,6 +532,7 @@ impl WebsiteWindow {
                     _ => return Ok(()),
                 };
                 execute(state, command).map_err(|error| error.to_string())?;
+                super::tray::notify_overrides_changed();
                 if action == ADD {
                     set_text(self.rule_value, "");
                 }

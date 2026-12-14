@@ -1,10 +1,14 @@
 //! The hidden tray window owns the message loop. Enforcement workers share the
 //! same app context and never depend on a settings window.
+mod countdown;
+mod digits;
+
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering},
 };
 
+use focuser_core::{BlockEngine, intentional_override::SiteGrant};
 use windows::{
     Win32::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM},
@@ -21,6 +25,8 @@ const TRAY_ACTION: u32 = WM_APP + 8;
 const ICON_ID: u32 = 1;
 const WORKER: u32 = WM_APP + 2;
 const RESTORE_TRAY: u32 = WM_APP + 5;
+const OVERRIDES_CHANGED: u32 = WM_APP + 9;
+const COUNTDOWN_TIMER: usize = 2;
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 const TRAY_RETRY_TIMER: usize = 1;
 const TRAY_MENU: usize = 0;
@@ -31,6 +37,23 @@ const WEBSITES: usize = 3;
 const WEBSITES_PREVIEW: usize = 4;
 static RECEIVER: AtomicIsize = AtomicIsize::new(0);
 static SHOW_WEBSITES_REQUESTED: AtomicBool = AtomicBool::new(false);
+// Compared on the existing blocker refresh, including when a grant appears
+// and is revoked between refreshes but the tray has already displayed it.
+static DISPLAYED_GRANTS: Mutex<Vec<SiteGrant>> = Mutex::new(Vec::new());
+
+pub(crate) fn overrides_changed(engine: &BlockEngine) -> bool {
+    let current = read_grants(engine);
+    *DISPLAYED_GRANTS.lock().unwrap() != current
+}
+
+fn read_grants(engine: &BlockEngine) -> Vec<SiteGrant> {
+    engine
+        .active_website_overrides(chrono::Local::now())
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "Could not read active website overrides for the tray");
+            Vec::new()
+        })
+}
 
 pub(crate) fn request_websites() {
     SHOW_WEBSITES_REQUESTED.store(true, Ordering::Relaxed);
@@ -38,10 +61,19 @@ pub(crate) fn request_websites() {
 }
 
 pub fn notify() {
+    post_worker_message(WORKER);
+}
+
+pub(crate) fn notify_overrides_changed() {
+    post_worker_message(OVERRIDES_CHANGED);
+}
+
+fn post_worker_message(message: u32) {
     let window = RECEIVER.load(Ordering::Relaxed);
     if window != 0 {
         // SAFETY: The window belongs to this process. A late post may fail at shutdown.
-        if let Err(error) = unsafe { PostMessageW(HWND(window as _), WORKER, WPARAM(0), LPARAM(0)) }
+        if let Err(error) =
+            unsafe { PostMessageW(HWND(window as _), message, WPARAM(0), LPARAM(0)) }
         {
             tracing::warn!(%error, "Could not notify the tray thread");
         }
@@ -97,12 +129,13 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
             hIcon: icon_handle,
             ..Default::default()
         };
-        copy_wide(&mut icon.szTip, "Focuser");
+        let mut countdown = TrayCountdown::new(icon_handle);
+        countdown.read(&mut icon, &state);
+        RECEIVER.store(window.0 as isize, Ordering::Relaxed);
         if !Shell_NotifyIconW(NIM_ADD, &icon).as_bool() {
             tracing::warn!("Tray is unavailable, waiting for Explorer");
             let _ = SetTimer(window, TRAY_RETRY_TIMER, 2_000, None);
         }
-        RECEIVER.store(window.0 as isize, Ordering::Relaxed);
 
         let api_state = Arc::clone(&state);
         std::thread::spawn(move || api::serve(listener, api_state));
@@ -115,7 +148,7 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
         let foreground_state = Arc::clone(&state);
         std::thread::spawn(move || foreground_watcher::run_foreground_watcher(foreground_state));
 
-        let result = message_loop(window, &icon, &state);
+        let result = message_loop(window, &mut icon, &mut countdown, &state);
         stop.store(true, Ordering::Release);
         blocker.thread().unpark();
         let _ = blocker.join();
@@ -175,6 +208,10 @@ unsafe extern "system" fn default_window_proc(
         let _ = unsafe { PostMessageW(window, RESTORE_TRAY, WPARAM(0), LPARAM(0)) };
         return LRESULT(0);
     }
+    if message == WM_TIMECHANGE {
+        // SAFETY: Defer the refresh to the owning window's outer message loop.
+        let _ = unsafe { PostMessageW(window, OVERRIDES_CHANGED, WPARAM(0), LPARAM(0)) };
+    }
     if message == TRAY {
         // Sent messages arrive directly here. Posted ones reach here via
         // DispatchMessageW. Defer actions in both cases to the outer loop.
@@ -201,7 +238,8 @@ unsafe extern "system" fn default_window_proc(
 
 unsafe fn message_loop(
     window: HWND,
-    icon: &NOTIFYICONDATAW,
+    icon: &mut NOTIFYICONDATAW,
+    countdown: &mut TrayCountdown,
     state: &Arc<AppState>,
 ) -> anyhow::Result<()> {
     #[cfg(not(feature = "native-slint"))]
@@ -240,7 +278,10 @@ unsafe fn message_loop(
             match message.message {
                 TRAY_ACTION if message.hwnd == window => {
                     let action = if message.wParam.0 == TRAY_MENU {
-                        tray_menu(window)
+                        let selection = tray_menu(window);
+                        // The menu's modal loop may consume timer or change messages.
+                        countdown.refresh(icon, state, false);
+                        selection
                     } else {
                         message.wParam.0
                     };
@@ -306,19 +347,17 @@ unsafe fn message_loop(
                         );
                     }
                 }
-                RESTORE_TRAY | WM_TIMER
-                    if message.hwnd == window
-                        && (message.message == RESTORE_TRAY
-                            || message.wParam.0 == TRAY_RETRY_TIMER) =>
-                {
-                    if Shell_NotifyIconW(NIM_ADD, icon).as_bool()
-                        || Shell_NotifyIconW(NIM_MODIFY, icon).as_bool()
-                    {
-                        let _ = KillTimer(window, TRAY_RETRY_TIMER);
-                    } else if message.message == RESTORE_TRAY {
-                        let _ = SetTimer(window, TRAY_RETRY_TIMER, 2_000, None);
-                    }
+                OVERRIDES_CHANGED if message.hwnd == window => {
+                    countdown.refresh(icon, state, false);
                 }
+                RESTORE_TRAY if message.hwnd == window => {
+                    countdown.refresh(icon, state, true);
+                }
+                WM_TIMER if message.hwnd == window => match message.wParam.0 {
+                    COUNTDOWN_TIMER => countdown.refresh(icon, state, false),
+                    TRAY_RETRY_TIMER => countdown.refresh(icon, state, true),
+                    _ => {}
+                },
                 _ => {
                     if let Some(settings) = websites.as_mut()
                         && settings.handle(&message, state)
@@ -482,6 +521,122 @@ fn balloon(icon: &NOTIFYICONDATAW, title: &str, body: &str) {
     let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &notice) };
 }
 
+struct TrayCountdown {
+    branded: HICON,
+    rendered: Option<(countdown::Digits, TrayIcon)>,
+}
+
+impl TrayCountdown {
+    fn new(branded: HICON) -> Self {
+        Self {
+            branded,
+            rendered: None,
+        }
+    }
+
+    fn read(&mut self, icon: &mut NOTIFYICONDATAW, state: &AppState) -> NOTIFY_ICON_DATA_FLAGS {
+        let view = if let Ok(engine) = state.engine.lock() {
+            let grants = read_grants(&engine);
+            let view = countdown::Countdown::new(&grants, chrono::Utc::now().timestamp_millis());
+            *DISPLAYED_GRANTS.lock().unwrap() = grants;
+            view
+        } else {
+            None
+        };
+        let (changes, next_wake) = self.apply(icon, view.as_ref());
+        // SAFETY: This timer belongs to the live tray window on its UI thread.
+        unsafe {
+            let _ = KillTimer(icon.hWnd, COUNTDOWN_TIMER);
+            if let Some(wake) = next_wake {
+                let _ = SetTimer(icon.hWnd, COUNTDOWN_TIMER, wake, None);
+            }
+        }
+        changes
+    }
+
+    fn apply(
+        &mut self,
+        icon: &mut NOTIFYICONDATAW,
+        view: Option<&countdown::Countdown>,
+    ) -> (NOTIFY_ICON_DATA_FLAGS, Option<u32>) {
+        let wake = view.map(|view| {
+            let wake = view.wake_in_ms.clamp(1, i64::from(USER_TIMER_MAXIMUM)) as u32;
+            if self
+                .rendered
+                .as_ref()
+                .is_none_or(|(digits, _)| *digits != view.digits)
+            {
+                self.rendered = match TrayIcon::countdown(&view.digits) {
+                    Ok(icon) => Some((view.digits.clone(), icon)),
+                    Err(error) => {
+                        tracing::warn!(%error, "Could not render the tray countdown");
+                        None
+                    }
+                };
+            }
+            // Retry after a transient native allocation failure.
+            if self.rendered.is_some() {
+                wake
+            } else {
+                wake.min(2_000)
+            }
+        });
+        if view.is_none() {
+            self.rendered = None;
+        }
+
+        let mut tip = [0; 128];
+        copy_wide(
+            &mut tip,
+            view.as_ref().map_or("Focuser", |view| &view.tooltip),
+        );
+        let mut changes = NOTIFY_ICON_DATA_FLAGS::default();
+        if tip != icon.szTip {
+            icon.szTip = tip;
+            changes |= NIF_TIP;
+        }
+        let handle = self
+            .rendered
+            .as_ref()
+            .map_or(self.branded, |(_, icon)| icon.0);
+        if handle != icon.hIcon {
+            icon.hIcon = handle;
+            changes |= NIF_ICON;
+        }
+        (changes, wake)
+    }
+
+    fn refresh(&mut self, icon: &mut NOTIFYICONDATAW, state: &AppState, restore: bool) {
+        let changes = self.read(icon, state);
+        // SAFETY: The descriptor and any icon it references are valid for the
+        // call. Explorer copies the icon and does not own our handles.
+        unsafe {
+            if restore {
+                if Shell_NotifyIconW(NIM_ADD, icon).as_bool()
+                    || Shell_NotifyIconW(NIM_MODIFY, icon).as_bool()
+                {
+                    let _ = KillTimer(icon.hWnd, TRAY_RETRY_TIMER);
+                    return;
+                }
+            } else if changes == NOTIFY_ICON_DATA_FLAGS::default() {
+                return;
+            } else if Shell_NotifyIconW(
+                NIM_MODIFY,
+                &NOTIFYICONDATAW {
+                    uFlags: changes,
+                    ..*icon
+                },
+            )
+            .as_bool()
+            {
+                return;
+            }
+            // Leave the desired descriptor ready for Explorer recovery.
+            let _ = SetTimer(icon.hWnd, TRAY_RETRY_TIMER, 2_000, None);
+        }
+    }
+}
+
 struct TrayIcon(HICON);
 
 impl TrayIcon {
@@ -533,9 +688,15 @@ impl Drop for TrayIcon {
 }
 
 fn copy_wide(dest: &mut [u16], text: &str) {
-    let limit = dest.len() - 1;
-    for (slot, value) in dest[..limit].iter_mut().zip(text.encode_utf16()) {
-        *slot = value;
+    dest.fill(0);
+    let mut used = 0;
+    for ch in text.chars() {
+        let units = ch.len_utf16();
+        if used + units >= dest.len() {
+            break;
+        }
+        ch.encode_utf16(&mut dest[used..used + units]);
+        used += units;
     }
 }
 
@@ -553,6 +714,72 @@ mod tests {
         // SAFETY: The test owns this window on the calling thread.
         assert!(unsafe { PeekMessageW(&mut msg, window, kind, kind, PM_REMOVE) }.as_bool());
         msg
+    }
+
+    #[test]
+    fn countdown_tray_icon_lifecycle() {
+        use focuser_core::intentional_override::SiteGrant;
+
+        let brand = TrayIcon::load().unwrap();
+        let mut tray = TrayCountdown::new(brand.0);
+        let mut icon = NOTIFYICONDATAW {
+            hIcon: brand.0,
+            ..Default::default()
+        };
+        let view_at = |now, later| {
+            countdown::Countdown::new(
+                &[
+                    SiteGrant {
+                        hostname: "soon.test".into(),
+                        expires_at_ms: 30_000,
+                    },
+                    SiteGrant {
+                        hostname: "later.test".into(),
+                        expires_at_ms: later,
+                    },
+                ],
+                now,
+            )
+        };
+
+        assert_eq!(tray.apply(&mut icon, None), (NIF_TIP, None));
+        let thirty = view_at(0, 200_000);
+        assert_eq!(
+            tray.apply(&mut icon, thirty.as_ref()),
+            (NIF_ICON | NIF_TIP, Some(1_000))
+        );
+        let first = icon.hIcon;
+        assert_ne!(first, brand.0);
+        assert_eq!(
+            tray.apply(&mut icon, thirty.as_ref()).0,
+            NOTIFY_ICON_DATA_FLAGS::default()
+        );
+        assert_eq!(icon.hIcon, first);
+
+        let tooltip_changed = view_at(0, 300_000);
+        assert_eq!(tray.apply(&mut icon, tooltip_changed.as_ref()).0, NIF_TIP);
+        assert_eq!(icon.hIcon, first);
+
+        let red = view_at(20_000, 300_000);
+        assert_eq!(tray.apply(&mut icon, red.as_ref()).0, NIF_ICON | NIF_TIP);
+        let second = icon.hIcon;
+        assert_ne!(second, first);
+        // SAFETY: CopyIcon can validate a handle without dereferencing it.
+        assert!(unsafe { CopyIcon(first) }.map(TrayIcon).is_err());
+
+        let expired = view_at(300_000, 300_000);
+        assert_eq!(
+            tray.apply(&mut icon, expired.as_ref()),
+            (NIF_ICON | NIF_TIP, None)
+        );
+        assert_eq!(icon.hIcon, brand.0);
+        assert!(unsafe { CopyIcon(second) }.map(TrayIcon).is_err());
+        assert_eq!(String::from_utf16_lossy(&icon.szTip[..7]), "Focuser");
+        assert_eq!(icon.szTip[7], 0);
+        assert_eq!(
+            tray.apply(&mut icon, None),
+            (NOTIFY_ICON_DATA_FLAGS::default(), None)
+        );
     }
 
     #[test]

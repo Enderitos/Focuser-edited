@@ -672,6 +672,7 @@ impl Page {
         let result = execute(&self.state, command);
         match result {
             Ok(result) => {
+                tray::notify_overrides_changed();
                 let status = match result {
                     CommandResult::BlockList(list) => {
                         self.selected = Some(list.id);

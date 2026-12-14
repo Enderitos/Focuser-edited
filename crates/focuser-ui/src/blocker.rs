@@ -89,8 +89,15 @@ pub fn run_blocking_loop(state: Arc<AppState>, stop: Option<Arc<AtomicBool>>) {
         // Refresh engine cache (every ~3s)
         let mut watch_uninstalls = false;
         let mut enforce_browsers = None;
+        #[cfg(all(windows, not(feature = "desktop")))]
+        let mut overrides_changed = false;
         if let Ok(mut eng) = state.engine.lock() {
             let _ = eng.refresh();
+            #[cfg(all(windows, not(feature = "desktop")))]
+            {
+                // The existing refresh also sees direct CLI writes and schedule changes.
+                overrides_changed = crate::platform::tray::overrides_changed(&eng);
+            }
 
             // Note: schedule enforcement is handled at rule compile time via
             // BlockList::is_effectively_active(), which checks both the user's
@@ -171,6 +178,11 @@ pub fn run_blocking_loop(state: Arc<AppState>, stop: Option<Arc<AtomicBool>>) {
                 let has_active_blocks = eng.block_lists().iter().any(|l| l.is_effectively_active());
                 enforce_browsers = Some((has_active_blocks, settings));
             }
+        }
+
+        #[cfg(all(windows, not(feature = "desktop")))]
+        if overrides_changed {
+            crate::platform::tray::notify_overrides_changed();
         }
 
         // After the engine lock is released, never inside it. Every command
