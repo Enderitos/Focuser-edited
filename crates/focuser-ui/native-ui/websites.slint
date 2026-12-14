@@ -177,7 +177,6 @@ component ListCard inherits Card {
     callback select();
     callback manage();
     callback schedule();
-    callback allowances();
     callback protection();
     callback toggle();
     callback remove();
@@ -205,7 +204,6 @@ component ListCard inherits Card {
         Button { text: root.selected ? "Selected" : "Select"; enabled: !root.selected; clicked => { root.select(); } }
         Button { text: "Websites"; clicked => { root.manage(); } }
         Button { text: root.item.has-hours ? "Edit schedule" : "Set schedule"; clicked => { root.schedule(); } }
-        Button { text: "Allowances"; clicked => { root.allowances(); } }
         Button {
             text: root.item.enabled ? "Disable" : "Enable";
             enabled: !root.item.enabled || !root.item.restricted;
@@ -278,9 +276,6 @@ export component WebsitesWindow inherits Window {
     in property <int> schedule-lock-state;
     in property <string> schedule-lock-method;
     in property <bool> schedule-can-unlock;
-    in property <int> schedule-allowance;
-    in property <string> schedule-allowance-status;
-    in property <string> schedule-allowance-warning;
     in property <int> schedule-dialog;
     in property <string> schedule-notice;
     in property <string> schedule-setup-length;
@@ -296,7 +291,7 @@ export component WebsitesWindow inherits Window {
     changed block-lists-tab => { root.block-lists-tab-changed(); }
 
     in property <[AllowanceRow]> allowance-rows;
-    in property <SharedAllowanceRow> shared-allowance;
+    in property <[SharedAllowanceRow]> shared-allowance-rows;
     in property <bool> allowances-locked;
     in property <bool> allowance-website-warning;
     in property <bool> allowance-app-warning;
@@ -304,7 +299,6 @@ export component WebsitesWindow inherits Window {
     in property <string> allowance-action-error;
     in-out property <string> allowance-target;
 
-    callback open-allowances(string);
     callback refresh-allowances();
     callback add-allowance(int, string, int, bool);
     callback set-allowance-minutes(string, int);
@@ -312,7 +306,7 @@ export component WebsitesWindow inherits Window {
     callback set-allowance-focused(string, bool);
     callback reset-allowance(string);
     callback delete-allowance(string);
-    callback set-shared-allowance(int);
+    callback set-shared-allowance(string, int);
 
     in property <int> protection-dialog;
     in property <string> protection-title;
@@ -369,8 +363,6 @@ export component WebsitesWindow inherits Window {
     callback schedule-submit-unlock(string);
     callback schedule-type-challenge(string);
     callback schedule-relock();
-    callback schedule-allowance-toggle();
-    callback schedule-allowance-save(string);
     callback schedule-close-dialog();
     callback change-tab(int);
     callback filter(string);
@@ -486,9 +478,6 @@ export component WebsitesWindow inherits Window {
                 lock-state: root.schedule-lock-state;
                 lock-method: root.schedule-lock-method;
                 can-unlock: root.schedule-can-unlock;
-                allowance: root.schedule-allowance;
-                allowance-status: root.schedule-allowance-status;
-                allowance-warning: root.schedule-allowance-warning;
                 dialog: root.schedule-dialog;
                 notice: root.schedule-notice;
                 status: root.status;
@@ -517,8 +506,6 @@ export component WebsitesWindow inherits Window {
                 submit-unlock(response) => { root.schedule-submit-unlock(response); }
                 type-challenge(key) => { root.schedule-type-challenge(key); }
                 relock => { root.schedule-relock(); }
-                allowance-toggle => { root.schedule-allowance-toggle(); }
-                allowance-save(minutes) => { root.schedule-allowance-save(minutes); }
                 close-dialog => { root.schedule-close-dialog(); }
             }
 
@@ -807,7 +794,6 @@ export component WebsitesWindow inherits Window {
                                     select => { root.select-list(index); }
                                     manage => { root.manage-list(entry.id); }
                                     schedule => { root.open-schedule(entry.id); }
-                                    allowances => { root.open-allowances(entry.id); }
                                     protection => { root.open-protection(entry.id); }
                                     toggle => { root.toggle-list(entry.id); }
                                     remove => { root.delete-list(entry.id); }
@@ -820,7 +806,7 @@ export component WebsitesWindow inherits Window {
                         AllowancesPage {
                             refreshing: root.showing-allowances;
                             rows: root.allowance-rows;
-                            shared: root.shared-allowance;
+                            shared: root.shared-allowance-rows;
                             locked: root.allowances-locked;
                             website-warning: root.allowance-website-warning;
                             app-warning: root.allowance-app-warning;
@@ -834,7 +820,7 @@ export component WebsitesWindow inherits Window {
                             set-focused(id, focused) => { root.set-allowance-focused(id, focused); }
                             reset(id) => { root.reset-allowance(id); }
                             remove(id) => { root.delete-allowance(id); }
-                            set-shared(minutes) => { root.set-shared-allowance(minutes); }
+                            set-shared(id, minutes) => { root.set-shared-allowance(id, minutes); }
                         }
                     }
                 }

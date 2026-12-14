@@ -1,4 +1,4 @@
-import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { ComboBox, ScrollView } from "std-widgets.slint";
 import { ActionButton as ScheduleButton, Card, Copy, Theme, Toggle } from "theme.slint";
 import { ProtectionUnlock, UnlockMethod } from "protection.slint";
 
@@ -154,9 +154,6 @@ export component SchedulePage inherits Rectangle {
     in property <int> lock-state;
     in property <string> lock-method;
     in property <bool> can-unlock;
-    in property <int> allowance;
-    in property <string> allowance-status;
-    in property <string> allowance-warning;
     in property <int> dialog;
     in property <string> notice;
     in property <string> status;
@@ -185,8 +182,6 @@ export component SchedulePage inherits Rectangle {
     callback submit-unlock(string);
     callback type-challenge(string);
     callback relock;
-    callback allowance-toggle;
-    callback allowance-save(string);
     callback close-dialog;
     private property <bool> editable: root.dialog == 0;
     private property <string> grid-hover;
@@ -476,41 +471,10 @@ export component SchedulePage inherits Rectangle {
                             label: "Lock again now"; outlined: true; enabled: root.editable; clicked => { root.relock(); }
                         }
                     }
-                    Rectangle { height: 1px; background: Theme.border; }
-                    HorizontalLayout {
-                        padding: 10px; spacing: 10px;
-                        Toggle {
-                            hint: "Shared allowance";
-                            checked: root.allowance > 0;
-                            enabled: root.editable && !root.locked && (root.ending-hours || self.checked);
-                            clicked => { root.allowance-toggle(); }
-                        }
-                        Copy { text: "Shared allowance"; color: root.ending-hours ? Theme.ink : Theme.muted; vertical-alignment: center; }
-                        if root.allowance > 0: minutes := LineEdit {
-                            width: 62px;
-                            text: root.allowance;
-                            enabled: root.editable && !root.locked;
-                            input-type: number;
-                            accessible-label: "Shared allowance minutes";
-                            accepted => { root.allowance-save(self.text); self.text = root.allowance; }
-                            changed has-focus => {
-                                if (!self.has-focus && self.text != root.allowance) {
-                                    root.allowance-save(self.text);
-                                    self.text = root.allowance;
-                                }
-                            }
-                        }
-                        if root.allowance > 0: Copy { text: "minutes per scheduled block"; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
-                        Rectangle { horizontal-stretch: 1; }
-                        if root.allowance-status != "": Tag { label: root.allowance-status; }
-                    }
-                    if root.allowance-warning != "": Copy {
-                        text: root.allowance-warning; font-size: 12px; color: #fbbf24; wrap: word-wrap;
-                    }
                     if !root.ending-hours: Rectangle { height: 1px; background: Theme.border; }
                     if !root.ending-hours: HorizontalLayout {
                         padding: 12px;
-                        Copy { text: "Both options need a schedule with a gap. Set the hours above and save."; font-size: 12px; color: Theme.muted; }
+                        Copy { text: "Scheduled protection needs a schedule with a gap. Set the hours above and save."; font-size: 12px; color: Theme.muted; }
                     }
                 }
             }

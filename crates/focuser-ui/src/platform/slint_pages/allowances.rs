@@ -5,38 +5,39 @@ use focuser_common::{
     types::EntityId,
 };
 use slint::{Model, ModelRc, VecModel};
-use std::rc::Rc;
+use std::{collections::HashMap, rc::Rc};
 
 use super::super::{AllowanceRow, SharedAllowanceRow};
 
-const BLOCK_LISTS_PAGE: i32 = 1;
 const ALLOWANCES_TAB: i32 = 1;
 
 #[derive(Default)]
 pub(super) struct PageState {
-    list: Option<EntityId>,
     rows: Rc<VecModel<AllowanceRow>>,
+    shared_rows: Rc<VecModel<SharedAllowanceRow>>,
 }
 
 impl PageState {
     pub(super) fn bind_model(&self, view: &WebsitesWindow) {
         view.set_allowance_rows(ModelRc::from(self.rows.clone()));
+        view.set_shared_allowance_rows(ModelRc::from(self.shared_rows.clone()));
     }
+}
 
-    fn publish_rows(&self, rows: &[AllowanceStatus]) {
-        let rows: Vec<_> = rows.iter().map(daily_row).collect();
-        // Keep existing controls and keyboard focus in place during usage refreshes.
-        if self.rows.row_count() == rows.len()
-            && self.rows.iter().zip(&rows).all(|(a, b)| a.id == b.id)
-        {
-            for (index, row) in rows.into_iter().enumerate() {
-                if self.rows.row_data(index).as_ref() != Some(&row) {
-                    self.rows.set_row_data(index, row);
-                }
+fn publish_rows<T: Clone + PartialEq + 'static>(
+    model: &VecModel<T>,
+    rows: Vec<T>,
+    same_id: impl Fn(&T, &T) -> bool,
+) {
+    // Keep existing controls and keyboard focus in place during usage refreshes.
+    if model.row_count() == rows.len() && model.iter().zip(&rows).all(|(a, b)| same_id(&a, b)) {
+        for (index, row) in rows.into_iter().enumerate() {
+            if model.row_data(index).as_ref() != Some(&row) {
+                model.set_row_data(index, row);
             }
-        } else {
-            self.rows.set_vec(rows);
         }
+    } else {
+        model.set_vec(rows);
     }
 }
 
@@ -49,21 +50,10 @@ pub(super) enum Edit {
 }
 
 impl Page {
-    pub(super) fn open_allowances(&mut self, view: &WebsitesWindow, id: &str) {
-        self.allowances.list = id.parse().ok();
-        self.cancel(view);
-        view.invoke_close_about();
-        view.set_allowance_action_error("".into());
-        self.load_allowances(view);
-        view.set_page(BLOCK_LISTS_PAGE);
-        view.set_block_lists_tab(ALLOWANCES_TAB);
-    }
-
     pub(super) fn block_lists_tab_changed(&mut self, view: &WebsitesWindow) {
-        if view.get_block_lists_tab() != ALLOWANCES_TAB {
-            self.allowances.list = None;
-            view.set_allowance_action_error("".into());
-        } else {
+        view.set_allowance_action_error("".into());
+        if view.get_block_lists_tab() == ALLOWANCES_TAB {
+            self.cancel(view);
             self.refresh_allowances(view);
         }
     }
@@ -79,7 +69,7 @@ impl Page {
             Ok(()) => view.set_allowance_load_error("".into()),
             Err(error) => {
                 view.set_allowances_locked(true);
-                view.set_shared_allowance(SharedAllowanceRow::default());
+                self.allowances.shared_rows.set_vec(Vec::new());
                 view.set_allowance_load_error(error.to_string().into());
             }
         }
@@ -101,44 +91,55 @@ impl Page {
                 .engine
                 .lock()
                 .map_err(|_| anyhow::anyhow!("Could not read block list protection."))?;
-            let locked = engine
+            let mut locked = false;
+            let mut websites = false;
+            let mut applications = false;
+            let shared: Vec<_> = engine
                 .block_lists()
                 .iter()
-                .any(|list| engine.is_block_list_protected(list.id));
-            let list = self
-                .allowances
-                .list
-                .and_then(|id| engine.block_lists().iter().find(|list| list.id == id));
-            let shared = list.map_or_else(SharedAllowanceRow::default, |list| SharedAllowanceRow {
-                name: list.name.as_str().into(),
-                locked: engine.is_block_list_protected(list.id),
-                has_hours: schedule::ending_hours(list),
-                minutes: list
-                    .shared_allowance
-                    .as_ref()
-                    .map_or(0, |cfg| cfg.minutes as i32),
-                status: "".into(),
-            });
-            let websites = list.is_some_and(|list| {
-                shared.minutes > 0 && list.websites.iter().any(|rule| rule.enabled)
-            });
-            let applications = list.is_some_and(|list| {
-                shared.minutes > 0 && list.applications.iter().any(|rule| rule.enabled)
-            });
+                .map(|list| {
+                    let protected = engine.is_block_list_protected(list.id);
+                    locked |= protected;
+                    if list.shared_allowance.is_some() {
+                        websites |= list.websites.iter().any(|rule| rule.enabled);
+                        applications |= list.applications.iter().any(|rule| rule.enabled);
+                    }
+                    (
+                        list.id,
+                        SharedAllowanceRow {
+                            id: list.id.to_string().into(),
+                            name: list.name.as_str().into(),
+                            locked: protected,
+                            has_hours: schedule::ending_hours(list),
+                            minutes: list
+                                .shared_allowance
+                                .as_ref()
+                                .map_or(0, |cfg| cfg.minutes as i32),
+                            status: "".into(),
+                        },
+                    )
+                })
+                .collect();
             (locked, shared, websites, applications)
         };
-        if shared.minutes > 0
+        if shared.iter().any(|(_, row)| row.minutes > 0)
             && let CommandResult::SharedAllowanceStatus(statuses) =
                 execute(&self.state, Command::GetSharedAllowanceStatus)?
         {
-            shared.status = match statuses
-                .iter()
-                .find(|status| Some(status.block_list_id) == self.allowances.list && status.active)
-            {
-                Some(status) if status.remaining_secs == 0 => "Used up".into(),
-                Some(status) => format!("{} min left", status.remaining_secs.div_ceil(60)).into(),
-                None => "Outside scheduled hours".into(),
-            };
+            let remaining: HashMap<_, _> = statuses
+                .into_iter()
+                .filter(|status| status.active)
+                .map(|status| (status.block_list_id, status.remaining_secs))
+                .collect();
+            for (id, row) in &mut shared {
+                if row.minutes > 0 {
+                    row.status = match remaining.get(id) {
+                        Some(0) => "Used up".into(),
+                        Some(secs) => format!("{} min left", secs.div_ceil(60)).into(),
+                        None => "Outside scheduled hours".into(),
+                    };
+                }
+            }
         }
 
         let website_warning = (shared_sites
@@ -159,9 +160,17 @@ impl Page {
                 CommandResult::BlockingHealth(health) if !health.app_usage_measurable
             );
 
-        self.allowances.publish_rows(&rows);
+        publish_rows(
+            &self.allowances.rows,
+            rows.iter().map(daily_row).collect(),
+            |a, b| a.id == b.id,
+        );
+        publish_rows(
+            &self.allowances.shared_rows,
+            shared.into_iter().map(|(_, row)| row).collect(),
+            |a, b| a.id == b.id,
+        );
         view.set_allowances_locked(locked);
-        view.set_shared_allowance(shared);
         view.set_allowance_website_warning(website_warning);
         view.set_allowance_app_warning(app_warning);
         Ok(())
@@ -231,11 +240,9 @@ impl Page {
         self.finish_allowance_action(view, result);
     }
 
-    pub(super) fn set_shared_allowance(&self, view: &WebsitesWindow, minutes: i32) {
+    pub(super) fn set_shared_allowance(&self, view: &WebsitesWindow, id: &str, minutes: i32) {
         let result = (|| {
-            let list_id = self.allowances.list.ok_or_else(|| {
-                anyhow::anyhow!("Choose a block list to edit its shared allowance.")
-            })?;
+            let list_id = id.parse::<EntityId>()?;
             execute(
                 &self.state,
                 Command::ConfigureSharedAllowance {

@@ -208,7 +208,7 @@ unsafe extern "system" fn default_window_proc(
         let _ = unsafe { PostMessageW(window, RESTORE_TRAY, WPARAM(0), LPARAM(0)) };
         return LRESULT(0);
     }
-    if message == WM_TIMECHANGE {
+    if matches!(message, WM_TIMECHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED) {
         // SAFETY: Defer the refresh to the owning window's outer message loop.
         let _ = unsafe { PostMessageW(window, OVERRIDES_CHANGED, WPARAM(0), LPARAM(0)) };
     }
@@ -523,7 +523,7 @@ fn balloon(icon: &NOTIFYICONDATAW, title: &str, body: &str) {
 
 struct TrayCountdown {
     branded: HICON,
-    rendered: Option<(countdown::Digits, TrayIcon)>,
+    rendered: Option<(countdown::Digits, digits::IconSize, TrayIcon)>,
 }
 
 impl TrayCountdown {
@@ -561,13 +561,16 @@ impl TrayCountdown {
     ) -> (NOTIFY_ICON_DATA_FLAGS, Option<u32>) {
         let wake = view.map(|view| {
             let wake = view.wake_in_ms.clamp(1, i64::from(USER_TIMER_MAXIMUM)) as u32;
+            let size = digits::IconSize::for_taskbar();
             if self
                 .rendered
                 .as_ref()
-                .is_none_or(|(digits, _)| *digits != view.digits)
+                .is_none_or(|(digits, rendered_size, _)| {
+                    *digits != view.digits || *rendered_size != size
+                })
             {
-                self.rendered = match TrayIcon::countdown(&view.digits) {
-                    Ok(icon) => Some((view.digits.clone(), icon)),
+                self.rendered = match TrayIcon::countdown(&view.digits, size) {
+                    Ok(icon) => Some((view.digits.clone(), size, icon)),
                     Err(error) => {
                         tracing::warn!(%error, "Could not render the tray countdown");
                         None
@@ -598,7 +601,7 @@ impl TrayCountdown {
         let handle = self
             .rendered
             .as_ref()
-            .map_or(self.branded, |(_, icon)| icon.0);
+            .map_or(self.branded, |(_, _, icon)| icon.0);
         if handle != icon.hIcon {
             icon.hIcon = handle;
             changes |= NIF_ICON;

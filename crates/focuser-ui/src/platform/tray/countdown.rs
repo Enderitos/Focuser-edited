@@ -4,6 +4,7 @@ use focuser_core::intentional_override::SiteGrant;
 
 const SECOND: i64 = 1_000;
 const MINUTE: i64 = 60 * SECOND;
+const LAST_MINUTE_LABEL: i64 = 99 * MINUTE;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 const TOOLTIP_LIMIT: usize = 127; // NOTIFYICONDATAW::szTip, reserving the NUL
@@ -34,23 +35,22 @@ struct Remaining {
 
 impl Remaining {
     fn new(ms: i64) -> Self {
-        let unit = [DAY, HOUR, MINUTE, SECOND]
-            .into_iter()
-            .find(|&unit| ms >= unit)
-            .unwrap_or(SECOND);
-        Self {
-            value: 1 + (ms - 1) / unit,
-            unit,
-        }
+        let (value, unit) = match ms {
+            DAY.. => (ms / DAY, DAY),
+            ms if ms > LAST_MINUTE_LABEL => (ms / HOUR, HOUR),
+            MINUTE.. => (1 + (ms - 1) / MINUTE, MINUTE),
+            _ => (1 + (ms - 1) / SECOND, SECOND),
+        };
+        Self { value, unit }
     }
 
     fn next_change(&self, ms: i64) -> i64 {
-        let step = ms - (self.value - 1) * self.unit;
-        if self.value == 1 && self.unit > SECOND {
-            // Switch units just below the boundary, even when the rounded value is 1.
-            step.min(ms - self.unit + 1)
-        } else {
-            step
+        match self.unit {
+            DAY => ms % DAY + 1,
+            HOUR if self.value == 1 => ms - LAST_MINUTE_LABEL,
+            HOUR => ms % HOUR + 1,
+            MINUTE if self.value == 1 => ms - MINUTE + 1,
+            _ => ms - (self.value - 1) * self.unit,
         }
     }
 
@@ -188,9 +188,15 @@ mod tests {
     #[test]
     fn formats_rounded_units_and_strict_color_thresholds() {
         for (ms, text, tone, wake) in [
-            (DAY + 1, "2d", Tone::Purple, 1),
+            (2 * DAY, "2d", Tone::Purple, 1),
+            (DAY + 1, "1d", Tone::Purple, 2),
             (DAY, "1d", Tone::Purple, 1),
-            (2 * HOUR + 1, "3h", Tone::Purple, 1),
+            (DAY - 1, "23h", Tone::Purple, HOUR),
+            (2 * HOUR + 1, "2h", Tone::Purple, 2),
+            (2 * HOUR - 1, "1h", Tone::Purple, 21 * MINUTE - 1),
+            (LAST_MINUTE_LABEL + 1, "1h", Tone::Purple, 1),
+            (LAST_MINUTE_LABEL, "99", Tone::Purple, MINUTE),
+            (70 * MINUTE, "70", Tone::Purple, MINUTE),
             (41 * MINUTE + 1, "42", Tone::Purple, 1),
             (MINUTE, "1", Tone::Purple, 1),
             (MINUTE - 1, "60", Tone::Orange, 999),
@@ -217,7 +223,7 @@ mod tests {
         let now = 10 * SECOND;
         let view = Countdown::new(
             &[
-                grant("later.test", now + HOUR + 1),
+                grant("later.test", now + 69 * MINUTE + 1),
                 grant("soon.test", now + 42 * MINUTE),
                 grant("expired.test", now),
                 grant("expired-earlier.test", now - 1),
@@ -229,7 +235,7 @@ mod tests {
         assert_eq!(view.digits.text, "42");
         assert_eq!(view.wake_in_ms, 1);
         assert!(view.tooltip.starts_with("soon.test  42m"));
-        assert!(view.tooltip.contains("later.test  2h"));
+        assert!(view.tooltip.contains("later.test  70m"));
         assert!(!view.tooltip.contains("expired"));
         assert_eq!(view.tooltip.matches("soon.test").count(), 1);
         assert!(Countdown::new(&[grant("expired.test", now)], now).is_none());

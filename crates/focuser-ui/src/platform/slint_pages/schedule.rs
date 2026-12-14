@@ -358,43 +358,6 @@ impl Page {
             None => "No early unlock".into(),
         });
         view.set_schedule_can_unlock(list.effective_lock().is_some());
-        view.set_schedule_allowance(
-            list.shared_allowance
-                .as_ref()
-                .map_or(0, |config| config.minutes as i32),
-        );
-        view.set_schedule_allowance_status("".into());
-        view.set_schedule_allowance_warning("".into());
-        if list.shared_allowance.is_some() {
-            if let Ok(CommandResult::SharedAllowanceStatus(statuses)) =
-                execute(&self.state, Command::GetSharedAllowanceStatus)
-                && let Some(status) = statuses
-                    .iter()
-                    .find(|status| status.block_list_id == list.id && status.active)
-            {
-                view.set_schedule_allowance_status(if status.remaining_secs == 0 {
-                    "Used up".into()
-                } else {
-                    format!("{} min left", status.remaining_secs.div_ceil(60)).into()
-                });
-            }
-            let mut warnings = Vec::new();
-            if list.websites.iter().any(|rule| rule.enabled)
-                && let Ok(CommandResult::BrowserStatus(browsers)) =
-                    execute(&self.state, Command::GetBrowserStatus)
-                && !browsers.iter().any(|browser| browser.extension_connected)
-            {
-                warnings.push("Connect a browser extension to use website allowances.");
-            }
-            if list.applications.iter().any(|rule| rule.enabled)
-                && let Ok(CommandResult::BlockingHealth(health)) =
-                    execute(&self.state, Command::GetBlockingHealth)
-                && !health.app_usage_measurable
-            {
-                warnings.push("App usage cannot be measured on this desktop.");
-            }
-            view.set_schedule_allowance_warning(warnings.join("\n").into());
-        }
     }
 
     pub(super) fn publish_schedule_grid(&self, view: &WebsitesWindow) {

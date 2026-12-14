@@ -17,6 +17,7 @@ export struct AllowanceRow {
 }
 
 export struct SharedAllowanceRow {
+    id: string,
     name: string,
     locked: bool,
     has-hours: bool,
@@ -223,7 +224,7 @@ export component AllowancesPage inherits Rectangle {
     in property <bool> refreshing;
     in property <[AllowanceRow]> rows;
     in property <bool> locked;
-    in property <SharedAllowanceRow> shared;
+    in property <[SharedAllowanceRow]> shared;
     in property <bool> website-warning;
     in property <bool> app-warning;
     in property <string> load-error;
@@ -236,14 +237,24 @@ export component AllowancesPage inherits Rectangle {
     callback set-focused(string, bool);
     callback reset(string);
     callback remove(string);
-    callback set-shared(int);
+    callback set-shared(string, int);
 
     private property <bool> focused: true;
     private property <int> kind: 0;
     private property <int> minutes: 30;
 
     Timer { interval: 5s; running: root.refreshing; triggered => { root.refresh(); } }
+    action-message := Copy {
+        visible: root.action-error != "";
+        text: root.action-error;
+        color: #fda4af;
+        wrap: word-wrap;
+        width: parent.width;
+        height: self.visible ? self.preferred-height + 8px : 0px;
+    }
     ScrollView {
+        y: action-message.height;
+        height: parent.height - self.y;
         content-width: self.visible-width;
         VerticalLayout {
             width: min(parent.width, 1096px);
@@ -265,40 +276,7 @@ export component AllowancesPage inherits Rectangle {
                 title: "Application allowances cannot be measured on this desktop";
                 description: "Those apps stay blocked while the active window cannot be measured.";
             }
-            if root.shared.name != "": Card {
-                VerticalLayout {
-                    padding: 16px;
-                    spacing: 8px;
-                    Copy { text: "Shared allowance · " + root.shared.name; font-weight: 600; wrap: word-wrap; }
-                    HorizontalLayout {
-                        spacing: 10px;
-                        alignment: start;
-                        Toggle {
-                            checked: root.shared.minutes > 0;
-                            enabled: !root.shared.locked && (root.shared.has-hours || self.checked);
-                            hint: "Shared allowance for " + root.shared.name;
-                            clicked => { root.set-shared(self.checked ? 0 : 30); }
-                        }
-                        if root.shared.minutes > 0: Minutes {
-                            value: root.shared.minutes;
-                            label: "Shared allowance minutes";
-                            enabled: !root.shared.locked;
-                            committed(value) => { root.set-shared(value); }
-                        }
-                        Caption {
-                            text: root.shared.minutes > 0 ? "per scheduled block" : "Off";
-                            vertical-alignment: center;
-                        }
-                        Caption { text: root.shared.status; color: #c4b5fd; vertical-alignment: center; }
-                    }
-                    Caption {
-                        text: root.shared.locked ? "This block list is locked."
-                            : !root.shared.has-hours ? "Set hours on the Schedule page to enable a shared allowance."
-                            : "Individual site and app allowances pause while the shared allowance is active.";
-                        wrap: word-wrap;
-                    }
-                }
-            }
+            Copy { text: "Daily allowances"; font-weight: 600; font-size: 16px; }
             Card {
                 VerticalLayout {
                     padding: 20px;
@@ -366,7 +344,6 @@ export component AllowancesPage inherits Rectangle {
                     }
                 }
             }
-            if root.action-error != "": Copy { text: root.action-error; color: #fda4af; wrap: word-wrap; }
             if root.load-error != "": HorizontalLayout {
                 spacing: 10px;
                 Copy { text: root.load-error; color: #fda4af; wrap: word-wrap; horizontal-stretch: 1; }
@@ -377,7 +354,7 @@ export component AllowancesPage inherits Rectangle {
                     padding: 24px;
                     spacing: 8px;
                     Image { source: @image-url("hourglass.svg"); colorize: Theme.muted; width: 24px; height: 24px; }
-                    Copy { text: "No allowances yet"; font-weight: 600; horizontal-alignment: center; }
+                    Copy { text: "No daily allowances yet"; font-weight: 600; horizontal-alignment: center; }
                     Caption {
                         text: "An allowance is a daily budget rather than a wall, thirty minutes of something and then it closes for the day.";
                         horizontal-alignment: center;
@@ -396,6 +373,45 @@ export component AllowancesPage inherits Rectangle {
                     toggle-focused => { root.set-focused(row.id, !row.focused); }
                     reset => { root.reset(row.id); }
                     remove => { root.remove(row.id); }
+                }
+            }
+            Copy { text: "Shared allowances"; font-weight: 600; font-size: 16px; }
+            Caption {
+                text: "Each budget covers a block list's scheduled hours. Daily allowances pause while a shared allowance is active.";
+                wrap: word-wrap;
+            }
+            if root.shared.length == 0 && root.load-error == "": Caption { text: "No block lists yet."; }
+            for row in root.shared: Card {
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 8px;
+                    Copy { text: row.name; font-weight: 600; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        Toggle {
+                            checked: row.minutes > 0;
+                            enabled: !row.locked && (row.has-hours || self.checked);
+                            hint: "Shared allowance for " + row.name;
+                            clicked => { root.set-shared(row.id, self.checked ? 0 : 30); }
+                        }
+                        if row.minutes > 0: Minutes {
+                            value: row.minutes;
+                            label: "Shared allowance for " + row.name;
+                            enabled: !row.locked;
+                            committed(value) => { root.set-shared(row.id, value); }
+                        }
+                        Caption {
+                            text: row.minutes > 0 ? "per scheduled block" : "Off";
+                            vertical-alignment: center;
+                        }
+                        Caption { text: row.status; color: #c4b5fd; vertical-alignment: center; }
+                    }
+                    if row.locked || !row.has-hours: Caption {
+                        text: row.locked ? "This block list is locked."
+                            : "Set hours on the Schedule page to enable a shared allowance.";
+                        wrap: word-wrap;
+                    }
                 }
             }
         }

@@ -88,9 +88,6 @@ pub(super) fn bind(
     on!(on_close_protection, |page, view| {
         page.close_protection(&view);
     });
-    on!(on_open_allowances, |page, view, id| {
-        page.open_allowances(&view, &id);
-    });
     on!(on_block_lists_tab_changed, |page, view| {
         page.block_lists_tab_changed(&view);
     });
@@ -120,8 +117,8 @@ pub(super) fn bind(
     on!(on_delete_allowance, |page, view, id| {
         page.edit_allowance(&view, &id, allowances::Edit::Delete);
     });
-    on!(on_set_shared_allowance, |page, view, minutes| {
-        page.set_shared_allowance(&view, minutes);
+    on!(on_set_shared_allowance, |page, view, id, minutes| {
+        page.set_shared_allowance(&view, &id, minutes);
     });
     view.set_website_kinds(labels(WEBSITE_KINDS));
     view.set_exception_kinds(labels(EXCEPTION_KINDS));
@@ -282,38 +279,6 @@ pub(super) fn bind(
                 Command::RelockScheduledProtection { list_id },
                 "Scheduled protection locked again.",
             );
-        }
-    });
-    on!(on_schedule_allowance_toggle, |page, view| {
-        if let Some(list) = page.selected_list() {
-            let list_id = list.id;
-            let minutes = list.shared_allowance.is_none().then_some(30);
-            page.apply(
-                &view,
-                Command::ConfigureSharedAllowance { list_id, minutes },
-                "Shared allowance updated.",
-            );
-        }
-    });
-    on!(on_schedule_allowance_save, |page, view, minutes| {
-        match minutes.parse::<u32>() {
-            Ok(minutes) => {
-                if let Some(list_id) = page.selected {
-                    page.apply(
-                        &view,
-                        Command::ConfigureSharedAllowance {
-                            list_id,
-                            minutes: Some(minutes),
-                        },
-                        "Shared allowance updated.",
-                    );
-                }
-            }
-            Err(_) => feedback(
-                &view,
-                "Enter an allowance between 1 and 1440 minutes.",
-                true,
-            ),
         }
     });
     on!(on_open_override_settings, |page, view, id| {
@@ -918,7 +883,8 @@ mod tests {
         view.invoke_unlock_protection("wrong".into());
         assert_eq!(view.get_protection_dialog(), 2);
         assert!(!view.get_protection_notice().is_empty());
-        view.invoke_open_allowances(id.clone());
+        view.set_block_lists_tab(1);
+        view.invoke_block_lists_tab_changed();
         assert!(view.get_allowances_locked());
         assert_eq!(view.get_protection_dialog(), 0);
         view.set_block_lists_tab(0);
@@ -981,11 +947,21 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         bind(&view, Arc::clone(&state), sender).unwrap();
 
-        view.invoke_open_allowances("".into());
-        assert_eq!(view.get_page(), 1);
-        assert_eq!(view.get_block_lists_tab(), 1);
+        view.set_page(1);
+        view.set_block_lists_tab(1);
+        view.invoke_block_lists_tab_changed();
         assert!(view.get_showing_allowances());
-        assert!(view.get_shared_allowance().name.is_empty());
+        let shared_row = |id: EntityId| {
+            view.get_shared_allowance_rows()
+                .iter()
+                .find(|row| row.id == id.to_string().as_str())
+                .unwrap()
+        };
+        let work_id = work.id.to_string();
+        let other_id = other.id.to_string();
+        assert_eq!(view.get_shared_allowance_rows().row_count(), 2);
+        assert_eq!(shared_row(work.id).name, "Work");
+        assert_eq!(shared_row(other.id).name, "Other");
         assert_eq!(view.get_allowance_rows().row_count(), 0);
         view.invoke_add_allowance(0, " example.com ".into(), 30, true);
         view.invoke_add_allowance(1, "steam.exe".into(), 15, false);
@@ -1023,33 +999,28 @@ mod tests {
         assert!(!app.enabled);
         assert!(app.focused);
 
-        view.invoke_open_allowances(work.id.to_string().into());
-        assert_eq!(view.get_page(), 1);
-        assert_eq!(view.get_block_lists_tab(), 1);
-        assert_eq!(view.get_shared_allowance().name, "Work");
         view.set_block_lists_tab(0);
         view.invoke_block_lists_tab_changed();
         assert!(!view.get_showing_allowances());
         view.set_block_lists_tab(1);
         view.invoke_block_lists_tab_changed();
-        assert!(view.get_shared_allowance().name.is_empty());
+        assert!(view.get_showing_allowances());
         view.invoke_show_websites();
         assert_eq!(view.get_page(), 0);
         assert!(!view.get_showing_allowances());
-        view.invoke_open_allowances(work.id.to_string().into());
-        view.invoke_set_shared_allowance(30);
-        assert_eq!(view.get_shared_allowance().status, "30 min left");
+        view.set_page(1);
+        view.invoke_block_lists_tab_changed();
+        view.invoke_set_shared_allowance(work_id.as_str().into(), 30);
+        assert_eq!(shared_row(work.id).status, "30 min left");
         assert!(find_row("example.com").shared_pause);
-        view.invoke_open_allowances(other.id.to_string().into());
-        assert!(!view.get_shared_allowance().has_hours);
-        assert_eq!(view.get_shared_allowance().minutes, 0);
-        view.invoke_set_shared_allowance(30);
+        assert!(!shared_row(other.id).has_hours);
+        assert_eq!(shared_row(other.id).minutes, 0);
+        view.invoke_set_shared_allowance(other_id.into(), 30);
         assert!(!view.get_allowance_action_error().is_empty());
-        view.invoke_open_allowances(work.id.to_string().into());
-        assert_eq!(view.get_shared_allowance().minutes, 30);
-        view.invoke_set_shared_allowance(0);
+        assert_eq!(shared_row(work.id).minutes, 30);
+        view.invoke_set_shared_allowance(work_id.as_str().into(), 0);
         assert!(!find_row("example.com").shared_pause);
-        view.invoke_set_shared_allowance(15);
+        view.invoke_set_shared_allowance(work_id.as_str().into(), 15);
 
         execute(
             &state,
@@ -1064,9 +1035,10 @@ mod tests {
         view.invoke_reset_allowance(site.id);
         assert!(!view.get_allowance_action_error().is_empty());
         assert!(view.get_allowances_locked());
-        assert!(view.get_shared_allowance().locked);
-        view.invoke_set_shared_allowance(20);
-        assert_eq!(view.get_shared_allowance().minutes, 15);
+        assert!(shared_row(work.id).locked);
+        assert!(!shared_row(other.id).locked);
+        view.invoke_set_shared_allowance(work_id.into(), 20);
+        assert_eq!(shared_row(work.id).minutes, 15);
         view.invoke_add_allowance(0, "blocked.example".into(), 30, true);
         assert_eq!(view.get_allowance_rows().row_count(), 2);
         view.invoke_delete_allowance(app.id);
@@ -1194,8 +1166,15 @@ mod tests {
                 .any(|slot| slot.day == Weekday::Sun && slot.start == start && slot.end == end)
         );
 
-        view.invoke_schedule_allowance_toggle();
-        assert_eq!(view.get_schedule_allowance(), 30);
+        execute(
+            &state,
+            Command::ConfigureSharedAllowance {
+                list_id: second_id,
+                minutes: Some(30),
+            },
+        )
+        .unwrap();
+        view.invoke_refresh();
         view.invoke_schedule_mode(true);
         view.invoke_schedule_save();
         assert_eq!(view.get_schedule_dialog(), 1);
