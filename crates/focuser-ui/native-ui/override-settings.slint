@@ -3,6 +3,7 @@ import { Card, Copy, Theme } from "theme.slint";
 import { ProtectionUnlock, TimedProtection } from "protection.slint";
 
 export component OverrideSettings inherits ScrollView {
+    in property <string> list-id;
     in property <string> list-name;
     in property <bool> configured;
     in property <bool> configured-enabled;
@@ -22,6 +23,11 @@ export component OverrideSettings inherits ScrollView {
     callback unlock(string);
     callback cancel-unlock;
 
+    changed list-id => {
+        enabled-control.checked = root.configured-enabled;
+        question.text = root.saved-question;
+        answer.text = "";
+    }
     horizontal-scrollbar-policy: always-off;
     content-width: self.visible-width;
     content-height: max(self.visible-height, layout.preferred-height);

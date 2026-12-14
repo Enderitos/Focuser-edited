@@ -1,7 +1,7 @@
 import { AboutSlint, Button, ComboBox, LineEdit, ListView, ScrollView, TabWidget, TextEdit } from "std-widgets.slint";
 import "InterVariable.ttf";
 
-import { Theme, Card, Copy } from "theme.slint";
+import { Theme, Card, Copy, ActionButton, Toggle } from "theme.slint";
 import { ProtectionUnlock, TimedProtection } from "protection.slint";
 import { OverrideSettings } from "override-settings.slint";
 import { SchedulePage, ScheduleCell, ScheduleDay, ScheduleSpan } from "schedule.slint";
@@ -168,20 +168,21 @@ export struct ListRow {
     restricted: bool,
     lock-action: string,
     can-change-lock: bool,
-    has-hours: bool,
+    protected: bool,
+    can-toggle: bool,
+}
+
+component ListIconButton inherits ActionButton {
+    width: 36px;
+    Tooltip { text: @markdown("\{root.hint}"); }
 }
 
 component ListCard inherits Card {
     in property <ListRow> item;
-    in property <bool> selected;
-    callback select();
-    callback manage();
-    callback schedule();
     callback protection();
     callback toggle();
     callback remove();
     min-height: 76px;
-    border-color: selected ? Theme.violet : Theme.border;
     HorizontalLayout {
         padding: 10px;
         spacing: 8px;
@@ -201,25 +202,25 @@ component ListCard inherits Card {
                 overflow: elide;
             }
         }
-        Button { text: root.selected ? "Selected" : "Select"; enabled: !root.selected; clicked => { root.select(); } }
-        Button { text: "Websites"; clicked => { root.manage(); } }
-        Button { text: root.item.has-hours ? "Edit schedule" : "Set schedule"; clicked => { root.schedule(); } }
-        Button {
-            text: root.item.enabled ? "Disable" : "Enable";
-            enabled: !root.item.enabled || !root.item.restricted;
-            clicked => { root.toggle(); }
+        VerticalLayout {
+            alignment: center;
+            Toggle {
+                checked: root.item.enabled;
+                hint: (self.checked ? "Disable " : "Enable ") + root.item.title;
+                enabled: root.item.can-toggle;
+                clicked => { root.toggle(); }
+            }
         }
-        if root.item.lock-action != "": Button {
-            icon: root.item.lock-action == "Unlock" ? @image-url("lock-open.svg") : @image-url("lock.svg");
-            icon-size: 16px;
-            colorize-icon: true;
+        ListIconButton {
+            icon: root.item.protected ? @image-url("lock.svg") : @image-url("lock-open.svg");
+            icon-color: root.item.protected ? Theme.violet : Theme.muted;
+            hint: root.item.lock-action + " · " + root.item.title;
             enabled: root.item.can-change-lock;
-            accessible-label: root.item.lock-action + (root.item.can-change-lock ? " " + root.item.title : "");
             clicked => { root.protection(); }
         }
-        Button {
-            text: "Delete";
+        ListIconButton {
             icon: @image-url("trash-2.svg");
+            hint: "Delete " + root.item.title;
             enabled: !root.item.restricted;
             clicked => { root.remove(); }
         }
@@ -287,6 +288,13 @@ export component WebsitesWindow inherits Window {
     in-out property <int> block-lists-tab;
     out property <bool> showing-allowances: root.page == 1 && root.block-lists-tab == 1
         && !root.about-open && !root.minimized && root.confirmation == "";
+    callback refresh-list-status();
+    Timer {
+        interval: 5s;
+        running: root.page == 1 && root.block-lists-tab == 0 && !root.about-open
+            && !root.minimized && root.confirmation == "" && root.protection-dialog == 0;
+        triggered => { root.refresh-list-status(); }
+    }
     callback block-lists-tab-changed();
     changed block-lists-tab => { root.block-lists-tab-changed(); }
 
@@ -337,6 +345,7 @@ export component WebsitesWindow inherits Window {
         root.cancel-pending();
         root.page = 0;
         root.close-about();
+        root.refresh();
     }
     callback save-override-settings(bool, string, string);
     callback protect-override-settings(int, string, string, string);
@@ -345,7 +354,6 @@ export component WebsitesWindow inherits Window {
     callback unlock-override-settings(string);
     callback cancel-override-unlock();
     callback select-list(int);
-    callback manage-list(string);
     callback open-schedule(string);
     callback schedule-mode(bool);
     callback schedule-preset(int);
@@ -425,6 +433,7 @@ export component WebsitesWindow inherits Window {
                         root.cancel-pending();
                         root.page = 1;
                         root.close-about();
+                        root.refresh();
                     }
                 }
                 NavItem {
@@ -524,14 +533,14 @@ export component WebsitesWindow inherits Window {
                     spacing: 12px;
                     VerticalLayout {
                         spacing: 5px;
-                        Copy { text: root.page == 0 ? "Websites" : root.page == 1 ? "Block Lists" : "Intentional Override"; font-size: 27px; font-weight: 600; }
+                        Copy { text: root.page == 0 ? "Websites" : "Block Lists"; font-size: 27px; font-weight: 600; }
                         Copy {
-                            text: root.page == 0 ? "Manage website rules and exceptions." : root.page == 1 ? "Group the sites and apps you want blocked together." : "Configure Intentional Override for the selected block list.";
+                            text: root.page == 0 ? "Manage website rules and exceptions." : "Group the sites and apps you want blocked together.";
                             color: Theme.muted;
                             wrap: word-wrap;
                         }
                     }
-                    Button { text: "Refresh"; width: 88px; height: 32px; clicked => { root.refresh(); } }
+                    if root.page == 0: Button { text: "Refresh"; width: 88px; height: 32px; clicked => { root.refresh(); } }
                 }
                 if !root.about-open && root.page != 1 && root.warning != "": Card {
                     VerticalLayout {
@@ -679,27 +688,6 @@ export component WebsitesWindow inherits Window {
                         }
                     }
                 }
-                if !root.about-open && root.page == 3 && root.selected >= 0: OverrideSettings {
-                    list-name: root.block-lists[root.selected].title;
-                    configured: root.override-configured;
-                    configured-enabled: root.override-enabled;
-                    saved-question: root.override-question;
-                    locked: root.override-locked;
-                    list-locked: root.override-list-locked;
-                    protection: root.override-protection;
-                    unlockable: root.override-unlockable;
-                    unlocking: root.override-unlocking;
-                    challenge: root.override-challenge;
-                    response: root.override-response;
-                    notice: root.override-notice;
-                    save(enabled, question, answer) => { root.save-override-settings(enabled, question, answer); }
-                    protect(method, duration, length, password) => { root.protect-override-settings(method, duration, length, password); }
-                    start-unlock => { root.start-override-unlock(); }
-                    type-key(key) => { root.type-override-challenge(key); }
-                    unlock(response) => { root.unlock-override-settings(response); }
-                    cancel-unlock => { root.cancel-override-unlock(); }
-                }
-                if !root.about-open && root.page == 3 && root.selected < 0: Copy { text: "This block list no longer exists."; color: Theme.muted; }
                 if !root.about-open && root.page == 1 && root.protection-dialog != 0: ScrollView {
                     vertical-stretch: 1;
                     horizontal-scrollbar-policy: always-off;
@@ -769,31 +757,20 @@ export component WebsitesWindow inherits Window {
                                         placeholder-text: "Name a new block list";
                                         accepted => { root.create-list(root.list-name); }
                                     }
-                                    AccentButton {
-                                        label: "Create list";
+                                    ListIconButton {
+                                        icon: @image-url("plus.svg");
+                                        hint: "Create list";
+                                        primary: true;
                                         enabled: root.list-name != "";
                                         clicked => { root.create-list(root.list-name); }
                                     }
                                 }
                             }
-                            if root.selected >= 0: Card {
-                                HorizontalLayout {
-                                    padding: 8px;
-                                    spacing: 8px;
-                                    Copy { text: "Selected list"; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 1; }
-                                    Button { text: root.block-lists[root.selected].has-hours ? "Edit schedule" : "Set schedule"; clicked => { root.open-schedule(root.block-lists[root.selected].id); } }
-                                    Button { text: "Intentional Override"; clicked => { root.open-override-settings(root.block-lists[root.selected].id); } }
-                                }
-                            }
                             if root.block-lists.length == 0: Copy { text: "No block lists yet."; color: Theme.muted; }
                             ListView {
                                 vertical-stretch: 1;
-                                for entry[index] in root.block-lists: ListCard {
+                                for entry in root.block-lists: ListCard {
                                     item: entry;
-                                    selected: index == root.selected;
-                                    select => { root.select-list(index); }
-                                    manage => { root.manage-list(entry.id); }
-                                    schedule => { root.open-schedule(entry.id); }
                                     protection => { root.open-protection(entry.id); }
                                     toggle => { root.toggle-list(entry.id); }
                                     remove => { root.delete-list(entry.id); }
@@ -821,6 +798,41 @@ export component WebsitesWindow inherits Window {
                             reset(id) => { root.reset-allowance(id); }
                             remove(id) => { root.delete-allowance(id); }
                             set-shared(id, minutes) => { root.set-shared-allowance(id, minutes); }
+                        }
+                    }
+                    Tab {
+                        title: "Intentional Override";
+                        VerticalLayout {
+                            padding-top: 12px;
+                            spacing: 12px;
+                            if root.block-lists.length > 0: ComboBox {
+                                model: root.lists;
+                                current-index: root.selected;
+                                accessible-label: "Block list for Intentional Override";
+                                selected => { root.select-list(self.current-index); }
+                            }
+                            if root.block-lists.length == 0: Copy { text: "No block lists yet."; color: Theme.muted; }
+                            if root.selected >= 0: OverrideSettings {
+                                list-id: root.block-lists[root.selected].id;
+                                list-name: root.block-lists[root.selected].title;
+                                configured: root.override-configured;
+                                configured-enabled: root.override-enabled;
+                                saved-question: root.override-question;
+                                locked: root.override-locked;
+                                list-locked: root.override-list-locked;
+                                protection: root.override-protection;
+                                unlockable: root.override-unlockable;
+                                unlocking: root.override-unlocking;
+                                challenge: root.override-challenge;
+                                response: root.override-response;
+                                notice: root.override-notice;
+                                save(enabled, question, answer) => { root.save-override-settings(enabled, question, answer); }
+                                protect(method, duration, length, password) => { root.protect-override-settings(method, duration, length, password); }
+                                start-unlock => { root.start-override-unlock(); }
+                                type-key(key) => { root.type-override-challenge(key); }
+                                unlock(response) => { root.unlock-override-settings(response); }
+                                cancel-unlock => { root.cancel-override-unlock(); }
+                            }
                         }
                     }
                 }

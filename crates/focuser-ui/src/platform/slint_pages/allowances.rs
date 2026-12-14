@@ -9,8 +9,6 @@ use std::{collections::HashMap, rc::Rc};
 
 use super::super::{AllowanceRow, SharedAllowanceRow};
 
-const ALLOWANCES_TAB: i32 = 1;
-
 #[derive(Default)]
 pub(super) struct PageState {
     rows: Rc<VecModel<AllowanceRow>>,
@@ -52,9 +50,9 @@ pub(super) enum Edit {
 impl Page {
     pub(super) fn block_lists_tab_changed(&mut self, view: &WebsitesWindow) {
         view.set_allowance_action_error("".into());
-        if view.get_block_lists_tab() == ALLOWANCES_TAB {
+        if view.get_page() == 1 {
             self.cancel(view);
-            self.refresh_allowances(view);
+            self.refresh(view);
         }
     }
 

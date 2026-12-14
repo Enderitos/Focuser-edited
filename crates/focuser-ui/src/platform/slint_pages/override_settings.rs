@@ -5,7 +5,7 @@ use focuser_common::types::Lock;
 
 impl Page {
     pub(super) fn publish_override_settings(&self, view: &WebsitesWindow) {
-        if view.get_page() != 3 {
+        if view.get_page() != 1 || view.get_block_lists_tab() != 2 {
             return;
         }
         let Some(list) = self.selected_list() else {

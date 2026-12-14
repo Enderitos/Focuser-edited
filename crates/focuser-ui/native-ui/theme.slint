@@ -24,6 +24,7 @@ export component ActionButton inherits Rectangle {
     in property <string> label;
     in property <string> hint: label;
     in property <image> icon;
+    in property <color> icon-color: enabled ? Theme.ink : Theme.muted;
     in property <bool> selected;
     in property <bool> enabled: true;
     in property <bool> primary;
@@ -69,9 +70,9 @@ export component ActionButton inherits Rectangle {
             width: 14px;
             height: 14px;
             y: (parent.height - self.height) / 2;
-            colorize: root.enabled ? Theme.ink : Theme.muted;
+            colorize: root.icon-color;
         }
-        Copy {
+        if root.label != "": Copy {
             text: root.label;
             font-size: 13px;
             font-weight: 500;

@@ -18,7 +18,7 @@ use focuser_app::{Command, CommandResult, command::ProtectionInfo, execute};
 use focuser_common::types::{
     BlockList, EntityId, ExceptionType, ScheduledLockState, WebsiteMatchType,
 };
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -90,6 +90,11 @@ pub(super) fn bind(
     });
     on!(on_block_lists_tab_changed, |page, view| {
         page.block_lists_tab_changed(&view);
+    });
+    on!(on_refresh_list_status, |page, view| {
+        if page.load_list_status(&view) {
+            page.publish_list_rows(&view);
+        }
     });
     on!(on_refresh_allowances, |page, view| {
         page.refresh_allowances(&view);
@@ -285,7 +290,8 @@ pub(super) fn bind(
         if let Ok(id) = id.parse::<EntityId>()
             && page.lists.iter().any(|list| list.id == id)
         {
-            view.set_page(3);
+            view.set_page(1);
+            view.set_block_lists_tab(2);
             view.invoke_close_about();
             page.select(&view, Some(id));
         } else {
@@ -340,10 +346,6 @@ pub(super) fn bind(
             .and_then(|index| page.lists.get(index))
             .map(|list| list.id);
         page.select(&view, id);
-    });
-    on!(on_manage_list, |page, view, id| {
-        page.select(&view, id.parse().ok());
-        view.set_page(0);
     });
     on!(on_change_tab, |page, view, tab| {
         page.tab = tab;
@@ -536,16 +538,16 @@ struct Page {
 }
 
 impl Page {
-    fn refresh(&mut self, view: &WebsitesWindow) {
+    fn load_list_status(&mut self, view: &WebsitesWindow) -> bool {
         match execute(&self.state, Command::ListBlockLists) {
             Ok(CommandResult::BlockLists(lists)) => self.lists = lists,
             Err(error) => {
                 feedback(view, &error.to_string(), true);
-                return;
+                return false;
             }
             _ => {
                 feedback(view, "Unexpected list response.", true);
-                return;
+                return false;
             }
         }
         if !self.lists.iter().any(|list| Some(list.id) == self.selected) {
@@ -563,6 +565,13 @@ impl Page {
             }
             _ => None,
         };
+        true
+    }
+
+    fn refresh(&mut self, view: &WebsitesWindow) {
+        if !self.load_list_status(view) {
+            return;
+        }
         view.set_lists(model(
             self.lists
                 .iter()
@@ -731,58 +740,68 @@ impl Page {
             }
             .into(),
         );
-        view.set_block_lists(model(
-            self.lists
-                .iter()
-                .map(|list| {
-                    let lock = self
-                        .protection
-                        .iter()
-                        .find(|lock| lock.block_list_id == list.id);
-                    let scheduled = list.scheduled_lock_state() == ScheduledLockState::Locked;
-                    let focus = self.focus_lock == Some(list.id);
-                    let protection = if let Some(lock) = lock {
-                        lock.remaining_seconds.map_or_else(
-                            || "Protected until unlocked".into(),
-                            |seconds| format!("Protected · {} min left", seconds.div_ceil(60)),
-                        )
-                    } else if scheduled {
-                        "Scheduled protection".into()
-                    } else if focus {
-                        "Focus session lock".into()
-                    } else {
-                        String::new()
-                    };
-                    let (lock_action, can_change_lock) = if !list.has_active_protection() {
-                        ("Lock", true)
-                    } else if list.manual_protection().is_none() {
-                        ("", false)
-                    } else if list.effective_lock().is_some() {
-                        ("Unlock", true)
-                    } else {
-                        ("Locked until expiry", false)
-                    };
-                    ListRow {
-                        id: list.id.to_string().into(),
-                        title: list.name.as_str().into(),
-                        enabled: list.enabled,
-                        active: list.is_effectively_active(),
-                        protection: protection.into(),
-                        restricted: lock.is_some() || scheduled || focus,
-                        has_hours: schedule::ending_hours(list),
-                        lock_action: lock_action.into(),
-                        can_change_lock,
-                        counts: format!(
-                            "{} sites · {} apps · {} exceptions",
-                            list.websites.len(),
-                            list.applications.len(),
-                            list.exceptions.len()
-                        )
-                        .into(),
-                    }
-                })
-                .collect(),
-        ));
+        self.publish_list_rows(view);
+    }
+
+    fn publish_list_rows(&self, view: &WebsitesWindow) {
+        let rows: Vec<_> = self
+            .lists
+            .iter()
+            .map(|list| {
+                let lock = self
+                    .protection
+                    .iter()
+                    .find(|lock| lock.block_list_id == list.id);
+                let scheduled = list.scheduled_lock_state() == ScheduledLockState::Locked;
+                let focus = self.focus_lock == Some(list.id);
+                let protection = if let Some(lock) = lock {
+                    lock.remaining_seconds.map_or_else(
+                        || "Protected until unlocked".into(),
+                        |seconds| format!("Protected · {} min left", seconds.div_ceil(60)),
+                    )
+                } else if scheduled {
+                    "Scheduled protection".into()
+                } else if focus {
+                    "Focus session lock".into()
+                } else {
+                    String::new()
+                };
+                let protected = list.has_active_protection() || scheduled || focus;
+                let (lock_action, can_change_lock) = if !protected {
+                    ("Lock", true)
+                } else if list.manual_protection().is_none() {
+                    ("Protected", false)
+                } else if list.effective_lock().is_some() {
+                    ("Unlock", true)
+                } else {
+                    ("Locked until expiry", false)
+                };
+                ListRow {
+                    id: list.id.to_string().into(),
+                    title: list.name.as_str().into(),
+                    enabled: list.enabled,
+                    active: list.is_effectively_active(),
+                    protection: protection.into(),
+                    restricted: lock.is_some() || scheduled || focus,
+                    protected,
+                    can_toggle: (!list.enabled && !scheduled)
+                        || !(lock.is_some() || scheduled || focus),
+                    lock_action: lock_action.into(),
+                    can_change_lock,
+                    counts: format!(
+                        "{} sites · {} apps · {} exceptions",
+                        list.websites.len(),
+                        list.applications.len(),
+                        list.exceptions.len()
+                    )
+                    .into(),
+                }
+            })
+            .collect();
+        let previous = view.get_block_lists();
+        if !previous.iter().eq(rows.iter().cloned()) {
+            view.set_block_lists(model(rows));
+        }
     }
 }
 
@@ -1031,7 +1050,16 @@ mod tests {
             },
         )
         .unwrap();
-        // A lock may take effect after the previous refresh.
+        view.invoke_refresh_list_status();
+        let locked_row = view
+            .get_block_lists()
+            .iter()
+            .find(|row| row.id == work_id.as_str())
+            .unwrap();
+        assert!(locked_row.protected);
+        assert!(!locked_row.can_change_lock);
+        assert!(!locked_row.can_toggle);
+        // The command guard also applies to actions sent directly.
         view.invoke_reset_allowance(site.id);
         assert!(!view.get_allowance_action_error().is_empty());
         assert!(view.get_allowances_locked());
@@ -1247,7 +1275,8 @@ mod tests {
             .unwrap();
         view.invoke_create_list("Evening".into());
         view.invoke_open_override_settings(focus.id.clone());
-        assert_eq!(view.get_page(), 3);
+        assert_eq!(view.get_page(), 1);
+        assert_eq!(view.get_block_lists_tab(), 2);
         assert_eq!(
             view.get_block_lists()
                 .row_data(view.get_selected() as usize)
@@ -1317,7 +1346,8 @@ mod tests {
         let alternate = if selected == 0 { 1 } else { 0 };
         view.invoke_select_list(alternate);
         assert_eq!(view.get_selected(), alternate);
-        view.invoke_manage_list(second.id.clone());
+        view.invoke_select_list(selected as i32);
+        view.invoke_show_websites();
         assert_eq!(view.get_page(), 0);
         assert_eq!(view.get_selected() as usize, selected);
 
