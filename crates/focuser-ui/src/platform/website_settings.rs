@@ -83,6 +83,7 @@ pub(super) fn register(instance: HINSTANCE) -> anyhow::Result<()> {
     unsafe {
         let class = WNDCLASSW {
             hInstance: instance,
+            hIcon: super::tray::window_icon(instance)?,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             hbrBackground: HBRUSH((COLOR_WINDOW.0 + 1) as _),
             lpszClassName: CLASS,

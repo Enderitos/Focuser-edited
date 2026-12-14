@@ -228,6 +228,7 @@ component ListCard inherits Card {
 }
 
 export component WebsitesWindow inherits Window {
+    icon: @image-url("../frontend/public/icon.png");
     title: "Focuser";
     preferred-width: 1100px;
     preferred-height: 720px;
@@ -848,6 +849,7 @@ export component WebsitesWindow inherits Window {
 export enum OverrideStage { site, answer, duration, granted }
 
 export component OverrideDialog inherits Window {
+    icon: @image-url("../frontend/public/icon.png");
     title: "Focuser · Intentional Override";
     default-font-family: "Inter";
     background: Theme.canvas;

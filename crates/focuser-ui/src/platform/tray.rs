@@ -162,6 +162,12 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
     }
 }
 
+pub(super) fn window_icon(instance: HINSTANCE) -> windows::core::Result<HICON> {
+    // SAFETY: Resource 1 is embedded in this executable. LR_SHARED makes the
+    // handle system-owned and available for each class throughout its lifetime.
+    unsafe { LoadIconW(instance, windows::core::PCWSTR(1usize as *const u16)) }
+}
+
 fn create_tray_window(instance: HINSTANCE) -> anyhow::Result<HWND> {
     // SAFETY: The owning UI thread registers the class and creates the window.
     unsafe {
@@ -790,6 +796,7 @@ mod tests {
         // SAFETY: The test registers and dispatches the test windows on this thread.
         let instance = HINSTANCE(unsafe { GetModuleHandleW(None) }.unwrap().0);
         let window = create_tray_window(instance).unwrap();
+        let branded = window_icon(instance).expect("executable contains the Focuser icon");
         super::super::website_settings::register_for_test(instance);
         #[cfg(not(feature = "native-slint"))]
         super::super::website_override::register(instance).unwrap();
@@ -863,7 +870,13 @@ mod tests {
                 assert!(override_dialog.is_none());
                 #[cfg(feature = "native-slint")]
                 assert!(override_activations.is_empty());
-                settings.as_ref().unwrap().hwnd()
+                let hwnd = settings.as_ref().unwrap().hwnd();
+                // SAFETY: The live settings window belongs to this thread.
+                assert_eq!(
+                    unsafe { GetClassLongPtrW(hwnd, GCLP_HICON) },
+                    branded.0 as usize
+                );
+                hwnd
             } else {
                 #[cfg(feature = "native-slint")]
                 {
@@ -871,7 +884,15 @@ mod tests {
                     continue;
                 }
                 #[cfg(not(feature = "native-slint"))]
-                override_dialog.as_ref().unwrap().hwnd()
+                {
+                    let hwnd = override_dialog.as_ref().unwrap().hwnd();
+                    // SAFETY: The live override window belongs to this thread.
+                    assert_eq!(
+                        unsafe { GetClassLongPtrW(hwnd, GCLP_HICON) },
+                        branded.0 as usize
+                    );
+                    hwnd
+                }
             };
             // SAFETY: The on-demand window is alive and owned by this thread.
             unsafe {

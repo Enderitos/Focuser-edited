@@ -48,6 +48,7 @@ pub struct OverrideWindow {
 pub fn register(instance: HINSTANCE) -> anyhow::Result<()> {
     let class = WNDCLASSW {
         hInstance: instance,
+        hIcon: super::tray::window_icon(instance)?,
         hCursor: unsafe { LoadCursorW(None, IDC_ARROW)? },
         hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(
             (windows::Win32::Graphics::Gdi::COLOR_WINDOW.0 + 1) as _,
