@@ -1,6 +1,8 @@
 //! Slint models and command callbacks for the modern settings window.
 #[path = "slint_pages/allowances.rs"]
 mod allowances;
+#[path = "slint_pages/override_grants.rs"]
+mod override_grants;
 #[path = "slint_pages/override_settings.rs"]
 mod override_settings;
 #[path = "slint_pages/schedule.rs"]
@@ -60,6 +62,9 @@ pub(super) fn bind(
     page.borrow().allowances.bind_model(view);
     on!(on_open_allowances, |page, view, id| {
         page.open_allowances(&view, &id);
+    });
+    on!(on_refresh_override_grants, |page, view| {
+        page.refresh_override_grants(&view);
     });
     on!(on_refresh_allowances, |page, view| {
         page.refresh_allowances(&view);
@@ -822,6 +827,86 @@ mod tests {
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
             Ok(MinimalSoftwareWindow::new(Default::default()))
         }
+    }
+
+    #[test]
+    fn override_grants_are_scoped_and_refresh_only_on_their_tab() {
+        use focuser_common::types::{IntentionalOverride, WebsiteRule};
+        use focuser_core::intentional_override::{OverrideReply, OverrideRequest};
+
+        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let mut work = BlockList::new("Work");
+        let mut study = BlockList::new("Study");
+        let config = IntentionalOverride {
+            enabled: true,
+            question: "Why open this?".into(),
+            answer_hash: IntentionalOverride::hash_answer("Research").unwrap(),
+        };
+        for list in [&mut work, &mut study] {
+            list.websites.push(WebsiteRule::domain("example.com"));
+            list.intentional_override = Some(config.clone());
+            db.create_block_list(list).unwrap();
+        }
+        let state = Arc::new(AppState::new_headless(BlockEngine::new(db).unwrap()));
+        let grant = |list_id, minutes: &str| {
+            let site = "https://example.com";
+            let OverrideReply::Verified { ticket } = state
+                .website_override(OverrideRequest::answer(
+                    site.into(),
+                    list_id,
+                    "Research".into(),
+                ))
+                .unwrap()
+            else {
+                panic!("The challenge should accept the saved answer");
+            };
+            assert!(matches!(
+                state
+                    .website_override(OverrideRequest::grant(
+                        site.into(),
+                        list_id,
+                        ticket,
+                        minutes.into()
+                    ))
+                    .unwrap(),
+                OverrideReply::Granted
+            ));
+        };
+
+        let view = WebsitesWindow::new().unwrap();
+        let (sender, _) = mpsc::channel();
+        bind(&view, Arc::clone(&state), sender).unwrap();
+        view.invoke_open_allowances(work.id.to_string().into());
+        assert_eq!(view.get_shared_allowance().name, "Work");
+        grant(work.id, "2");
+        view.invoke_refresh_override_grants();
+        assert_eq!(view.get_override_grant_rows().row_count(), 0);
+
+        view.set_override_grants_tab(true);
+        view.invoke_refresh_override_grants();
+        let rows = view.get_override_grant_rows();
+        assert_eq!(rows.row_count(), 1);
+        let row = rows.row_data(0).unwrap();
+        assert_eq!(row.hostname, "example.com");
+        assert_eq!(row.list_name, "Work");
+        assert!(!row.remaining.is_empty());
+
+        grant(study.id, "5");
+        view.invoke_refresh_override_grants();
+        assert_eq!(view.get_override_grant_rows().row_count(), 2);
+        assert_eq!(
+            view.get_override_grant_rows()
+                .row_data(1)
+                .unwrap()
+                .list_name,
+            "Study"
+        );
+
+        view.invoke_open_allowances(study.id.to_string().into());
+        assert!(!view.get_override_grants_tab());
+        assert_eq!(view.get_shared_allowance().name, "Study");
+        assert!(!view.get_showing_override_grants());
     }
 
     #[test]

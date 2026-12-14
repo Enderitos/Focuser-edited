@@ -1,4 +1,6 @@
 use super::Database;
+use crate::intentional_override::ActiveOverrideGrant;
+use chrono::{DateTime, Utc};
 use focuser_common::error::{FocuserError, Result};
 use focuser_common::types::{BlockList, EntityId, IntentionalOverride};
 use rusqlite::{OptionalExtension, params};
@@ -25,6 +27,33 @@ impl Database {
             grants.entry(list).or_default().push(grant);
         }
         Ok(grants)
+    }
+
+    /// Report grants for the desktop without changing their lifetime or scope.
+    pub fn active_override_grants(&self, now: DateTime<Utc>) -> Result<Vec<ActiveOverrideGrant>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| FocuserError::Database(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT grants.hostname, lists.name, grants.expires_at
+                 FROM intentional_overrides AS grants
+                 JOIN block_lists AS lists ON lists.id = grants.list_id
+                 WHERE grants.expires_at > ?1
+                 ORDER BY grants.expires_at, grants.hostname, lists.name, grants.list_id",
+            )
+            .map_err(db_error)?;
+        let rows = stmt
+            .query_map([now.timestamp_millis()], |row| {
+                Ok(ActiveOverrideGrant {
+                    hostname: row.get(0)?,
+                    list_name: row.get(1)?,
+                    expires_at_ms: row.get(2)?,
+                })
+            })
+            .map_err(db_error)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db_error)
     }
 
     pub(crate) fn save_site_grant(

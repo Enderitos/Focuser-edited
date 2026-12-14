@@ -51,6 +51,7 @@ impl Page {
     pub(super) fn open_allowances(&mut self, view: &WebsitesWindow, id: &str) {
         self.allowances.list = id.parse().ok();
         self.cancel(view);
+        view.set_override_grants_tab(false);
         view.invoke_close_about();
         view.set_allowance_action_error("".into());
         self.load_allowances(view);
@@ -58,7 +59,7 @@ impl Page {
     }
 
     pub(super) fn refresh_allowances(&self, view: &WebsitesWindow) {
-        if view.get_page() == PAGE {
+        if view.get_page() == PAGE && !view.get_override_grants_tab() {
             self.load_allowances(view);
         }
     }

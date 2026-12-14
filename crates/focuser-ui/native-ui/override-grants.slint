@@ -1,0 +1,90 @@
+import { ScrollView } from "std-widgets.slint";
+import { Card, Copy, Theme } from "theme.slint";
+
+export struct OverrideGrantRow {
+    hostname: string,
+    list-name: string,
+    remaining: string,
+}
+
+export component OverrideGrants inherits Rectangle {
+    in property <[OverrideGrantRow]> grants;
+    in property <string> error;
+    in property <bool> refreshing;
+    callback refresh();
+
+    Timer { interval: 1s; running: root.refreshing; triggered => { root.refresh(); } }
+
+    ScrollView {
+        content-width: self.visible-width;
+        VerticalLayout {
+            x: (parent.width - self.width) / 2;
+            width: min(parent.width, 1096px);
+            padding: 24px;
+            padding-top: 10px;
+            spacing: 16px;
+            alignment: start;
+            Copy {
+                text: "See which websites have an active Intentional Override and when each grant expires.";
+                color: Theme.muted;
+                wrap: word-wrap;
+            }
+            if root.error != "": Copy {
+                text: "Could not load active grants. " + root.error;
+                color: #fda4af;
+                wrap: word-wrap;
+            }
+            if root.error == "" && root.grants.length == 0: Card {
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 8px;
+                    Image { source: @image-url("hourglass.svg"); colorize: Theme.muted; width: 24px; height: 24px; }
+                    Copy { text: "No active grants"; font-weight: 600; horizontal-alignment: center; }
+                    Copy {
+                        text: "Grants appear here after you complete an Intentional Override challenge.";
+                        font-size: 12px;
+                        color: Theme.muted;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: 8px;
+                for grant in root.grants: Card {
+                    HorizontalLayout {
+                        padding: 14px;
+                        spacing: 12px;
+                        Rectangle {
+                            width: 36px;
+                            height: 36px;
+                            border-radius: 8px;
+                            background: #28203d;
+                            Image {
+                                source: @image-url("globe.svg");
+                                colorize: #c4b5fd;
+                                width: 18px;
+                                height: 18px;
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+                            Copy { text: grant.hostname; font-weight: 600; wrap: char-wrap; }
+                            Copy { text: "Granted by " + grant.list-name; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Copy {
+                                text: grant.remaining + " left";
+                                color: #c4b5fd;
+                                font-weight: 600;
+                                horizontal-alignment: right;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

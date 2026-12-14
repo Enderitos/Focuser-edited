@@ -2,7 +2,7 @@
 
 Build with `cargo build --locked --release --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint`. Use **Websites preview** in the existing tray menu. **Manage websites** still opens the classic editor. The preview opens on demand and drops its window, models and callbacks on close. One Slint thread and its event loop can remain parked until Quit. The closed-window cost of backend caches still needs measurement.
 
-Websites has tabs for blocked rules, exceptions and bulk import, plus type filters and starter lists. Block Lists supports list creation, selection, enable and disable, and confirmed deletion. Use the sidebar to open daily Allowances. The Allowances action on a block list also shows that list’s shared budget and scheduled usage. Protection opens the classic controls. Dimmed sidebar items show pages awaiting migration. Refresh reloads the engine view after classic or external changes.
+Websites has tabs for blocked rules, exceptions and bulk import, plus type filters and starter lists. Block Lists supports list creation, selection, enable and disable, and confirmed deletion. Use **Allowances & Overrides** in the sidebar to open daily allowances and see active Intentional Override grants. The Allowances action on a block list opens the Allowances tab with that list’s shared budget and scheduled usage. Edit Intentional Override settings from Block Lists. Protection opens the classic controls. Dimmed sidebar items show pages awaiting migration. Refresh reloads the engine view after classic or external changes.
 
 ## Assets and licensing
 

@@ -220,6 +220,7 @@ component DailyCard inherits Card {
 }
 
 export component AllowancesPage inherits Rectangle {
+    in property <bool> refreshing;
     in property <[AllowanceRow]> rows;
     in property <bool> locked;
     in property <SharedAllowanceRow> shared;
@@ -241,23 +242,20 @@ export component AllowancesPage inherits Rectangle {
     private property <int> kind: 0;
     private property <int> minutes: 30;
 
-    Timer { interval: 5s; running: true; triggered => { root.refresh(); } }
+    Timer { interval: 5s; running: root.refreshing; triggered => { root.refresh(); } }
     ScrollView {
         content-width: self.visible-width;
         VerticalLayout {
             width: min(parent.width, 1096px);
             x: (parent.width - self.width) / 2;
             padding: 24px;
+            padding-top: 10px;
             spacing: 16px;
             alignment: start;
-            VerticalLayout {
-                spacing: 6px;
-                Copy { text: "Allowances"; font-size: 27px; font-weight: 600; }
-                Copy {
-                    text: "A daily budget instead of an outright block. When it runs out, the site or app is blocked for the rest of the day.";
-                    color: Theme.muted;
-                    wrap: word-wrap;
-                }
+            Copy {
+                text: "A daily budget instead of an outright block. When it runs out, the site or app is blocked for the rest of the day.";
+                color: Theme.muted;
+                wrap: word-wrap;
             }
             if root.website-warning: AllowanceWarning {
                 title: "Website allowances need the browser extension";
