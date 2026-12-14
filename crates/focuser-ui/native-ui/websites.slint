@@ -866,7 +866,7 @@ export component OverrideDialog inherits Window {
     callback edited(string);
     callback submit();
     callback dismiss();
-    public function focus-entry() { entry.focus(); }
+    public function focus-entry() { if root.stage == OverrideStage.answer { answer-input.focus(); } else { entry.focus(); } }
 
     VerticalLayout {
         padding: 22px;
@@ -920,12 +920,40 @@ export component OverrideDialog inherits Window {
                         : stage == OverrideStage.answer ? "Answer" : "Duration in minutes";
                 }
                 entry := LineEdit {
-                    visible: stage != OverrideStage.granted;
+                    visible: stage != OverrideStage.granted && stage != OverrideStage.answer;
+                    height: self.visible ? self.preferred-height : 0px;
                     text <=> root.value;
                     accessible-label: stage == OverrideStage.site ? "Website"
                         : stage == OverrideStage.answer ? "Answer" : "Duration in minutes";
                     edited(value) => { root.edited(value); }
                     accepted => { root.submit(); }
+                }
+                Rectangle {
+                    visible: stage == OverrideStage.answer;
+                    height: self.visible ? 36px : 0px;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: answer-input.has-focus ? Theme.violet : Theme.border;
+                    background: #1c1c27;
+                    clip: true;
+                    answer-input := TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        color: Theme.ink;
+                        text <=> root.value;
+                        accessible-label: "Answer";
+                        key-pressed(event) => {
+                            if (event.modifiers.control && (event.text == "v" || event.text == "V"))
+                                || (event.modifiers.shift && event.text == Key.Insert) {
+                                return accept;
+                            }
+                            return reject;
+                        }
+                        edited => { root.edited(self.text); }
+                        accepted => { root.submit(); }
+                    }
                 }
                 if root.error != "": Copy {
                     text: root.error;

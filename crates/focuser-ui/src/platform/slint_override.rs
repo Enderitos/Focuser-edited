@@ -179,6 +179,10 @@ mod tests {
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
             Ok(self.0.clone())
         }
+
+        fn clipboard_text(&self, _: slint::platform::Clipboard) -> Option<String> {
+            Some("pasted".into())
+        }
     }
 
     #[test]
@@ -217,6 +221,29 @@ mod tests {
         view.invoke_submit();
         assert_eq!(view.get_stage(), OverrideStage::Answer);
         assert!(view.get_scope().contains("Focus"));
+        use slint::platform::{Key, WindowEvent};
+        let key = |text: slint::SharedString, pressed| {
+            view.window().dispatch_event(if pressed {
+                WindowEvent::KeyPressed { text }
+            } else {
+                WindowEvent::KeyReleased { text }
+            });
+        };
+        key("a".into(), true);
+        assert_eq!(view.get_value(), "a");
+        key(Key::Control.into(), true);
+        key("v".into(), true);
+        key("v".into(), false);
+        key(Key::Control.into(), false);
+        assert_eq!(view.get_value(), "a");
+        key(Key::Shift.into(), true);
+        key(Key::Insert.into(), true);
+        key(Key::Insert.into(), false);
+        key(Key::Shift.into(), false);
+        assert_eq!(view.get_value(), "a");
+        key(Key::Backspace.into(), true);
+        assert_eq!(view.get_value(), "");
+
         view.set_value("Read the prompt".into());
         view.invoke_edited("Read the prompt".into());
         let mut pixels = vec![slint::Rgb8Pixel::default(); (width * height) as usize];

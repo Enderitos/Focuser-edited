@@ -6,7 +6,10 @@ use windows::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Controls::EM_SETLIMITTEXT, Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*,
+            Controls::EM_SETLIMITTEXT,
+            Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONTROL, VK_INSERT, VK_SHIFT},
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+            WindowsAndMessaging::*,
         },
     },
     core::{PCWSTR, w},
@@ -246,10 +249,23 @@ impl OverrideWindow {
                     &format!("{url} · {list_name}\r\n\r\n{question}"),
                     "Continue",
                 );
+                // SAFETY: The input is owned by this thread. The subclass is removed
+                // before the field is reused for the duration.
+                if !unsafe { SetWindowSubclass(self.input, Some(block_answer_paste), 1, 0) }
+                    .as_bool()
+                {
+                    set_text(self.status, "Could not secure the answer field.");
+                    self.stage = Stage::Site;
+                    return;
+                }
                 self.stage = Stage::Answer { url, list_id };
             }
             Some(OverrideReply::Verified { ticket }) => {
                 if let Stage::Answer { list_id, .. } = self.stage {
+                    // SAFETY: The subclass belongs to this input on the current thread.
+                    unsafe {
+                        let _ = RemoveWindowSubclass(self.input, Some(block_answer_paste), 1);
+                    }
                     self.display(
                         &format!("{url}\r\n\r\nEnter the duration in minutes."),
                         "Start override",
@@ -280,6 +296,10 @@ impl OverrideWindow {
                 set_text(self.status, "Enter a positive whole number of minutes.")
             }
             Some(OverrideReply::Unavailable) => {
+                // SAFETY: Removing a subclass that is not installed is harmless.
+                unsafe {
+                    let _ = RemoveWindowSubclass(self.input, Some(block_answer_paste), 1);
+                }
                 self.stage = Stage::Site;
                 self.display(
                     "Enter the blocked website or full address.",
@@ -302,6 +322,36 @@ impl OverrideWindow {
             let _ = SetFocus(self.input);
         }
     }
+}
+
+unsafe extern "system" fn block_answer_paste(
+    control: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    if message == WM_NCDESTROY {
+        // SAFETY: This callback is attached to the control on its UI thread.
+        let _ = unsafe { RemoveWindowSubclass(control, Some(block_answer_paste), id) };
+    }
+    // SAFETY: GetKeyState reads modifier state on the current UI thread.
+    let (ctrl, shift) = unsafe {
+        (
+            GetKeyState(i32::from(VK_CONTROL.0)) < 0,
+            GetKeyState(i32::from(VK_SHIFT.0)) < 0,
+        )
+    };
+    if matches!(message, WM_PASTE | WM_CONTEXTMENU | WM_DROPFILES)
+        || (message == WM_KEYDOWN
+            && ((ctrl && wparam.0 == 0x56) || (shift && wparam.0 == usize::from(VK_INSERT.0))))
+        || (message == WM_CHAR && wparam.0 == 22)
+    {
+        return LRESULT(0);
+    }
+    // SAFETY: Forward the original message to the subclass chain.
+    unsafe { DefSubclassProc(control, message, wparam, lparam) }
 }
 
 fn set_text(window: HWND, text: &str) {
