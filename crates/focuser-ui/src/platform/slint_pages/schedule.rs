@@ -302,8 +302,8 @@ fn clock(nanos: u64) -> String {
 }
 
 use super::super::{ScheduleCell, ScheduleDay, ScheduleSpan, WebsitesWindow};
-use super::{Page, feedback, model};
-use focuser_app::{Command, CommandResult, command::LockSetup, execute};
+use super::{Page, feedback, model, protection};
+use focuser_app::{Command, CommandResult, execute};
 use focuser_common::types::{Lock, ScheduledLockState};
 use slint::{Model, VecModel};
 
@@ -576,20 +576,10 @@ impl Page {
         password: &str,
     ) {
         let Some(list_id) = self.selected else { return };
-        let lock = match method {
-            0 => {
-                let Ok(length) = length.parse::<u32>() else {
-                    view.set_schedule_notice("Enter a challenge length in characters.".into());
-                    return;
-                };
-                Some(LockSetup::RandomText { length })
-            }
-            1 if !password.trim().is_empty() => Some(LockSetup::Password {
-                password: password.into(),
-            }),
-            2 => None,
-            _ => {
-                view.set_schedule_notice("Choose a valid unlock method.".into());
+        let lock = match protection::lock_setup(method, length, password) {
+            Ok(lock) => lock,
+            Err(error) => {
+                view.set_schedule_notice(error.to_string().into());
                 return;
             }
         };

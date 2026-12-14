@@ -1,6 +1,6 @@
-import { Button, CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { Button, CheckBox, LineEdit, ScrollView } from "std-widgets.slint";
 import { Card, Copy, Theme } from "theme.slint";
-import { ChallengeEntry } from "challenge-entry.slint";
+import { ProtectionUnlock, TimedProtection } from "protection.slint";
 
 export component OverrideSettings inherits ScrollView {
     in property <string> list-name;
@@ -71,93 +71,29 @@ export component OverrideSettings inherits ScrollView {
                 spacing: 10px;
                 Copy { text: "Lock override settings"; font-size: 16px; font-weight: 600; }
                 Copy { text: root.protection; color: root.locked ? #fbbf24 : Theme.muted; wrap: word-wrap; }
-                if !root.locked && !root.list-locked: VerticalLayout {
-                    spacing: 10px;
-                    HorizontalLayout {
-                        spacing: 10px;
-                        duration := LineEdit {
-                            width: 220px;
-                            text: "60";
-                            input-type: number;
-                            accessible-label: "Lock duration in minutes";
-                            placeholder-text: "Blank: until unlocked";
-                        }
-                        Copy { text: "minutes · leave blank to lock until unlocked"; color: Theme.muted; vertical-alignment: center; }
-                    }
-                    HorizontalLayout {
-                        spacing: 10px;
-                        method := ComboBox {
-                            width: 220px;
-                            model: ["Wait for expiry", "Password", "Typing challenge"];
-                            current-index: 0;
-                            accessible-label: "Unlock method";
-                        }
-                        if method.current-index == 1: LineEdit {
-                            input-type: password;
-                            text <=> fields.password;
-                            placeholder-text: "New password";
-                            accessible-label: "New password";
-                        }
-                        if method.current-index == 2: LineEdit {
-                            width: 150px;
-                            input-type: number;
-                            text <=> fields.length;
-                            accessible-label: "Challenge length";
-                        }
-                        if method.current-index == 2: Copy { text: "characters"; color: Theme.muted; vertical-alignment: center; }
-                    }
-                    HorizontalLayout {
-                        alignment: end;
-                        Button {
-                            text: "Lock override settings";
-                            enabled: (method.current-index != 0 || duration.text != "") && (method.current-index != 1 || fields.password != "");
-                            clicked => { root.protect(method.current-index, duration.text, fields.length, fields.password); fields.password = ""; }
-                        }
+                if !root.locked && !root.list-locked: TimedProtection {
+                    list-guards: false;
+                    action: "Lock override settings";
+                    protect(method, duration, length, password, uninstall, service, editing) => {
+                        root.protect(method, duration, length, password);
                     }
                 }
                 if root.unlockable && !root.unlocking: HorizontalLayout {
                     alignment: end;
                     Button { text: "Unlock for editing"; clicked => { root.start-unlock(); } }
                 }
-                if root.unlocking: VerticalLayout {
-                    spacing: 10px;
-                    if root.challenge != "": ScrollView {
-                        height: min(180px, challenge-copy.preferred-height + 8px);
-                        horizontal-scrollbar-policy: always-off;
-                        challenge-copy := Copy { text: root.challenge; font-family: "monospace"; wrap: char-wrap; width: parent.width - 14px; }
-                    }
-                    if root.challenge != "": ChallengeEntry {
-                        response: root.response;
-                        type-key(key) => { root.type-key(key); }
-                        accepted => { root.unlock(root.response); }
-                    }
-                    if root.challenge == "": LineEdit {
-                        text <=> fields.password;
-                        input-type: password;
-                        placeholder-text: "Unlock password";
-                        accessible-label: "Unlock password";
-                        accepted => { root.unlock(self.text); self.text = ""; }
-                    }
-                    HorizontalLayout {
-                        alignment: end;
-                        spacing: 8px;
-                        Button { text: "Cancel"; clicked => { fields.password = ""; root.cancel-unlock(); } }
-                        Button {
-                            text: "Unlock for editing";
-                            enabled: root.challenge == "" ? fields.password != "" : root.response == root.challenge;
-                            clicked => { root.unlock(root.challenge == "" ? fields.password : root.response); fields.password = ""; }
-                        }
-                    }
+                if root.unlocking: ProtectionUnlock {
+                    action: "Unlock for editing";
+                    challenge: root.challenge;
+                    response: root.response;
+                    type-key(key) => { root.type-key(key); }
+                    unlock(response) => { root.unlock(response); }
+                    cancel => { root.cancel-unlock(); }
                 }
                 if root.notice != "": Copy {
                     text: root.notice; color: #fbbf24; wrap: word-wrap; accessible-live-region: polite;
                 }
             }
         }
-    }
-    fields := Rectangle {
-        visible: false;
-        property <string> password;
-        property <string> length: "64";
     }
 }

@@ -2,6 +2,7 @@ import { AboutSlint, Button, ComboBox, LineEdit, ListView, ScrollView, TabWidget
 import "InterVariable.ttf";
 
 import { Theme, Card, Copy } from "theme.slint";
+import { ProtectionUnlock, TimedProtection } from "protection.slint";
 import { OverrideSettings } from "override-settings.slint";
 import { SchedulePage, ScheduleCell, ScheduleDay, ScheduleSpan } from "schedule.slint";
 export { ScheduleCell, ScheduleDay, ScheduleSpan }
@@ -165,6 +166,8 @@ export struct ListRow {
     enabled: bool,
     active: bool,
     restricted: bool,
+    lock-action: string,
+    can-change-lock: bool,
     has-hours: bool,
 }
 
@@ -175,6 +178,7 @@ component ListCard inherits Card {
     callback manage();
     callback schedule();
     callback allowances();
+    callback protection();
     callback toggle();
     callback remove();
     min-height: 76px;
@@ -206,6 +210,14 @@ component ListCard inherits Card {
             text: root.item.enabled ? "Disable" : "Enable";
             enabled: !root.item.enabled || !root.item.restricted;
             clicked => { root.toggle(); }
+        }
+        if root.item.lock-action != "": Button {
+            icon: root.item.lock-action == "Unlock" ? @image-url("lock-open.svg") : @image-url("lock.svg");
+            icon-size: 16px;
+            colorize-icon: true;
+            enabled: root.item.can-change-lock;
+            accessible-label: root.item.lock-action + (root.item.can-change-lock ? " " + root.item.title : "");
+            clicked => { root.protection(); }
         }
         Button {
             text: "Delete";
@@ -301,6 +313,17 @@ export component WebsitesWindow inherits Window {
     callback reset-allowance(string);
     callback delete-allowance(string);
     callback set-shared-allowance(int);
+
+    in property <int> protection-dialog;
+    in property <string> protection-title;
+    in property <string> protection-challenge;
+    in property <string> protection-response;
+    in property <string> protection-notice;
+    callback open-protection(string);
+    callback save-protection(int, string, string, string, bool, bool, bool);
+    callback type-protection-challenge(string);
+    callback unlock-protection(string);
+    callback close-protection();
 
     in property <bool> override-configured;
     in property <bool> override-enabled;
@@ -690,7 +713,52 @@ export component WebsitesWindow inherits Window {
                     cancel-unlock => { root.cancel-override-unlock(); }
                 }
                 if !root.about-open && root.page == 3 && root.selected < 0: Copy { text: "This block list no longer exists."; color: Theme.muted; }
-                if !root.about-open && root.confirmation == "" && root.page == 1: TabWidget {
+                if !root.about-open && root.page == 1 && root.protection-dialog != 0: ScrollView {
+                    vertical-stretch: 1;
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: self.visible-width;
+                    content-height: max(self.visible-height, protection-layout.preferred-height);
+                    protection-layout := HorizontalLayout {
+                        width: parent.width;
+                        height: self.preferred-height;
+                        alignment: center;
+                        Card {
+                            width: 478px;
+                            VerticalLayout {
+                                padding: 20px;
+                                spacing: 10px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Image {
+                                            width: 18px; height: 18px; colorize: #fbbf24;
+                                            source: root.protection-dialog == 1 ? @image-url("lock.svg") : @image-url("lock-open.svg");
+                                        }
+                                    }
+                                    Copy { text: root.protection-title; font-size: 19px; font-weight: 600; wrap: word-wrap; }
+                                }
+                                if root.protection-dialog == 1: TimedProtection {
+                                    protect(method, duration, length, password, uninstall, service, editing) => {
+                                        root.save-protection(method, duration, length, password, uninstall, service, editing);
+                                    }
+                                    cancel => { root.close-protection(); }
+                                }
+                                if root.protection-dialog == 2: ProtectionUnlock {
+                                    challenge: root.protection-challenge;
+                                    response: root.protection-response;
+                                    type-key(key) => { root.type-protection-challenge(key); }
+                                    unlock(response) => { root.unlock-protection(response); }
+                                    cancel => { root.close-protection(); }
+                                }
+                                if root.protection-notice != "": Copy {
+                                    text: root.protection-notice; color: #fbbf24; wrap: word-wrap; accessible-live-region: polite;
+                                }
+                            }
+                        }
+                    }
+                }
+                if !root.about-open && root.confirmation == "" && root.page == 1 && root.protection-dialog == 0: TabWidget {
                     vertical-stretch: 1;
                     current-index <=> root.block-lists-tab;
                     Tab {
@@ -727,7 +795,6 @@ export component WebsitesWindow inherits Window {
                                     spacing: 8px;
                                     Copy { text: "Selected list"; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 1; }
                                     Button { text: root.block-lists[root.selected].has-hours ? "Edit schedule" : "Set schedule"; clicked => { root.open-schedule(root.block-lists[root.selected].id); } }
-                                    Button { text: "Protection"; clicked => { root.open-classic(2); } }
                                     Button { text: "Intentional Override"; clicked => { root.open-override-settings(root.block-lists[root.selected].id); } }
                                 }
                             }
@@ -741,6 +808,7 @@ export component WebsitesWindow inherits Window {
                                     manage => { root.manage-list(entry.id); }
                                     schedule => { root.open-schedule(entry.id); }
                                     allowances => { root.open-allowances(entry.id); }
+                                    protection => { root.open-protection(entry.id); }
                                     toggle => { root.toggle-list(entry.id); }
                                     remove => { root.delete-list(entry.id); }
                                 }

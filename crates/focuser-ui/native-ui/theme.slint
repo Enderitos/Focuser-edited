@@ -19,3 +19,84 @@ export component Copy inherits Text {
     color: Theme.ink;
     font-size: 14px;
 }
+
+export component ActionButton inherits Rectangle {
+    in property <string> label;
+    in property <string> hint: label;
+    in property <image> icon;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    in property <bool> primary;
+    in property <bool> outlined;
+    in property <bool> accepts-pointer: true;
+    out property <bool> hovered: pointer.has-hover;
+    callback clicked;
+    border-radius: 6px;
+    border-color: keys.has-focus ? Theme.violet : Theme.border;
+    border-width: keys.has-focus ? 2px : root.outlined ? 1px : 0px;
+    background: root.primary ? (!root.enabled ? #4d3580 : pointer.has-hover ? #9d76ff : Theme.violet)
+        : root.selected ? #1c1c27 : pointer.has-hover ? #252533 : root.outlined ? Theme.card : transparent;
+    in property <length> control-height: 32px;
+    min-height: root.control-height;
+    preferred-height: root.control-height;
+    forward-focus: keys;
+    accessible-role: button;
+    accessible-label: hint;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.Space) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    pointer := TouchArea {
+        enabled: root.enabled && root.accepts-pointer;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { keys.focus(); root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        spacing: 6px;
+        alignment: center;
+        if root.icon != @image-url(""): Image {
+            source: root.icon;
+            width: 14px;
+            height: 14px;
+            y: (parent.height - self.height) / 2;
+            colorize: root.enabled ? Theme.ink : Theme.muted;
+        }
+        Copy {
+            text: root.label;
+            font-size: 13px;
+            font-weight: 500;
+            color: root.enabled ? Theme.ink : Theme.muted;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component Toggle inherits ActionButton {
+    in property <bool> checked;
+    width: 32px;
+    height: 20px;
+    control-height: 20px;
+    border-radius: 10px;
+    background: !root.enabled ? #282735 : root.checked ? Theme.violet : #2e2e3f;
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: checked;
+    Rectangle {
+        width: 14px;
+        height: 14px;
+        x: root.checked ? 15px : 3px;
+        y: 3px;
+        border-radius: 7px;
+        background: root.enabled ? Theme.ink : #6e6e88;
+    }
+}

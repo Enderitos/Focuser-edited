@@ -1,19 +1,27 @@
 //! On-demand schedule, allowance and protection forms. The command engine owns policy.
 use super::{ACTION, AppState, CLASS, CLOSE, append, read_text, selection, send, set_text};
 use chrono::{NaiveTime, Weekday};
-use focuser_app::{Command, CommandResult, command::LockSetup, execute};
+#[cfg(not(feature = "native-slint"))]
+use focuser_app::command::LockSetup;
+use focuser_app::{Command, CommandResult, execute};
+#[cfg(not(feature = "native-slint"))]
+use focuser_common::types::{Lock, ScheduledLockState};
 use focuser_common::{
     allowance::{AllowanceMatch, AllowanceStatus},
-    types::{BlockList, EntityId, Lock, ScheduledLockState, TimeSlot},
+    types::{BlockList, EntityId, TimeSlot},
+};
+#[cfg(not(feature = "native-slint"))]
+use windows::Win32::UI::{
+    Controls::EM_SETPASSWORDCHAR,
+    Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_INSERT, VK_SHIFT},
+    Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
 };
 use windows::{
     Win32::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Controls::{EM_SETLIMITTEXT, EM_SETPASSWORDCHAR},
-            Input::KeyboardAndMouse::{EnableWindow, GetKeyState, VK_CONTROL, VK_INSERT, VK_SHIFT},
-            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+            Controls::EM_SETLIMITTEXT, Input::KeyboardAndMouse::EnableWindow,
             WindowsAndMessaging::*,
         },
     },
@@ -28,25 +36,40 @@ const UPDATE: usize = 204;
 const DELETE: usize = 205;
 const RESET: usize = 206;
 const REFRESH: usize = 207;
+#[cfg(not(feature = "native-slint"))]
 const PROTECT: usize = 208;
+#[cfg(not(feature = "native-slint"))]
 const REMOVE_RECURRING: usize = 209;
+#[cfg(not(feature = "native-slint"))]
 const RELOCK: usize = 210;
+#[cfg(not(feature = "native-slint"))]
 const CHALLENGE: usize = 211;
+#[cfg(not(feature = "native-slint"))]
 const UNLOCK: usize = 212;
 const DAILY_SELECT: usize = 220;
+#[cfg(not(feature = "native-slint"))]
 const LOCK_SCOPE: usize = 221;
 
 pub(super) fn is_button(id: usize) -> bool {
-    (SAVE_SCHEDULE..=UNLOCK).contains(&id)
+    #[cfg(not(feature = "native-slint"))]
+    if (PROTECT..=UNLOCK).contains(&id) {
+        return true;
+    }
+    (SAVE_SCHEDULE..=REFRESH).contains(&id)
 }
 
 pub(super) fn is_selection(id: usize) -> bool {
-    matches!(id, DAILY_SELECT | LOCK_SCOPE)
+    #[cfg(not(feature = "native-slint"))]
+    if id == LOCK_SCOPE {
+        return true;
+    }
+    id == DAILY_SELECT
 }
 
 pub(super) enum PolicyKind {
     Schedule,
     Allowances,
+    #[cfg(not(feature = "native-slint"))]
     Protection,
 }
 
@@ -61,6 +84,7 @@ pub(super) struct PolicyWindow {
 enum Form {
     Schedule(HWND),
     Allowances(AllowanceForm),
+    #[cfg(not(feature = "native-slint"))]
     Protection(ProtectionForm),
 }
 
@@ -75,6 +99,7 @@ struct AllowanceForm {
     snapshot: Vec<AllowanceStatus>,
 }
 
+#[cfg(not(feature = "native-slint"))]
 struct ProtectionForm {
     scope: HWND,
     method: HWND,
@@ -97,6 +122,7 @@ impl PolicyWindow {
         let title = match kind {
             PolicyKind::Schedule => "Weekly schedule",
             PolicyKind::Allowances => "Website allowances",
+            #[cfg(not(feature = "native-slint"))]
             PolicyKind::Protection => "Website protection",
         };
         anyhow::ensure!(
@@ -155,6 +181,7 @@ impl PolicyWindow {
                 PolicyKind::Allowances => {
                     Form::Allowances(AllowanceForm::build(&build, selected.as_ref())?)
                 }
+                #[cfg(not(feature = "native-slint"))]
                 PolicyKind::Protection => Form::Protection(ProtectionForm::build(&build)?),
             };
             let status = build.label("", (16, 427, 610, 52))?;
@@ -194,7 +221,6 @@ impl PolicyWindow {
             && matches!(
                 (&self.form, page),
                 (Form::Schedule(_), ClassicPage::Schedule)
-                    | (Form::Protection(_), ClassicPage::Protection)
             )
     }
 
@@ -259,6 +285,7 @@ impl PolicyWindow {
         match &mut self.form {
             Form::Schedule(_) => {}
             Form::Allowances(form) => form.reload(state, self.list_id, preferred)?,
+            #[cfg(not(feature = "native-slint"))]
             Form::Protection(form) => {
                 if let Some(id) = self.list_id {
                     form.render(&read_list(state, id)?);
@@ -289,6 +316,7 @@ impl PolicyWindow {
                 Ok(Some("Schedule saved."))
             }
             Form::Allowances(form) => form.apply(state, list_id, action),
+            #[cfg(not(feature = "native-slint"))]
             Form::Protection(form) => form.apply(state, required_list(list_id)?, action),
             _ => Ok(None),
         }
@@ -363,6 +391,7 @@ fn parse_time(value: &str) -> Option<NaiveTime> {
         .ok()
 }
 
+#[cfg(not(feature = "native-slint"))]
 fn optional_number(text: &str, name: &str) -> anyhow::Result<Option<u32>> {
     if text.trim().is_empty() {
         Ok(None)
@@ -471,6 +500,7 @@ impl Controls {
         Ok(edit)
     }
 
+    #[cfg(not(feature = "native-slint"))]
     fn combo(&self, rect: Rect, id: usize, choices: &[&str]) -> anyhow::Result<HWND> {
         let combo = self.child(
             w!("COMBOBOX"),
@@ -496,6 +526,7 @@ fn check(control: HWND, value: bool) {
 }
 
 mod allowances;
+#[cfg(not(feature = "native-slint"))]
 mod protection;
 #[cfg(test)]
 mod tests;

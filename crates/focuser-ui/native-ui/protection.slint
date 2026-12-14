@@ -1,0 +1,211 @@
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { ActionButton, Copy, Theme, Toggle } from "theme.slint";
+import { ChallengeEntry } from "challenge-entry.slint";
+
+component MethodChoice inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    callback choose();
+    forward-focus: keys;
+    min-height: 38px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: keys.has-focus || selected ? Theme.violet : Theme.border;
+    background: selected ? #28203d : pointer.has-hover ? #20202a : transparent;
+    accessible-role: radio-button;
+    accessible-label: label;
+    accessible-checkable: true;
+    accessible-checked: selected;
+    accessible-action-default => { root.choose(); }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.Space) {
+                root.choose();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    pointer := TouchArea { clicked => { keys.focus(); root.choose(); } }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 12px;
+                height: 12px;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: root.selected ? Theme.violet : Theme.muted;
+                background: root.selected ? Theme.violet : transparent;
+            }
+        }
+        Copy { text: root.label; vertical-alignment: center; horizontal-stretch: 1; }
+        @children
+    }
+}
+
+export component UnlockMethod inherits VerticalLayout {
+    in-out property <int> method: 2;
+    in-out property <string> length: "16";
+    out property <string> password: password-draft;
+    out property <bool> ready: method == 0 ? length != ""
+        : method != 1 || (password-draft != "" && password-draft == confirmation-draft);
+    private property <string> password-draft;
+    private property <string> confirmation-draft;
+    public function clear-password() { password-draft = ""; confirmation-draft = ""; }
+
+    spacing: 6px;
+    Copy { text: "How can you unlock early?"; }
+    MethodChoice {
+        label: "Type random text";
+        selected: root.method == 0;
+        choose => { root.method = 0; }
+        if root.method == 0: VerticalLayout {
+            alignment: center;
+            LineEdit {
+                width: 70px; input-type: number; text <=> root.length;
+                accessible-label: "Random text length";
+            }
+        }
+        if root.method == 0: Copy { text: "characters"; color: Theme.muted; vertical-alignment: center; font-size: 12px; }
+    }
+    MethodChoice { label: "Password"; selected: root.method == 1; choose => { root.method = 1; } }
+    MethodChoice { label: "None — wait it out"; selected: root.method == 2; choose => { root.method = 2; } }
+    if root.method == 1: HorizontalLayout {
+        spacing: 8px;
+        LineEdit {
+            text <=> root.password-draft; input-type: InputType.password;
+            placeholder-text: "Password"; accessible-label: "Password";
+        }
+        LineEdit {
+            text <=> root.confirmation-draft; input-type: InputType.password;
+            placeholder-text: "Confirm password"; accessible-label: "Confirm password";
+        }
+    }
+    Copy {
+        text: root.method == 0 ? "Retype a freshly generated string later to end the lock early."
+            : root.method == 2 ? "Wait until protection expires to unlock."
+            : root.confirmation-draft != "" && !root.ready ? "The passwords must match."
+            : "Enter this password later to end the lock early.";
+        color: Theme.muted; font-size: 12px; wrap: word-wrap;
+    }
+}
+
+component ProtectionGuard inherits HorizontalLayout {
+    in property <string> label;
+    in-out property <bool> checked;
+    spacing: 8px;
+    Toggle {
+        checked <=> root.checked;
+        hint: root.label;
+        clicked => { root.checked = !root.checked; }
+    }
+    Copy { text: root.label; color: Theme.muted; vertical-alignment: center; }
+    Rectangle { horizontal-stretch: 1; }
+}
+
+export component TimedProtection inherits VerticalLayout {
+    in property <bool> list-guards: true;
+    in property <string> action: "Lock";
+    callback protect(int, string, string, string, bool, bool, bool);
+    callback cancel;
+    private property <bool> guard-uninstall: true;
+    private property <bool> guard-service: true;
+    private property <bool> guard-editing: true;
+    spacing: 8px;
+
+    HorizontalLayout {
+        spacing: 8px;
+        Copy { text: "Lock for"; color: Theme.muted; vertical-alignment: center; }
+        minutes := LineEdit {
+            width: 87px; input-type: number; text: "60";
+            enabled: !until-unlocked.checked;
+            accessible-label: "Lock duration in minutes";
+        }
+        Copy { text: "min"; color: Theme.muted; vertical-alignment: center; }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    until-unlocked := ProtectionGuard { label: "Until I unlock it"; }
+    if until-unlocked.checked: Copy {
+        text: "Choose a password or random text to end the lock.";
+        color: Theme.muted; font-size: 12px; wrap: word-wrap;
+    }
+    if root.list-guards: ProtectionGuard { label: "Block uninstalling"; checked <=> root.guard-uninstall; }
+    if root.list-guards: ProtectionGuard { label: "Block stopping the service"; checked <=> root.guard-service; }
+    if root.list-guards: ProtectionGuard { label: "Block editing the list"; checked <=> root.guard-editing; }
+    method := UnlockMethod {}
+    HorizontalLayout {
+        alignment: end; spacing: 8px;
+        if root.list-guards: ActionButton { label: "Cancel"; clicked => { root.cancel(); } }
+        ActionButton {
+            primary: true;
+            label: root.list-guards ? (until-unlocked.checked ? "Lock until unlocked" : "Lock for \{minutes.text} min") : root.action;
+            enabled: method.ready && (until-unlocked.checked ? method.method != 2 : minutes.text != "");
+            clicked => {
+                root.protect(method.method, until-unlocked.checked ? "" : minutes.text, method.length, method.password,
+                    root.guard-uninstall, root.guard-service, root.guard-editing);
+                method.clear-password();
+            }
+        }
+    }
+}
+
+export component ProtectionUnlock inherits VerticalLayout {
+    in property <string> challenge;
+    in property <string> response;
+    in property <string> action: "Unlock";
+    callback type-key(string);
+    callback unlock(string);
+    callback cancel;
+    spacing: 8px;
+
+    function submit() {
+        if (root.challenge != "" && root.response == root.challenge) {
+            root.unlock(root.response);
+        } else if (root.challenge == "" && password.text != "") {
+            root.unlock(password.text);
+            password.text = "";
+        }
+    }
+    if root.challenge != "": Copy {
+        text: "Type the random text exactly as shown.";
+        color: Theme.muted; wrap: word-wrap;
+    }
+    if root.challenge != "": ScrollView {
+        height: min(160px, challenge-copy.preferred-height + 8px);
+        horizontal-scrollbar-policy: always-off;
+        challenge-copy := Copy {
+            text: root.challenge; font-family: "monospace"; wrap: char-wrap;
+            width: max(0px, parent.width - 14px);
+        }
+    }
+    if root.challenge != "": Copy {
+        text: "\{root.response.character-count} of \{root.challenge.character-count} characters entered";
+        color: Theme.muted; font-size: 12px;
+    }
+    if root.challenge != "": ChallengeEntry {
+        response: root.response;
+        type-key(key) => { root.type-key(key); }
+        accepted => { root.submit(); }
+    }
+    password := LineEdit {
+        visible: root.challenge == "";
+        enabled: root.challenge == "";
+        height: root.challenge == "" ? self.preferred-height : 0px;
+        input-type: InputType.password; placeholder-text: "Password"; accessible-label: "Unlock password";
+        init => { if (self.enabled) { self.focus(); } }
+        accepted => { root.submit(); }
+    }
+    HorizontalLayout {
+        alignment: end; spacing: 8px;
+        ActionButton { label: "Cancel"; clicked => { password.text = ""; root.cancel(); } }
+        ActionButton {
+            label: root.action; primary: true;
+            enabled: root.challenge == "" ? password.text != "" : root.response == root.challenge;
+            clicked => { root.submit(); }
+        }
+    }
+}

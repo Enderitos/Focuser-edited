@@ -3,6 +3,8 @@
 mod allowances;
 #[path = "slint_pages/override_settings.rs"]
 mod override_settings;
+#[path = "slint_pages/protection.rs"]
+mod protection;
 #[path = "slint_pages/schedule.rs"]
 mod schedule;
 use super::{ClassicRequest, ListRow, RuleRow, WebsitesWindow};
@@ -58,6 +60,34 @@ pub(super) fn bind(
         }};
     }
     page.borrow().allowances.bind_model(view);
+    on!(on_open_protection, |page, view, id| {
+        page.open_protection(&view, &id);
+    });
+    on!(on_save_protection, |page,
+                             view,
+                             method,
+                             duration,
+                             length,
+                             password,
+                             uninstall,
+                             service,
+                             editing| {
+        page.save_protection(
+            &view,
+            &duration,
+            protection::lock_setup(method, &length, &password),
+            [uninstall, service, editing],
+        );
+    });
+    on!(on_type_protection_challenge, |page, view, key| {
+        page.type_protection_challenge(&view, &key);
+    });
+    on!(on_unlock_protection, |page, view, response| {
+        page.unlock_protection(&view, &response);
+    });
+    on!(on_close_protection, |page, view| {
+        page.close_protection(&view);
+    });
     on!(on_open_allowances, |page, view, id| {
         page.open_allowances(&view, &id);
     });
@@ -504,7 +534,6 @@ pub(super) fn bind(
             let page = page.borrow();
             let classic = match kind {
                 0 => ClassicPage::Schedule,
-                2 => ClassicPage::Protection,
                 _ => return,
             };
             if let Some(id) = page.selected {
@@ -555,6 +584,7 @@ impl Page {
             }
         }
         if !self.lists.iter().any(|list| Some(list.id) == self.selected) {
+            self.close_protection(view);
             self.selected = self.lists.first().map(|list| list.id);
         }
         if let Ok(CommandResult::ProtectionStatus(status)) =
@@ -607,6 +637,7 @@ impl Page {
     fn cancel(&mut self, view: &WebsitesWindow) {
         self.pending = None;
         self.schedule.paint = None;
+        self.close_protection(view);
         self.close_schedule_dialog(view);
         self.close_override_unlock(view);
         view.set_confirmation("".into());
@@ -756,6 +787,15 @@ impl Page {
                     } else {
                         String::new()
                     };
+                    let (lock_action, can_change_lock) = if !list.has_active_protection() {
+                        ("Lock", true)
+                    } else if list.manual_protection().is_none() {
+                        ("", false)
+                    } else if list.effective_lock().is_some() {
+                        ("Unlock", true)
+                    } else {
+                        ("Locked until expiry", false)
+                    };
                     ListRow {
                         id: list.id.to_string().into(),
                         title: list.name.as_str().into(),
@@ -764,6 +804,8 @@ impl Page {
                         protection: protection.into(),
                         restricted: lock.is_some() || scheduled || focus,
                         has_hours: schedule::ending_hours(list),
+                        lock_action: lock_action.into(),
+                        can_change_lock,
                         counts: format!(
                             "{} sites · {} apps · {} exceptions",
                             list.websites.len(),
@@ -825,6 +867,90 @@ mod tests {
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
             Ok(MinimalSoftwareWindow::new(Default::default()))
         }
+    }
+
+    #[test]
+    fn block_list_protection_uses_native_lock_methods_and_guards() {
+        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        let state = Arc::new(AppState::new_headless(
+            BlockEngine::new(Database::open_in_memory().unwrap()).unwrap(),
+        ));
+        let view = WebsitesWindow::new().unwrap();
+        let (sender, receiver) = mpsc::channel();
+        bind(&view, Arc::clone(&state), sender).unwrap();
+        view.set_page(1);
+        view.invoke_create_list("Focus".into());
+        let id = view.get_block_lists().row_data(0).unwrap().id;
+        view.invoke_open_protection(id.clone());
+        assert_eq!(view.get_protection_dialog(), 1);
+        assert!(receiver.try_recv().is_err());
+
+        view.invoke_save_protection(2, "".into(), "16".into(), "".into(), true, true, true);
+        assert_eq!(view.get_protection_dialog(), 1);
+        assert!(!view.get_protection_notice().is_empty());
+        view.invoke_save_protection(
+            1,
+            "".into(),
+            "16".into(),
+            "secret".into(),
+            false,
+            true,
+            true,
+        );
+        assert_eq!(view.get_protection_dialog(), 0);
+        assert_eq!(
+            view.get_block_lists().row_data(0).unwrap().lock_action,
+            "Unlock"
+        );
+        let CommandResult::ProtectionStatus(locks) =
+            execute(&state, Command::GetProtectionStatus).unwrap()
+        else {
+            panic!("expected protection status");
+        };
+        assert_eq!(locks.len(), 1);
+        assert!(!locks[0].prevent_uninstall);
+        assert!(locks[0].prevent_service_stop);
+        assert!(locks[0].prevent_modification);
+        assert_eq!(locks[0].remaining_seconds, None);
+
+        view.invoke_open_protection(id.clone());
+        view.invoke_unlock_protection("wrong".into());
+        assert_eq!(view.get_protection_dialog(), 2);
+        assert!(!view.get_protection_notice().is_empty());
+        view.invoke_open_allowances(id.clone());
+        assert!(view.get_allowances_locked());
+        assert_eq!(view.get_protection_dialog(), 0);
+        view.set_block_lists_tab(0);
+        view.invoke_open_protection(id.clone());
+        view.invoke_unlock_protection("secret".into());
+        assert_eq!(
+            view.get_block_lists().row_data(0).unwrap().lock_action,
+            "Lock"
+        );
+
+        view.invoke_open_protection(id.clone());
+        view.invoke_save_protection(0, "60".into(), "8".into(), "".into(), true, true, true);
+        view.invoke_open_protection(id.clone());
+        let challenge = view.get_protection_challenge();
+        assert_eq!(challenge.len(), 8);
+        view.invoke_type_protection_challenge(challenge.clone());
+        assert!(view.get_protection_response().is_empty());
+        for key in challenge.chars() {
+            view.invoke_type_protection_challenge(key.to_string().into());
+        }
+        view.invoke_unlock_protection(view.get_protection_response());
+        assert_eq!(
+            view.get_block_lists().row_data(0).unwrap().lock_action,
+            "Lock"
+        );
+
+        view.invoke_open_protection(id.clone());
+        view.invoke_save_protection(2, "60".into(), "16".into(), "".into(), true, true, true);
+        assert_eq!(
+            view.get_block_lists().row_data(0).unwrap().lock_action,
+            "Locked until expiry"
+        );
+        assert!(!view.get_block_lists().row_data(0).unwrap().can_change_lock);
     }
 
     #[test]
@@ -1152,7 +1278,7 @@ mod tests {
         assert!(receiver.try_recv().is_err());
         view.invoke_save_override_settings(true, "Why?".into(), "Reading".into());
         assert!(view.get_override_enabled());
-        view.invoke_protect_override_settings(2, "".into(), "8".into(), "".into());
+        view.invoke_protect_override_settings(0, "".into(), "8".into(), "".into());
         assert!(view.get_override_locked());
         view.invoke_save_override_settings(false, "Changed?".into(), "".into());
         assert!(view.get_failed());
@@ -1280,15 +1406,10 @@ mod tests {
 
         view.invoke_open_classic(1);
         assert!(receiver.try_recv().is_err());
-        for index in [0, 2] {
-            view.invoke_open_classic(index);
-            let (id, page) = receiver.try_recv().unwrap();
-            assert_eq!(id.to_string(), second.id.as_str());
-            assert!(matches!(
-                (index, page),
-                (0, ClassicPage::Schedule) | (2, ClassicPage::Protection)
-            ));
-        }
+        view.invoke_open_classic(0);
+        let (id, page) = receiver.try_recv().unwrap();
+        assert_eq!(id.to_string(), second.id.as_str());
+        assert!(matches!(page, ClassicPage::Schedule));
         view.invoke_toggle_list(second.id.clone());
         assert!(!view.get_block_lists().row_data(selected).unwrap().enabled);
         view.invoke_toggle_list(second.id.clone());

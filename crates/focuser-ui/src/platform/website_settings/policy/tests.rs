@@ -1,6 +1,7 @@
+#[cfg(not(feature = "native-slint"))]
+use super::protection::LockScope;
 use super::{
     allowances::{daily_command, shared_command},
-    protection::LockScope,
     *,
 };
 use focuser_app::CommandError;
@@ -75,8 +76,27 @@ fn engine_refuses_locked_schedule_allowance_and_protection_edits() {
     )
     .unwrap();
     execute(&state, shared_command(id, "15").unwrap()).unwrap();
-    execute(&state, LockScope::Scheduled.protect(id, None, None)).unwrap();
-    execute(&state, LockScope::List.protect(id, Some(60), None)).unwrap();
+    execute(
+        &state,
+        Command::ConfigureScheduledProtection {
+            list_id: id,
+            enabled: true,
+            lock: None,
+        },
+    )
+    .unwrap();
+    execute(
+        &state,
+        Command::EnableProtection {
+            list_id: id,
+            duration_minutes: Some(60),
+            lock: None,
+            prevent_uninstall: true,
+            prevent_service_stop: true,
+            prevent_modification: true,
+        },
+    )
+    .unwrap();
 
     for command in [
         schedule_command(id, "Tue 10:00 11:00", false).unwrap(),

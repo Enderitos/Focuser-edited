@@ -4,7 +4,6 @@ use super::*;
 pub(super) enum LockScope {
     List,
     Scheduled,
-    #[cfg(not(feature = "native-slint"))]
     Override,
 }
 
@@ -13,7 +12,6 @@ impl LockScope {
         match selection(control, CB_GETCURSEL) {
             Some(0) => Ok(Self::List),
             Some(1) => Ok(Self::Scheduled),
-            #[cfg(not(feature = "native-slint"))]
             Some(2) => Ok(Self::Override),
             _ => anyhow::bail!("Choose a protection scope."),
         }
@@ -39,7 +37,6 @@ impl LockScope {
                 enabled: true,
                 lock,
             },
-            #[cfg(not(feature = "native-slint"))]
             Self::Override => Command::ProtectIntentionalOverride {
                 list_id,
                 duration_minutes,
@@ -49,7 +46,6 @@ impl LockScope {
     }
 
     pub(super) fn challenge(self, list_id: EntityId) -> Command {
-        #[cfg(not(feature = "native-slint"))]
         if self == Self::Override {
             return Command::RequestIntentionalOverrideUnlockChallenge { list_id };
         }
@@ -57,7 +53,6 @@ impl LockScope {
     }
 
     pub(super) fn unlock(self, list_id: EntityId, response: String) -> Command {
-        #[cfg(not(feature = "native-slint"))]
         if self == Self::Override {
             return Command::UnlockIntentionalOverride { list_id, response };
         }
@@ -109,7 +104,6 @@ impl LockScope {
                     |p| format!("{summary} ({})", method(p.lock.as_ref())),
                 )
             }
-            #[cfg(not(feature = "native-slint"))]
             Self::Override => list
                 .intentional_override_protection
                 .as_ref()
@@ -131,7 +125,6 @@ impl ProtectionForm {
             &[
                 "Block list (manual)",
                 "Scheduled blocks",
-                #[cfg(not(feature = "native-slint"))]
                 "Intentional Override settings",
             ],
         )?;

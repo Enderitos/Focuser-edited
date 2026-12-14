@@ -2,7 +2,7 @@
 
 Build with `cargo build --locked --release --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint`. Left-click the tray icon or choose **Websites preview** in the tray menu to open or focus modern Websites. **Manage websites** still opens the classic editor. The preview opens on demand and drops its window, models and callbacks on close. One Slint thread and its event loop can remain parked until Quit. The closed-window cost of backend caches still needs measurement.
 
-Websites has tabs for blocked rules, exceptions and bulk import, plus type filters and starter lists. Block Lists supports list creation, selection, enable and disable, and confirmed deletion. Open the **Allowances** tab in Block Lists for daily allowances. The Allowances action on a block list also shows that list’s shared budget and scheduled usage. Protection opens the classic controls. Dimmed sidebar items show pages awaiting migration. Refresh reloads the engine view after classic or external changes.
+Websites has tabs for blocked rules, exceptions and bulk import, plus type filters and starter lists. Block Lists supports list creation, selection, enable and disable, and confirmed deletion. Open the **Allowances** tab in Block Lists for daily allowances. The Allowances action on a block list also shows that list’s shared budget and scheduled usage. Use the lock icon on a block list to manage manual protection. Scheduled protection is managed in Schedule. Intentional Override settings can be protected separately. Dimmed sidebar items show pages awaiting migration. Refresh reloads the engine view after classic or external changes.
 
 ## Assets and licensing
 

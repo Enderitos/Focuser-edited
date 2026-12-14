@@ -1,6 +1,6 @@
 //! Per-list override configuration and its independent native protection.
-use super::{Page, WebsitesWindow, feedback};
-use focuser_app::{Command, CommandResult, command::LockSetup, execute};
+use super::{Page, WebsitesWindow, feedback, protection};
+use focuser_app::{Command, CommandResult, execute};
 use focuser_common::types::Lock;
 
 impl Page {
@@ -52,37 +52,18 @@ impl Page {
         password: &str,
     ) {
         let Some(list_id) = self.selected else { return };
-        let duration_minutes = match duration.trim() {
-            "" => None,
-            duration => match duration.parse::<u32>() {
-                Ok(minutes) => Some(minutes),
-                Err(_) => {
-                    feedback(
-                        view,
-                        "Enter a whole number of minutes or leave the duration blank.",
-                        true,
-                    );
-                    return;
-                }
-            },
+        let setup = || -> anyhow::Result<_> {
+            Ok((
+                protection::duration_minutes(duration)?,
+                protection::lock_setup(method, length, password)?,
+            ))
         };
-        let lock = match method {
-            0 => None,
-            1 => Some(LockSetup::Password {
-                password: password.into(),
-            }),
-            2 => {
-                let Ok(length) = length.parse::<u32>() else {
-                    feedback(
-                        view,
-                        "Enter the typing challenge length in characters.",
-                        true,
-                    );
-                    return;
-                };
-                Some(LockSetup::RandomText { length })
+        let (duration_minutes, lock) = match setup() {
+            Ok(setup) => setup,
+            Err(error) => {
+                feedback(view, &error.to_string(), true);
+                return;
             }
-            _ => return,
         };
         self.apply(
             view,

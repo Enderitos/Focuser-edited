@@ -21,7 +21,6 @@ use policy::{PolicyKind, PolicyWindow};
 #[cfg(feature = "native-slint")]
 pub(super) enum ClassicPage {
     Schedule,
-    Protection,
 }
 
 const CLASS: PCWSTR = w!("FocuserNativeWebsiteSettings");
@@ -36,7 +35,18 @@ const SAVE_OVERRIDE: usize = 105;
 const RELOAD: usize = 106;
 const SCHEDULE: usize = 107;
 const ALLOWANCES: usize = 108;
+#[cfg(not(feature = "native-slint"))]
 const PROTECTION: usize = 109;
+fn policy_kind(action: usize) -> Option<PolicyKind> {
+    match action {
+        SCHEDULE => Some(PolicyKind::Schedule),
+        ALLOWANCES if !cfg!(feature = "native-slint") => Some(PolicyKind::Allowances),
+        #[cfg(not(feature = "native-slint"))]
+        PROTECTION => Some(PolicyKind::Protection),
+        _ => None,
+    }
+}
+
 const INPUT_LIMIT: usize = 2048;
 type RuleConstructor = fn(String) -> WebsiteMatchType;
 
@@ -202,6 +212,7 @@ impl WebsiteWindow {
                 button(w!("Schedule…"), (16, 501, 150, 26), SCHEDULE)?;
                 #[cfg(not(feature = "native-slint"))]
                 button(w!("Allowances…"), (176, 501, 150, 26), ALLOWANCES)?;
+                #[cfg(not(feature = "native-slint"))]
                 button(w!("Protection…"), (336, 501, 150, 26), PROTECTION)?;
                 let status = label(w!(""), (16, 545, 621, 38))?;
 
@@ -270,7 +281,6 @@ impl WebsiteWindow {
         }
         let action = match page {
             ClassicPage::Schedule => SCHEDULE,
-            ClassicPage::Protection => PROTECTION,
         };
         if let Err(error) = self.apply(state, action) {
             set_text(self.status, &error);
@@ -468,18 +478,11 @@ impl WebsiteWindow {
                 set_text(self.list_name, "");
                 self.reload(state, response.as_block_list().map(|list| list.id));
             }
-            action
-                if matches!(action, SCHEDULE | PROTECTION)
-                    || (!cfg!(feature = "native-slint") && action == ALLOWANCES) =>
-            {
+            action if policy_kind(action).is_some() => {
                 if let Some(policy) = &self.policy {
                     policy.focus();
                 } else {
-                    let kind = match action {
-                        SCHEDULE => PolicyKind::Schedule,
-                        ALLOWANCES => PolicyKind::Allowances,
-                        _ => PolicyKind::Protection,
-                    };
+                    let kind = policy_kind(action).ok_or_else(|| "Unknown policy.".to_owned())?;
                     self.policy = Some(
                         PolicyWindow::open(self.window, state, current, kind)
                             .map_err(|error| error.to_string())?,
@@ -608,10 +611,8 @@ unsafe extern "system" fn window_proc(
             ACTION
         }
         WM_COMMAND
-            if (matches!(
-                id,
-                CREATE | TOGGLE | ADD | REMOVE | SAVE_OVERRIDE | RELOAD | SCHEDULE | PROTECTION
-            ) || (!cfg!(feature = "native-slint") && id == ALLOWANCES)
+            if (matches!(id, CREATE | TOGGLE | ADD | REMOVE | SAVE_OVERRIDE | RELOAD)
+                || policy_kind(id).is_some()
                 || policy::is_button(id))
                 && notification == BN_CLICKED as usize =>
         {

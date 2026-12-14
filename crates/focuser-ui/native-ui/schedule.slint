@@ -1,91 +1,12 @@
 import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
-import { Card, Copy, Theme } from "theme.slint";
-import { ChallengeEntry } from "challenge-entry.slint";
+import { ActionButton as ScheduleButton, Card, Copy, Theme, Toggle } from "theme.slint";
+import { ProtectionUnlock, UnlockMethod } from "protection.slint";
+
+export { ScheduleButton, Toggle }
 
 export struct ScheduleSpan { offset: float, coverage: float }
 export struct ScheduleCell { parts: [ScheduleSpan], label: string, on: bool }
 export struct ScheduleDay { name: string, duration: string, count: int, hours: string }
-
-export component ScheduleButton inherits Rectangle {
-    in property <string> label;
-    in property <string> hint: label;
-    in property <image> icon;
-    in property <bool> selected;
-    in property <bool> enabled: true;
-    in property <bool> primary;
-    in property <bool> outlined;
-    in property <bool> accepts-pointer: true;
-    out property <bool> hovered: pointer.has-hover;
-    callback clicked;
-    border-radius: 6px;
-    border-color: keys.has-focus ? Theme.violet : Theme.border;
-    border-width: keys.has-focus ? 2px : root.outlined ? 1px : 0px;
-    background: root.primary ? (!root.enabled ? #4d3580 : pointer.has-hover ? #9d76ff : Theme.violet)
-        : root.selected ? #1c1c27 : pointer.has-hover ? #252533 : root.outlined ? Theme.card : transparent;
-    in property <length> control-height: 32px;
-    min-height: root.control-height;
-    preferred-height: root.control-height;
-    forward-focus: keys;
-    accessible-role: button;
-    accessible-label: hint;
-    accessible-enabled: enabled;
-    accessible-action-default => { if (root.enabled) { root.clicked(); } }
-    keys := FocusScope {
-        enabled: root.enabled;
-        key-pressed(event) => {
-            if (event.text == Key.Return || event.text == Key.Space) {
-                root.clicked();
-                return accept;
-            }
-            return reject;
-        }
-    }
-    pointer := TouchArea {
-        enabled: root.enabled && root.accepts-pointer;
-        mouse-cursor: MouseCursor.pointer;
-        clicked => { keys.focus(); root.clicked(); }
-    }
-    HorizontalLayout {
-        padding-left: 11px;
-        padding-right: 11px;
-        spacing: 6px;
-        alignment: center;
-        if root.icon != @image-url(""): Image {
-            source: root.icon;
-            width: 14px;
-            height: 14px;
-            y: (parent.height - self.height) / 2;
-            colorize: root.enabled ? Theme.ink : Theme.muted;
-        }
-        Copy {
-            text: root.label;
-            font-size: 13px;
-            font-weight: 500;
-            color: root.enabled ? Theme.ink : Theme.muted;
-            vertical-alignment: center;
-        }
-    }
-}
-
-export component Toggle inherits ScheduleButton {
-    in property <bool> checked;
-    width: 32px;
-    height: 20px;
-    control-height: 20px;
-    border-radius: 10px;
-    background: !root.enabled ? #282735 : root.checked ? Theme.violet : #2e2e3f;
-    accessible-role: switch;
-    accessible-checkable: true;
-    accessible-checked: checked;
-    Rectangle {
-        width: 14px;
-        height: 14px;
-        x: root.checked ? 15px : 3px;
-        y: 3px;
-        border-radius: 7px;
-        background: root.enabled ? Theme.ink : #6e6e88;
-    }
-}
 
 component WeekGrid inherits Rectangle {
     in property <[ScheduleCell]> cells;
@@ -620,69 +541,34 @@ export component SchedulePage inherits Rectangle {
                         text: "While the schedule is running, things can be added to the list but not taken off, and Focuser cannot be closed or uninstalled.";
                         color: Theme.muted; wrap: word-wrap;
                     }
-                    Copy { text: "How can you unlock early?"; }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        for name[index] in ["Random text", "Password", "No early unlock"]: ScheduleButton {
-                            label: name; outlined: true; selected: method.value == index; clicked => { method.value = index; }
-                        }
+                    method := UnlockMethod {
+                        method: root.setup-method;
+                        length: root.setup-length;
                     }
-                    if method.value == 0: HorizontalLayout {
-                        spacing: 8px;
-                        LineEdit { width: 74px; text <=> method.length; input-type: number; accessible-label: "Random text length"; }
-                        Copy { text: "characters"; color: Theme.muted; vertical-alignment: center; }
-                    }
-                    if method.value == 1: LineEdit { text <=> method.password; input-type: password; placeholder-text: "Password"; accessible-label: "Password"; }
-                    if method.value == 1: LineEdit { text <=> method.confirmation; input-type: password; placeholder-text: "Confirm password"; accessible-label: "Confirm password"; }
                     HorizontalLayout {
                         alignment: end; spacing: 8px;
                         ScheduleButton { label: "Cancel"; clicked => { root.close-dialog(); } }
                         ScheduleButton {
                             label: root.lock-state == 0 ? "Turn on lock" : "Save";
                             primary: true;
-                            enabled: method.value != 1 || (method.password != "" && method.password == method.confirmation);
-                            clicked => { root.lock-save(method.value, method.length, method.password); }
+                            enabled: method.ready;
+                            clicked => { root.lock-save(method.method, method.length, method.password); method.clear-password(); }
                         }
                     }
                 }
-                if root.dialog == 3: VerticalLayout {
-                    spacing: 10px;
-                    if root.challenge != "": ScrollView {
-                        height: min(180px, challenge-copy.preferred-height + 8px);
-                        horizontal-scrollbar-policy: always-off;
-                        challenge-copy := Copy { text: root.challenge; wrap: char-wrap; font-family: "monospace"; width: parent.width - 14px; }
-                    }
-                    if root.challenge != "": ChallengeEntry {
-                        response: root.response;
-                        type-key(key) => { root.type-challenge(key); }
-                        accepted => { root.submit-unlock(root.response); }
-                    }
-                    if root.challenge == "": LineEdit {
-                        text <=> method.password; input-type: password; accessible-label: "Unlock password"; placeholder-text: "Password";
-                        accepted => { root.submit-unlock(self.text); }
-                    }
-                    HorizontalLayout {
-                        alignment: end; spacing: 8px;
-                        ScheduleButton { label: "Cancel"; clicked => { root.close-dialog(); } }
-                        ScheduleButton {
-                            label: "Unlock for editing"; primary: true;
-                            enabled: root.challenge == "" ? method.password != "" : root.response == root.challenge;
-                            clicked => { root.submit-unlock(root.challenge == "" ? method.password : root.response); }
-                        }
-                    }
+                if root.dialog == 3: ProtectionUnlock {
+                    action: "Unlock for editing";
+                    challenge: root.challenge;
+                    response: root.response;
+                    type-key(key) => { root.type-challenge(key); }
+                    unlock(response) => { root.submit-unlock(response); }
+                    cancel => { root.close-dialog(); }
                 }
                 if root.dialog >= 2 && root.notice != "": Copy { text: root.notice; color: #fbbf24; wrap: word-wrap; accessible-live-region: polite; }
                 if root.dialog == 1: HorizontalLayout {
                     alignment: end;
                     ScheduleButton { label: "OK"; outlined: true; clicked => { root.close-dialog(); } }
                 }
-            }
-            method := Rectangle {
-                visible: false;
-                property <int> value: root.setup-method;
-                property <string> length: root.setup-length;
-                property <string> password;
-                property <string> confirmation;
             }
         }
     }
