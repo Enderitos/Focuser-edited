@@ -43,14 +43,25 @@ jobs:
             throw 'Use a full lowercase 40-character source commit SHA'
           }
 
-          function Find-ValidatedRun($workflow, $jobName, $requiredSteps, $sourceSha) {
+          $watchdog = $env:GITHUB_REF -ceq 'refs/heads/native-win32-watchdog'
+          if ($watchdog) {
+            if ($env:GITHUB_REPOSITORY -cne 'Enderitos/Focuser-edited' -or
+                $env:NATIVE_VARIANT -cne 'native-slint' -or
+                $env:SOURCE_SHA -cne '2e9bca3a0a8bc0b71f569a437c98329358ab4a44') {
+              throw 'Watchdog packaging is approved only for the reviewed Slint source in Enderitos/Focuser-edited'
+            }
+            $env:SOURCE_BRANCH = 'native-win32-watchdog'
+          }
+
+          function Find-ValidatedRun($workflow, $jobName, $requiredSteps, $sourceSha, $runId) {
             $query = @('-f', "branch=$env:SOURCE_BRANCH", '-f', 'status=success', '-f', 'per_page=100')
             if ($sourceSha) { $query += @('-f', "head_sha=$sourceSha", '--paginate') }
             $runs = gh api --method GET "repos/$env:GITHUB_REPOSITORY/actions/workflows/$workflow/runs" @query --jq '.workflow_runs[] | @json'
             if ($LASTEXITCODE -ne 0) { throw "Could not query $workflow" }
             foreach ($runJson in $runs) {
               $run = $runJson | ConvertFrom-Json
-              if ($run.event -cnotin @('push', 'workflow_dispatch') -or
+              if (($runId -and ($run.id -ne $runId -or $run.path -cne ".github/workflows/$workflow")) -or
+                  $run.event -cnotin @('push', 'workflow_dispatch') -or
                   $run.head_sha -cnotmatch '\A[0-9a-f]{40}\z' -or ($sourceSha -and $run.head_sha -cne $sourceSha) -or
                   $run.head_branch -cne $env:SOURCE_BRANCH -or $run.repository.full_name -cne $env:GITHUB_REPOSITORY -or
                   $run.head_repository.full_name -cne $env:GITHUB_REPOSITORY -or
@@ -85,22 +96,31 @@ jobs:
           }
 
           $traySteps = @('Test Windows startup task settings', 'Run native Win32 regressions')
+          $previewStep = 'Check startup task settings'
+          $previewRunId = $null
+          $trayRunId = $null
+          if ($watchdog) {
+            $previewStep = 'Test startup settings, maintenance guards, and exit recovery'
+            $traySteps += 'Inspect and compile the native desktop and messaging host'
+            $previewRunId = 50393503783
+            $trayRunId = 50393503363
+          }
           if ($env:PREVIEW_BUILD -eq 'true') {
             $preview = Find-ValidatedRun 'windows-slint-preview.yml' 'preview' @(
               'Check native runtime dependencies', 'Compile release preview and native messaging host',
               'Test the native preview and backend', 'Test isolated Win32 tray dispatch',
-              'Test the native messaging host', 'Check startup task settings'
-            ) $env:SOURCE_SHA
+              'Test the native messaging host', $previewStep
+            ) $env:SOURCE_SHA $previewRunId
             if (-not $preview) { throw "No successful windows-slint-preview.yml validation for $env:SOURCE_SHA on $env:SOURCE_BRANCH" }
             "PREVIEW_CI=$($preview.id)" >> $env:GITHUB_ENV
           }
 
-          $tray = Find-ValidatedRun 'windows-native-tray.yml' 'compile' $traySteps $env:SOURCE_SHA
+          $tray = Find-ValidatedRun 'windows-native-tray.yml' 'compile' $traySteps $env:SOURCE_SHA $trayRunId
           if ($tray) {
             "ORDINARY_CI=$($tray.id)" >> $env:GITHUB_ENV
             return
           }
-          if ($env:PREVIEW_BUILD -eq 'true') {
+          if ($env:PREVIEW_BUILD -eq 'true' -and -not $watchdog) {
             # Use a validated ancestor only to determine whether shared inputs changed.
             $baseline = Find-ValidatedRun 'windows-native-tray.yml' 'compile' $traySteps
             if ($baseline -and (Test-SlintOnlyChanges $baseline.head_sha)) {
