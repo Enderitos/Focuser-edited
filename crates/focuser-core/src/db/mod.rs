@@ -1,4 +1,6 @@
 mod allowance;
+mod configuration;
+pub use configuration::Configuration;
 mod intentional_override;
 mod migrations;
 mod pomodoro;
@@ -53,21 +55,7 @@ impl Database {
             .conn
             .lock()
             .map_err(|e| FocuserError::Database(e.to_string()))?;
-        let json = serde_json::to_string(list)?;
-        conn.execute(
-            "INSERT INTO block_lists (id, name, data, enabled, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            rusqlite::params![
-                list.id.to_string(),
-                list.name,
-                json,
-                list.enabled,
-                list.created_at.to_rfc3339(),
-                list.updated_at.to_rfc3339(),
-            ],
-        )
-        .map_err(|e| FocuserError::Database(e.to_string()))?;
-        Ok(())
+        insert_block_list(&conn, list)
     }
 
     pub fn update_block_list(&self, list: &BlockList) -> Result<()> {
@@ -481,23 +469,29 @@ impl Database {
     /// Delete EVERYTHING: block lists, rules, schedules, exceptions,
     /// statistics, blocked events, settings. Full reset.
     pub fn delete_all_data(&self) -> Result<()> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|e| FocuserError::Database(e.to_string()))?;
-        for table in [
-            "statistics",
-            "blocked_events",
-            "active_blocks",
-            "block_lists",
-            "settings",
-            "unlock_challenges",
-            "shared_allowance_usage",
-            "shared_allowance_occurrences",
-        ] {
-            let _ = conn.execute(&format!("DELETE FROM {table}"), []);
-        }
-        Ok(())
+        let mut conn = self.conn_lock()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| FocuserError::Database(error.to_string()))?;
+        configuration::ensure_replaceable(&tx, &configuration::read_lists(&tx)?)?;
+        tx.execute_batch(
+            "DELETE FROM statistics;
+             DELETE FROM blocked_events;
+             DELETE FROM active_blocks;
+             DELETE FROM block_lists;
+             DELETE FROM settings;
+             DELETE FROM unlock_challenges;
+             DELETE FROM shared_allowance_usage;
+             DELETE FROM shared_allowance_occurrences;
+             DELETE FROM allowance_usage;
+             DELETE FROM allowances;
+             DELETE FROM intentional_overrides;
+             DELETE FROM pomodoro_phases;
+             DELETE FROM pomodoro_sessions;",
+        )
+        .map_err(|error| FocuserError::Database(error.to_string()))?;
+        tx.commit()
+            .map_err(|error| FocuserError::Database(error.to_string()))
     }
 
     /// Get blocked attempt count for a specific domain/app today.
@@ -517,6 +511,24 @@ impl Database {
             .unwrap_or(0);
         Ok(count)
     }
+}
+
+fn insert_block_list(conn: &Connection, list: &BlockList) -> Result<()> {
+    let json = serde_json::to_string(list)?;
+    conn.execute(
+        "INSERT INTO block_lists (id, name, data, enabled, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![
+            list.id.to_string(),
+            list.name,
+            json,
+            list.enabled,
+            list.created_at.to_rfc3339(),
+            list.updated_at.to_rfc3339(),
+        ],
+    )
+    .map_err(|e| FocuserError::Database(e.to_string()))?;
+    Ok(())
 }
 
 #[cfg(test)]

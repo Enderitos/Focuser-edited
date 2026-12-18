@@ -18,4 +18,10 @@ pub mod execute;
 pub use command::{Command, CommandResult};
 pub use context::{AppContext, NoopSync, PomodoroEvent, SystemSync};
 pub use error::{CommandError, CommandErrorPayload, CommandOutcome};
-pub use execute::execute;
+pub use execute::{
+    DEFAULT_GRACE_PERIOD_SECS, SETTING_CLOSE_BROWSERS, SETTING_GRACE_PERIOD,
+    SETTING_GUARD_EXTENSIONS_PAGE, SETTING_SPARE_AUTOMATION, execute,
+};
+
+/// Maximum size of a configuration document accepted by the restore command.
+pub const MAX_CONFIGURATION_BYTES: usize = 16 * 1024 * 1024;

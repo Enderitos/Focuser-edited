@@ -21,7 +21,7 @@ pub const ENABLED: &str = "pomodoro_sound";
 pub const VOLUME: &str = "pomodoro_sound_volume";
 /// Empty or absent means the built-in chime.
 pub const FILE: &str = "pomodoro_sound_file";
-const DEFAULT_VOLUME: u8 = 70;
+pub const DEFAULT_VOLUME: u8 = 70;
 
 type Sound = Box<dyn Source + Send>;
 
@@ -41,6 +41,11 @@ pub fn phase_changed(db: &Database, to: PomodoroPhase) {
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn preview_sound(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    preview(&state)
+}
+
+#[cfg(any(feature = "desktop", all(windows, feature = "native-slint")))]
+pub fn preview(state: &crate::AppState) -> Result<(), String> {
     let (file, volume) = {
         let engine = state.engine.lock().map_err(|_| "engine lock poisoned")?;
         settings(engine.db())

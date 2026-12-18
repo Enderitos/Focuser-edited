@@ -17,6 +17,9 @@ use crate::command::{
     AllowanceNotificationDto, AllowanceUsageEntry, AppIcon, BlockingHealth, BrowserStatus, Command,
     CommandResult, LockSetup, PomodoroEventDto, PomodoroHistoryEntry, ProtectionInfo,
 };
+#[path = "configuration.rs"]
+mod configuration;
+
 use crate::context::{AppContext, PomodoroEvent};
 use crate::error::{CommandError, CommandOutcome};
 
@@ -835,74 +838,21 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
 
         // ─── Whole-configuration and diagnostics ──────────────
         Command::ExportConfiguration => {
-            let document = ConfigDocument {
-                version: CONFIG_FORMAT_VERSION,
-                app: "Focuser".to_string(),
-                exported_at: chrono::Utc::now(),
-                block_lists: engine.block_lists().to_vec(),
-            };
-            let json = serde_json::to_string_pretty(&document)
-                .map_err(|e| CommandError::Internal(e.to_string()))?;
-            Ok(CommandResult::Text(json))
+            Ok(CommandResult::Text(configuration::export(engine.db())?))
         }
 
         Command::ImportConfiguration { json } => {
-            let document: ConfigDocument = serde_json::from_str(&json).map_err(|e| {
-                CommandError::Validation(format!("not a Focuser configuration file: {e}"))
-            })?;
-            if document.version > CONFIG_FORMAT_VERSION {
-                return Err(CommandError::Validation(format!(
-                    "file was written by a newer version of Focuser (format {} vs {CONFIG_FORMAT_VERSION})",
-                    document.version
-                )));
-            }
-
-            ensure_nothing_protected(&engine)?;
-
-            if engine.block_lists().iter().any(|list| {
-                list.intentional_override_protection
-                    .as_ref()
-                    .is_some_and(|p| p.is_active())
-            }) {
-                return Err(CommandError::Protected);
-            }
-            for list in &document.block_lists {
-                if let Some(config) = &list.shared_allowance {
-                    config.validate().map_err(CommandError::Validation)?;
-                }
-            }
-            for list in engine.block_lists() {
-                engine.db().delete_block_list(list.id)?;
-                let _ = engine.db().take_unlock_challenge(list.id);
-                if let Some(scope) = &list.intentional_override_protection {
-                    let _ = engine.db().take_unlock_challenge(scope.id);
-                }
-            }
-            for list in &document.block_lists {
-                let mut list = list.clone();
-                list.schedule_unlocked_until = None;
-                if let Some(scope) = &mut list.intentional_override_protection {
-                    scope.id = focuser_common::types::new_id();
-                }
-                engine.db().create_block_list(&list)?;
-            }
-
+            let count = configuration::restore(engine.db(), &json)?;
             engine.refresh()?;
+            ctx.allowance_tracker.rebuild_from_db(engine.db())?;
             ctx.sync_hosts(&engine);
-            Ok(CommandResult::Count(document.block_lists.len() as u32))
+            Ok(CommandResult::Count(count))
         }
 
         Command::DeleteAllData => {
-            ensure_nothing_protected(&engine)?;
-            if engine.block_lists().iter().any(|list| {
-                list.intentional_override_protection
-                    .as_ref()
-                    .is_some_and(|p| p.is_active())
-            }) {
-                return Err(CommandError::Protected);
-            }
             engine.db().delete_all_data()?;
             engine.refresh()?;
+            ctx.allowance_tracker.rebuild_from_db(engine.db())?;
             // Nothing is blocked any more, so clear the hosts file outright.
             ctx.sync_hosts_with(&[]);
             Ok(CommandResult::Unit)
@@ -964,20 +914,6 @@ fn app_icons(targets: Vec<String>) -> Vec<AppIcon> {
             target,
         })
         .collect()
-}
-
-/// Bumped only when the exported shape changes incompatibly.
-const CONFIG_FORMAT_VERSION: u32 = 1;
-
-/// The exported/imported document. Typed rather than hand-built JSON so export
-/// and import can never disagree about the shape.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct ConfigDocument {
-    version: u32,
-    /// Only there so a human opening the file can tell what wrote it.
-    app: String,
-    exported_at: chrono::DateTime<chrono::Utc>,
-    block_lists: Vec<BlockList>,
 }
 
 /// A scheduled lock and a shared allowance both last for one scheduled block,

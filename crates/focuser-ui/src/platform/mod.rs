@@ -1,5 +1,7 @@
 mod instance;
 #[cfg(feature = "native-slint")]
+mod settings_files;
+#[cfg(feature = "native-slint")]
 mod slint_commands;
 #[cfg(feature = "native-slint")]
 mod slint_websites;

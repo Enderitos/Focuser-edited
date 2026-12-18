@@ -453,7 +453,7 @@ fn launched_at_login(args: &[String]) -> bool {
 }
 
 /// Get the extension store URL for a given browser.
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", all(windows, feature = "native-slint")))]
 fn extension_store_url(browser_name: &str) -> (&'static str, &'static str) {
     match browser_name {
         "Mozilla Firefox" => (
@@ -473,7 +473,7 @@ fn extension_store_url(browser_name: &str) -> (&'static str, &'static str) {
 /// included — their own `edge://`/`opera://` aliases exist too, but the
 /// Chrome one is guaranteed to resolve everywhere in the family, which one
 /// shared constant is not.
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", all(windows, feature = "native-slint")))]
 fn extension_settings_url(browser_name: &str) -> &'static str {
     match browser_name {
         "Mozilla Firefox" => "about:addons",
@@ -494,7 +494,7 @@ fn browser_launch_cmd(browser_name: &str) -> &'static str {
 }
 
 #[cfg(any(windows, test))]
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", all(windows, feature = "native-slint")))]
 fn is_extension_browser_destination(browser: &str, url: &str) -> bool {
     let name = match browser {
         "firefox" => "Mozilla Firefox",

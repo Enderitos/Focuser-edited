@@ -177,13 +177,7 @@ pub async fn do_update(app: tauri::AppHandle) -> Result<(), String> {
 pub fn open_browser_url(browser: String, url: String) -> Result<(), String> {
     #[cfg(windows)]
     {
-        if !crate::is_extension_browser_destination(&browser, &url) {
-            return Err("Unrecognized browser or extension destination".into());
-        }
-        // The interactive shell, not this process, launches the browser.
-        let exe_path = resolve_browser_exe(&browser);
-        focuser_common::windows_shell::open_as_interactive_user(&exe_path, &url)
-            .map_err(|err| err.to_string())?;
+        open_extension_url(&browser, &url)?;
     }
     #[cfg(not(windows))]
     std::process::Command::new(&browser)
@@ -193,10 +187,20 @@ pub fn open_browser_url(browser: String, url: String) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(all(windows, any(feature = "desktop", feature = "native-slint")))]
+pub fn open_extension_url(browser: &str, url: &str) -> Result<(), String> {
+    if !crate::is_extension_browser_destination(browser, url) {
+        return Err("Unrecognized browser or extension destination".into());
+    }
+    // The interactive shell launches the browser at ordinary user privileges.
+    focuser_common::windows_shell::open_as_interactive_user(&resolve_browser_exe(browser), url)
+        .map_err(|err| err.to_string())
+}
+
 /// Resolve a browser short name to its full executable path by querying the
 /// Windows Registry `App Paths` key — the standard mechanism Windows uses to
 /// locate installed applications regardless of install location.
-#[cfg(all(windows, feature = "desktop"))]
+#[cfg(all(windows, any(feature = "desktop", feature = "native-slint")))]
 fn resolve_browser_exe(browser: &str) -> String {
     use windows::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegOpenKeyExW,
@@ -280,7 +284,7 @@ fn resolve_browser_exe(browser: &str) -> String {
     exe_name.to_string()
 }
 
-#[cfg(all(windows, feature = "desktop"))]
+#[cfg(all(windows, any(feature = "desktop", feature = "native-slint")))]
 fn find_exe_in_user_dirs(exe_name: &str) -> Option<String> {
     let local = std::env::var("LOCALAPPDATA").ok()?;
     let candidates: Vec<std::path::PathBuf> = match exe_name {

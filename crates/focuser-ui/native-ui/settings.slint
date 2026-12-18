@@ -1,0 +1,329 @@
+import { AboutSlint, LineEdit, ScrollView } from "std-widgets.slint";
+import { ActionButton, Card, Copy, Theme, Toggle } from "theme.slint";
+
+export struct SettingsValues {
+    ready: bool,
+    version: string,
+    startup-available: bool,
+    startup: bool,
+    startup-locked: bool,
+    close-browsers: bool,
+    grace: string,
+    spare-automation: bool,
+    guard-extensions: bool,
+    phase-sound: bool,
+    volume: string,
+    sound-file: string,
+    retention: string,
+    locked: bool,
+    restore-locked: bool,
+}
+
+export struct SettingsBrowser {
+    name: string,
+    detail: string,
+    action: string,
+}
+
+component Caption inherits Copy {
+    font-size: 12px;
+    color: Theme.muted;
+    wrap: word-wrap;
+}
+
+component Section inherits VerticalLayout {
+    in property <string> heading;
+    spacing: 8px;
+    Copy { text: root.heading; font-size: 16px; font-weight: 600; }
+    Card {
+        VerticalLayout {
+            padding: 14px;
+            spacing: 12px;
+            @children
+        }
+    }
+}
+
+component SettingRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> description;
+    spacing: 16px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 3px;
+        Copy { text: root.label; font-weight: 500; wrap: word-wrap; }
+        if root.description != "": Caption { text: root.description; }
+    }
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+            @children
+        }
+    }
+}
+
+component SettingToggle inherits SettingRow {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    Toggle {
+        hint: root.label;
+        checked: root.checked;
+        enabled: root.enabled;
+        clicked => { root.toggled(!root.checked); }
+    }
+}
+
+component SettingNumber inherits SettingRow {
+    in property <string> value;
+    in property <bool> enabled: true;
+    callback save(string);
+    changed value => { field.text = root.value; }
+
+    field := LineEdit {
+        width: 88px;
+        accessible-label: root.label;
+        text: root.value;
+        enabled: root.enabled;
+        accepted => {
+            root.save(field.text);
+            field.text = root.value;
+        }
+    }
+    ActionButton {
+        label: "Save";
+        hint: "Save " + root.label;
+        outlined: true;
+        enabled: root.enabled && field.text != root.value;
+        clicked => { root.save(field.text); field.text = root.value; }
+    }
+}
+
+export component SettingsPage inherits VerticalLayout {
+    in property <SettingsValues> values;
+    in property <[SettingsBrowser]> browsers;
+    in property <string> notice;
+    in property <bool> failed;
+    callback refresh();
+    callback save(string, string);
+    callback action(string);
+    callback browser-action(int);
+    property <string> pending;
+
+    padding: 24px;
+    spacing: 12px;
+    HorizontalLayout {
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 5px;
+            Copy { text: "Settings"; font-size: 27px; font-weight: 600; }
+            Copy { text: "Manage startup, browser enforcement, focus sounds and backups."; color: Theme.muted; }
+        }
+        ActionButton {
+            label: "Refresh";
+            outlined: true;
+            clicked => { root.refresh(); }
+        }
+    }
+    if root.notice != "": Copy {
+        text: root.notice;
+        color: root.failed ? #f87171 : #34d399;
+        wrap: word-wrap;
+        accessible-live-region: polite;
+    }
+    if root.pending != "": Card {
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            Copy {
+                text: root.pending == "import"
+                    ? "Import replaces your block lists, allowances and portable preferences. Focuser saves a recovery file before applying changes."
+                    : root.pending == "delete"
+                        ? "Permanently delete your Focuser data, including lists, allowances and usage history?"
+                        : "Restore default preferences?";
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                ActionButton { label: "Cancel"; outlined: true; clicked => { root.pending = ""; } }
+                ActionButton {
+                    label: root.pending == "import" ? "Choose file…" : root.pending == "delete" ? "Delete data" : "Reset preferences";
+                    primary: true;
+                    clicked => {
+                        root.action(root.pending);
+                        root.pending = "";
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+    }
+    if root.values.ready: scroll := ScrollView {
+        VerticalLayout {
+            width: scroll.visible-width;
+            padding-right: 12px;
+            spacing: 15px;
+            Section {
+                heading: "Startup";
+                SettingToggle {
+                    label: "Start Focuser at sign-in";
+                    description: !root.values.startup-available
+                        ? "Available with the Focuser Machine installation."
+                        : root.values.startup-locked && root.values.startup
+                            ? "Required while service protection is active."
+                            : "Run Focuser automatically when you sign in to Windows.";
+                    checked: root.values.startup;
+                    enabled: root.pending == "" && root.values.startup-available && !(root.values.startup-locked && root.values.startup);
+                    toggled(value) => { root.save("startup", value ? "true" : "false"); }
+                }
+            }
+            Section {
+                heading: "Browser enforcement";
+                SettingToggle {
+                    label: "Close unsupported browsers";
+                    description: "Close browsers without full extension coverage while blocking is active.";
+                    checked: root.values.close-browsers;
+                    enabled: root.pending == "" && !(root.values.locked && root.values.close-browsers);
+                    toggled(value) => { root.save("block_unsupported_browsers", value ? "true" : "false"); }
+                }
+                SettingNumber {
+                    label: "Grace period (seconds)";
+                    description: root.values.locked ? "You can shorten this delay while protection is active." : "Time to enable the extension before the browser closes.";
+                    value: root.values.grace;
+                    enabled: root.pending == "" && root.values.close-browsers;
+                    save(value) => { root.save("extension_grace_period", value); }
+                }
+                SettingToggle {
+                    label: "Spare automation browsers";
+                    description: "Keep browser sessions launched by test and automation tools open.";
+                    checked: root.values.spare-automation;
+                    enabled: root.pending == "" && !(root.values.locked && !root.values.spare-automation);
+                    toggled(value) => { root.save("spare_automation_browsers", value ? "true" : "false"); }
+                }
+                SettingToggle {
+                    label: "Guard browser extension settings";
+                    description: "Keep extension management pages closed while protection is active.";
+                    checked: root.values.guard-extensions;
+                    enabled: root.pending == "" && !(root.values.locked && root.values.guard-extensions);
+                    toggled(value) => { root.save("guard_extensions_page", value ? "true" : "false"); }
+                }
+            }
+            Section {
+                heading: "Browser extensions";
+                Caption { text: "Install the official Focuser extension and allow it in private windows for full coverage."; }
+                for browser[index] in root.browsers: SettingRow {
+                    label: browser.name;
+                    description: browser.detail;
+                    if browser.action != "": ActionButton {
+                        label: browser.action;
+                        hint: browser.action + " for " + browser.name;
+                        outlined: true;
+                        enabled: root.pending == "";
+                        clicked => { root.browser-action(index); }
+                    }
+                }
+            }
+            Section {
+                heading: "Focus sessions";
+                SettingToggle {
+                    label: "Phase-change sound";
+                    description: "Play a chime when a focus period or break ends.";
+                    checked: root.values.phase-sound;
+                    enabled: root.pending == "";
+                    toggled(value) => { root.save("pomodoro_sound", value ? "true" : "false"); }
+                }
+                SettingNumber {
+                    label: "Sound volume (%)";
+                    value: root.values.volume;
+                    enabled: root.pending == "";
+                    save(value) => { root.save("pomodoro_sound_volume", value); }
+                }
+                SettingRow {
+                    label: "Chime";
+                    description: root.values.sound-file == "" ? "Built-in chime" : root.values.sound-file;
+                    ActionButton { label: "Play"; outlined: true; enabled: root.pending == ""; clicked => { root.action("preview-sound"); } }
+                    if root.values.sound-file != "": ActionButton {
+                        label: "Use built-in"; outlined: true; enabled: root.pending == ""; clicked => { root.action("builtin-sound"); }
+                    }
+                    ActionButton { label: "Choose audio…"; outlined: true; enabled: root.pending == ""; clicked => { root.action("choose-sound"); } }
+                }
+            }
+            Section {
+                heading: "Backup & Restore";
+                SettingRow {
+                    label: "Configuration file";
+                    description: root.values.restore-locked
+                        ? "Import is unavailable while protection is active."
+                        : "Move block lists, rules, schedules, allowance settings and portable preferences between installations.";
+                    ActionButton { label: "Export…"; outlined: true; enabled: root.pending == ""; clicked => { root.action("export"); } }
+                    ActionButton {
+                        label: "Import…";
+                        primary: true;
+                        enabled: root.pending == "" && !root.values.restore-locked;
+                        clicked => { root.pending = "import"; }
+                    }
+                }
+                SettingRow {
+                    label: "Recovery backups";
+                    description: "Focuser saves a local copy of your previous configuration before each import.";
+                    ActionButton { label: "Open backups"; outlined: true; enabled: root.pending == ""; clicked => { root.action("backups"); } }
+                }
+            }
+            Section {
+                heading: "Data";
+                SettingNumber {
+                    label: "Usage history retention (days)";
+                    description: "Older statistics are removed after you save.";
+                    value: root.values.retention;
+                    enabled: root.pending == "";
+                    save(value) => { root.save("retention", value); }
+                }
+                SettingRow {
+                    label: "Reset preferences";
+                    description: "Restore defaults for browser, sound and other preferences.";
+                    ActionButton { label: "Reset…"; outlined: true; enabled: root.pending == "" && !root.values.locked; clicked => { root.pending = "reset"; } }
+                }
+                SettingRow {
+                    label: "Delete all data";
+                    description: "Remove block lists, allowances, preferences and usage history.";
+                    ActionButton { label: "Delete…"; outlined: true; enabled: root.pending == "" && !root.values.restore-locked; clicked => { root.pending = "delete"; } }
+                }
+            }
+            Section {
+                heading: "About Focuser";
+                SettingRow {
+                    label: root.values.version;
+                    description: "Built with Rust and Slint.";
+                    ActionButton { label: "Releases"; outlined: true; clicked => { root.action("updates"); } }
+                    ActionButton { label: "Repository"; outlined: true; clicked => { root.action("repository"); } }
+                }
+                SettingRow {
+                    label: "Project credits";
+                    ActionButton { label: "Rust"; outlined: true; clicked => { root.action("rust"); } }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    Rectangle {
+                        width: 280px;
+                        height: 95px;
+                        AboutSlint {}
+                        // Use the interactive shell even when Focuser is elevated.
+                        TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.action("slint"); } }
+                    }
+                }
+                SettingRow {
+                    label: "Licenses";
+                    ActionButton { label: "Focuser (MIT)"; outlined: true; clicked => { root.action("focuser-license"); } }
+                    ActionButton { label: "Rust"; hint: "Rust licenses"; outlined: true; clicked => { root.action("rust-licenses"); } }
+                    ActionButton { label: "Slint"; hint: "Slint licenses"; outlined: true; clicked => { root.action("slint-licenses"); } }
+                    ActionButton { label: "Inter"; outlined: true; clicked => { root.action("inter-license"); } }
+                    ActionButton { label: "Lucide"; outlined: true; clicked => { root.action("lucide-license"); } }
+                }
+            }
+        }
+    }
+}

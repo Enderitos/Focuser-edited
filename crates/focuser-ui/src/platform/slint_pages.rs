@@ -9,6 +9,8 @@ mod override_settings;
 mod protection;
 #[path = "slint_pages/schedule.rs"]
 mod schedule;
+#[path = "slint_pages/settings.rs"]
+mod settings;
 use super::{ClassicRequest, ListRow, RuleRow, WebsitesWindow};
 use crate::AppState;
 use crate::platform::{
@@ -131,6 +133,38 @@ pub(super) fn bind(
     });
     on!(on_dashboard_retry, |page, view| {
         page.refresh_dashboard(&view);
+    });
+    on!(on_settings_refresh, |page, view| {
+        let result = settings::refresh(&view, &page.state);
+        settings::feedback(&view, result.map(|()| ""));
+    });
+    on!(on_settings_save, |page, view, key, value| {
+        let result = settings::save(&page.state, &key, &value);
+        let refresh = settings::refresh(&view, &page.state);
+        settings::feedback(&view, result.and(refresh).map(|()| "Preference saved."));
+    });
+    on!(on_settings_action, |page, view, action| {
+        let result = settings::action(&view, &page.state, &action);
+        let changed = result.as_ref().is_ok_and(|message| !message.is_empty());
+        if changed && matches!(action.as_str(), "import" | "delete") {
+            page.refresh(&view);
+        }
+        let result = if changed
+            && matches!(
+                action.as_str(),
+                "import" | "delete" | "reset" | "builtin-sound" | "choose-sound"
+            ) {
+            result.and_then(|message| settings::refresh(&view, &page.state).map(|()| message))
+        } else {
+            result
+        };
+        settings::feedback(&view, result);
+    });
+    on!(on_settings_browser_action, |page, view, index| {
+        settings::feedback(
+            &view,
+            settings::browser_action(&page.state, index).map(|()| ""),
+        );
     });
     on!(on_open_protection, |page, view, id| {
         page.open_protection(&view, &id);
@@ -364,7 +398,6 @@ pub(super) fn bind(
         {
             view.set_page(1);
             view.set_block_lists_tab(2);
-            view.invoke_close_about();
             page.select(&view, Some(id));
         } else {
             feedback(&view, "This block list no longer exists.", true);
@@ -965,6 +998,52 @@ mod tests {
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
             Ok(MinimalSoftwareWindow::new(Default::default()))
         }
+    }
+
+    #[test]
+    fn settings_opens_and_browser_preferences_obey_the_engine_lock() {
+        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        let state = Arc::new(AppState::new_headless(
+            BlockEngine::new(Database::open_in_memory().unwrap()).unwrap(),
+        ));
+        let CommandResult::BlockList(list) = execute(
+            &state,
+            Command::CreateBlockList {
+                name: "Focus".into(),
+            },
+        )
+        .unwrap() else {
+            panic!("expected a list")
+        };
+        let view = WebsitesWindow::new().unwrap();
+        let (sender, _receiver) = mpsc::channel();
+        bind(&view, Arc::clone(&state), sender).unwrap();
+        view.invoke_show_settings();
+        assert_eq!(view.get_page(), 4);
+        assert!(view.get_settings_values().ready);
+        assert!(view.get_settings_values().version.starts_with("Focuser "));
+        view.invoke_settings_save("extension_grace_period".into(), "120".into());
+        assert_eq!(view.get_settings_values().grace, "120");
+
+        execute(
+            &state,
+            Command::EnableProtection {
+                list_id: list.id,
+                duration_minutes: Some(10),
+                prevent_uninstall: false,
+                prevent_service_stop: false,
+                prevent_modification: true,
+                lock: None,
+            },
+        )
+        .unwrap();
+        view.invoke_settings_save("extension_grace_period".into(), "180".into());
+        assert!(view.get_settings_failed());
+        assert!(view.get_settings_values().restore_locked);
+        assert_eq!(view.get_settings_values().grace, "120");
+        view.invoke_settings_save("extension_grace_period".into(), "60".into());
+        assert!(!view.get_settings_failed());
+        assert_eq!(view.get_settings_values().grace, "60");
     }
 
     #[test]

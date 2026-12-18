@@ -1,5 +1,7 @@
-import { AboutSlint, Button, ComboBox, LineEdit, ListView, ScrollView, TabWidget, TextEdit } from "std-widgets.slint";
+import { Button, ComboBox, LineEdit, ListView, ScrollView, TabWidget, TextEdit } from "std-widgets.slint";
 import "InterVariable.ttf";
+import { SettingsPage, SettingsValues, SettingsBrowser } from "settings.slint";
+export { SettingsValues, SettingsBrowser }
 import { DashboardPage, DashboardStat, DashboardRank, ChartDay, ChartLine } from "dashboard.slint";
 export { DashboardStat, DashboardRank, ChartDay, ChartLine }
 
@@ -290,7 +292,7 @@ export component WebsitesWindow inherits Window {
     callback dashboard-target-selected(int);
     callback dashboard-clear();
     callback dashboard-retry();
-    out property <int> visible-dashboard-tab: root.page == 3 && !root.about-open && !root.minimized
+    out property <int> visible-dashboard-tab: root.page == 3 && !root.minimized
         ? root.dashboard-tab : -1;
     callback dashboard-visibility-changed();
     callback dashboard-refresh();
@@ -356,15 +358,22 @@ export component WebsitesWindow inherits Window {
     in property <int> schedule-setup-method;
     in property <string> schedule-challenge;
     in property <string> schedule-response;
-    property <bool> about-open: false;
+    in property <SettingsValues> settings-values;
+    in property <[SettingsBrowser]> settings-browsers;
+    in property <string> settings-notice;
+    in property <bool> settings-failed;
+    callback settings-refresh();
+    callback settings-save(string, string);
+    callback settings-action(string);
+    callback settings-browser-action(int);
 
     in-out property <int> block-lists-tab;
     out property <bool> showing-allowances: root.page == 1 && root.block-lists-tab == 1
-        && !root.about-open && !root.minimized && root.confirmation == "";
+        && !root.minimized && root.confirmation == "";
     callback refresh-list-status();
     Timer {
         interval: 5s;
-        running: root.page == 1 && root.block-lists-tab == 0 && !root.about-open
+        running: root.page == 1 && root.block-lists-tab == 0
             && !root.minimized && root.confirmation == "" && root.protection-dialog == 0;
         triggered => { root.refresh-list-status(); }
     }
@@ -413,12 +422,17 @@ export component WebsitesWindow inherits Window {
     in property <string> override-notice;
 
     callback open-override-settings(string);
-    public function close-about() { root.about-open = false; }
     public function show-websites() {
         root.cancel-pending();
         root.page = 0;
-        root.close-about();
         root.refresh();
+    }
+    public function show-settings() {
+        if (root.page != 4) {
+            root.cancel-pending();
+            root.page = 4;
+            root.settings-refresh();
+        }
     }
     callback save-override-settings(bool, string, string);
     callback protect-override-settings(int, string, string, string);
@@ -499,23 +513,21 @@ export component WebsitesWindow inherits Window {
                     label: "Dashboard";
                     icon: @image-url("layout-dashboard.svg");
                     implemented: true;
-                    selected: root.page == 3 && !root.about-open;
+                    selected: root.page == 3;
                     navigate => {
                         root.cancel-pending();
                         root.page = 3;
-                        root.close-about();
                     }
                 }
                 NavItem {
                     label: "Block Lists";
                     icon: @image-url("list-checks.svg");
                     implemented: true;
-                    selected: root.page == 1 && !root.about-open;
+                    selected: root.page == 1;
                     navigate => {
                         if root.page != 1 { root.block-lists-tab = 0; }
                         root.cancel-pending();
                         root.page = 1;
-                        root.close-about();
                         root.refresh();
                     }
                 }
@@ -523,7 +535,7 @@ export component WebsitesWindow inherits Window {
                     label: "Websites";
                     icon: @image-url("globe.svg");
                     implemented: true;
-                    selected: root.page == 0 && !root.about-open;
+                    selected: root.page == 0;
                     navigate => { root.show-websites(); }
                 }
                 NavItem { label: "Applications"; icon: @image-url("app-window.svg"); }
@@ -531,10 +543,16 @@ export component WebsitesWindow inherits Window {
                     label: "Schedule";
                     icon: @image-url("calendar-clock.svg");
                     implemented: true;
-                    selected: root.page == 2 && !root.about-open;
-                    navigate => { root.about-open = false; root.open-schedule(""); }
+                    selected: root.page == 2;
+                    navigate => { root.open-schedule(""); }
                 }
-                NavItem { label: "Settings"; icon: @image-url("settings.svg"); }
+                NavItem {
+                    label: "Settings";
+                    icon: @image-url("settings.svg");
+                    implemented: true;
+                    selected: root.page == 4;
+                    navigate => { root.show-settings(); }
+                }
                 Copy {
                     text: "Dimmed pages are not migrated.";
                     color: Theme.muted;
@@ -544,16 +562,12 @@ export component WebsitesWindow inherits Window {
                     vertical-alignment: center;
                 }
                 Rectangle { vertical-stretch: 1; }
-                Button {
-                    text: root.about-open ? "Back" : "About";
-                    clicked => { root.cancel-pending(); root.about-open = !root.about-open; }
-                }
             }
         }
         Rectangle {
             horizontal-stretch: 1;
             background: @linear-gradient(135deg, #171326 0%, Theme.canvas 38%, #0d1218 100%);
-            if !root.about-open && root.page == 2: SchedulePage {
+            if root.page == 2: SchedulePage {
                 lists: root.lists;
                 selected: root.selected;
                 always: root.schedule-always;
@@ -600,7 +614,7 @@ export component WebsitesWindow inherits Window {
                 close-dialog => { root.schedule-close-dialog(); }
             }
 
-            if !root.about-open && root.page == 3: DashboardPage {
+            if root.page == 3: DashboardPage {
                 dashboard-tab <=> root.dashboard-tab;
                 dashboard-range <=> root.dashboard-range;
                 dashboard-chart <=> root.dashboard-chart;
@@ -650,18 +664,20 @@ export component WebsitesWindow inherits Window {
                 dashboard-clear() => { root.dashboard-clear(); }
                 dashboard-retry() => { root.dashboard-retry(); }
             }
-            if root.about-open || (root.page != 2 && root.page != 3): VerticalLayout {
+            if root.page == 4: SettingsPage {
+                values: root.settings-values;
+                browsers: root.settings-browsers;
+                notice: root.settings-notice;
+                failed: root.settings-failed;
+                refresh => { root.settings-refresh(); }
+                save(key, value) => { root.settings-save(key, value); }
+                action(name) => { root.settings-action(name); }
+                browser-action(index) => { root.settings-browser-action(index); }
+            }
+            if root.page == 0 || root.page == 1: VerticalLayout {
                 padding: 24px;
                 spacing: 12px;
-                if root.about-open: Card {
-                    VerticalLayout {
-                        padding: 12px;
-                        spacing: 8px;
-                        Copy { text: "Focuser"; font-weight: 600; }
-                        AboutSlint {}
-                    }
-                }
-                if !root.about-open: HorizontalLayout {
+                HorizontalLayout {
                     spacing: 12px;
                     VerticalLayout {
                         spacing: 5px;
@@ -674,19 +690,19 @@ export component WebsitesWindow inherits Window {
                     }
                     if root.page == 0: Button { text: "Refresh"; width: 88px; height: 32px; clicked => { root.refresh(); } }
                 }
-                if !root.about-open && root.page != 1 && root.warning != "": Card {
+                if root.page != 1 && root.warning != "": Card {
                     VerticalLayout {
                         padding: 10px;
                         Copy { text: root.warning; color: #fbbf24; wrap: word-wrap; }
                     }
                 }
-                if !root.about-open && root.status != "": Copy {
+                if root.status != "": Copy {
                     text: root.status;
                     accessible-live-region: polite;
                     color: root.failed ? #f87171 : #34d399;
                     wrap: word-wrap;
                 }
-                if !root.about-open && root.confirmation != "": Card {
+                if root.confirmation != "": Card {
                     VerticalLayout {
                         padding: 12px;
                         spacing: 8px;
@@ -699,7 +715,7 @@ export component WebsitesWindow inherits Window {
                         }
                     }
                 }
-                if !root.about-open && root.confirmation == "" && root.page == 0: VerticalLayout {
+                if root.confirmation == "" && root.page == 0: VerticalLayout {
                     spacing: 12px;
                     HorizontalLayout {
                         spacing: 8px;
@@ -823,7 +839,7 @@ export component WebsitesWindow inherits Window {
                         }
                     }
                 }
-                if !root.about-open && root.page == 1 && root.protection-dialog != 0: ScrollView {
+                if root.page == 1 && root.protection-dialog != 0: ScrollView {
                     vertical-stretch: 1;
                     horizontal-scrollbar-policy: always-off;
                     content-width: self.visible-width;
@@ -868,7 +884,7 @@ export component WebsitesWindow inherits Window {
                         }
                     }
                 }
-                if !root.about-open && root.confirmation == "" && root.page == 1 && root.protection-dialog == 0: TabWidget {
+                if root.confirmation == "" && root.page == 1 && root.protection-dialog == 0: TabWidget {
                     vertical-stretch: 1;
                     current-index <=> root.block-lists-tab;
                     Tab {

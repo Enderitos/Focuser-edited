@@ -300,17 +300,16 @@ pub enum Command {
     },
 
     // ─── Whole-configuration and diagnostics ──────────────────
-    /// Serialise every block list to a portable JSON document.
+    /// Serialise block lists, allowance configurations and portable preferences to JSON.
     ///
     /// Returns the text rather than writing a file — where it goes is the
     /// frontend's business (a save dialog in the GUI, a path in the CLI).
     ExportConfiguration,
-    /// Replace every block list with the contents of an exported document.
-    /// Statistics and settings are untouched.
+    /// Validate and atomically restore configuration after saving a local recovery copy.
     ImportConfiguration {
         json: String,
     },
-    /// Delete block lists, rules, schedules, statistics and settings.
+    /// Delete block lists, allowances, focus history, statistics and preferences.
     DeleteAllData,
     /// Would this domain be blocked right now?
     CheckDomain {

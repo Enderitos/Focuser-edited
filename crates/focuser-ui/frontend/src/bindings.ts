@@ -409,20 +409,19 @@ export type Command =
 	days: number,
 } } | 
 /**
- *  Serialise every block list to a portable JSON document.
+ *  Serialise block lists, allowance configurations and portable preferences to JSON.
  * 
  *  Returns the text rather than writing a file — where it goes is the
  *  frontend's business (a save dialog in the GUI, a path in the CLI).
  */
 { cmd: "export_configuration" } | 
 /**
- *  Replace every block list with the contents of an exported document.
- *  Statistics and settings are untouched.
+ *  Validate and atomically restore configuration after saving a local recovery copy.
  */
 { cmd: "import_configuration"; args: {
 	json: string,
 } } | 
-/**  Delete block lists, rules, schedules, statistics and settings. */
+/**  Delete block lists, allowances, focus history, statistics and preferences. */
 { cmd: "delete_all_data" } | 
 /**  Would this domain be blocked right now? */
 { cmd: "check_domain"; args: {

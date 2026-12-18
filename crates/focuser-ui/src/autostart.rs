@@ -172,18 +172,20 @@ mod imp {
     }
 
     pub fn task_enabled() -> bool {
-        let Some(out) = schtasks(&["/query", "/tn", TASK, "/fo", "list"]) else {
-            return false;
-        };
+        task_status().unwrap_or(false)
+    }
+
+    pub(super) fn task_status() -> Option<bool> {
+        let out = schtasks(&["/query", "/tn", TASK, "/fo", "list"])?;
         if !out.status.success() {
-            return false;
+            return None;
         }
-        // "Status" is localised. A disabled task reports Disabled and an
-        // enabled one Ready or Running, so match on the one word we are sure
-        // about rather than trying to enumerate the others.
-        !String::from_utf8_lossy(&out.stdout)
-            .to_ascii_lowercase()
-            .contains("disabled")
+        // Same scheduler status used by the desktop and startup paths.
+        Some(
+            !String::from_utf8_lossy(&out.stdout)
+                .to_ascii_lowercase()
+                .contains("disabled"),
+        )
     }
 
     pub fn set_task(enabled: bool) -> TaskChange {
@@ -398,5 +400,36 @@ pub fn reconcile_scheduled_start(db: &focuser_core::db::Database) {
     let enabled = saved == "1";
     if enabled != imp::task_enabled() {
         let _ = imp::set_task(enabled);
+    }
+}
+
+#[cfg(all(windows, feature = "native-slint"))]
+pub fn native_startup(state: &crate::AppState) -> Result<Option<bool>, String> {
+    let Some(task) = imp::task_status() else {
+        return Ok(None);
+    };
+    let engine = state.engine.lock().map_err(|_| "engine lock poisoned")?;
+    let saved = engine
+        .db()
+        .get_setting(ENABLED)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(saved.map_or(task, |value| value == "1")))
+}
+
+#[cfg(all(windows, feature = "native-slint"))]
+pub fn set_native_startup(state: &crate::AppState, enabled: bool) -> Result<(), String> {
+    let engine = state.engine.lock().map_err(|_| "engine lock poisoned")?;
+    if !enabled && engine.has_service_protection() {
+        return Err("Startup is required while service protection is active.".into());
+    }
+    match imp::set_task(enabled) {
+        TaskChange::Done => engine
+            .db()
+            .set_setting(ENABLED, if enabled { "1" } else { "0" })
+            .map_err(|error| error.to_string()),
+        TaskChange::NoTask => {
+            Err("Startup is available with the Focuser Machine installation.".into())
+        }
+        TaskChange::NeedsAdmin => Err("Windows did not allow the startup task to change.".into()),
     }
 }

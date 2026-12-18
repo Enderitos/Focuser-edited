@@ -2,29 +2,14 @@ use chrono::{DateTime, Local, Utc};
 use focuser_common::allowance::{Allowance, AllowanceMatch, AllowanceStatus};
 use focuser_common::error::{FocuserError, Result};
 use focuser_common::types::EntityId;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::Database;
 
 impl Database {
     pub fn create_allowance(&self, a: &Allowance) -> Result<()> {
         let conn = self.conn_lock()?;
-        conn.execute(
-            "INSERT INTO allowances (
-                id, match_type, match_value, daily_limit_secs, strict_mode, enabled, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                a.id.to_string(),
-                a.target.kind_str(),
-                a.target.value_str(),
-                a.daily_limit_secs as i64,
-                a.strict_mode as i64,
-                a.enabled as i64,
-                a.created_at.to_rfc3339(),
-            ],
-        )
-        .map_err(|e| FocuserError::Database(e.to_string()))?;
-        Ok(())
+        insert_allowance(&conn, a)
     }
 
     pub fn update_allowance(&self, a: &Allowance) -> Result<()> {
@@ -205,7 +190,26 @@ impl Database {
     }
 }
 
-fn row_to_allowance(row: &rusqlite::Row<'_>) -> rusqlite::Result<Allowance> {
+pub(super) fn insert_allowance(conn: &Connection, a: &Allowance) -> Result<()> {
+    conn.execute(
+        "INSERT INTO allowances (
+                id, match_type, match_value, daily_limit_secs, strict_mode, enabled, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            a.id.to_string(),
+            a.target.kind_str(),
+            a.target.value_str(),
+            a.daily_limit_secs as i64,
+            a.strict_mode as i64,
+            a.enabled as i64,
+            a.created_at.to_rfc3339(),
+        ],
+    )
+    .map_err(|e| FocuserError::Database(e.to_string()))?;
+    Ok(())
+}
+
+pub(super) fn row_to_allowance(row: &rusqlite::Row<'_>) -> rusqlite::Result<Allowance> {
     let id_str: String = row.get(0)?;
     let kind: String = row.get(1)?;
     let value: String = row.get(2)?;

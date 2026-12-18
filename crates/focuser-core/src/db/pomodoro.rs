@@ -86,21 +86,7 @@ impl Database {
     /// Fetch the single active (not-yet-ended) session, if any.
     pub fn get_active_pomodoro_session(&self) -> Result<Option<PomodoroSession>> {
         let conn = self.conn_lock()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, block_list_id, work_secs, short_break_secs, long_break_secs,
-                        cycles_until_long_break, started_at, completed_cycles,
-                        current_phase, current_cycle, phase_started_at,
-                        paused_remaining_secs, prev_enabled, locked_rounds
-                 FROM pomodoro_sessions
-                 WHERE ended_at IS NULL
-                 ORDER BY started_at DESC
-                 LIMIT 1",
-            )
-            .map_err(|e| FocuserError::Database(e.to_string()))?;
-        stmt.query_row([], row_to_session)
-            .optional()
-            .map_err(|e| FocuserError::Database(e.to_string()))
+        active_session(&conn)
     }
 
     /// Log a new phase row (called on each phase transition).
@@ -180,6 +166,24 @@ impl Database {
             .lock()
             .map_err(|e| FocuserError::Database(e.to_string()))
     }
+}
+
+pub(super) fn active_session(conn: &Connection) -> Result<Option<PomodoroSession>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, block_list_id, work_secs, short_break_secs, long_break_secs,
+                        cycles_until_long_break, started_at, completed_cycles,
+                        current_phase, current_cycle, phase_started_at,
+                        paused_remaining_secs, prev_enabled, locked_rounds
+                 FROM pomodoro_sessions
+                 WHERE ended_at IS NULL
+                 ORDER BY started_at DESC
+                 LIMIT 1",
+        )
+        .map_err(|e| FocuserError::Database(e.to_string()))?;
+    stmt.query_row([], row_to_session)
+        .optional()
+        .map_err(|e| FocuserError::Database(e.to_string()))
 }
 
 fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<PomodoroSession> {

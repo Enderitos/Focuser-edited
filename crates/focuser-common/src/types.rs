@@ -682,6 +682,30 @@ impl Lock {
         Ok(Self::Password { hash })
     }
 
+    /// Accept the Argon2id format and cost emitted by Focuser. Checking
+    /// imported hashes must not run a password verification at a file-supplied cost.
+    pub fn valid_password_hash(hash: &str) -> bool {
+        use argon2::{Params, password_hash::PasswordHash};
+
+        PasswordHash::new(hash).is_ok_and(|hash| {
+            hash.algorithm.as_str() == "argon2id"
+                && hash.version == Some(19)
+                && hash.salt.is_some_and(|salt| {
+                    let mut bytes = [0; 64];
+                    salt.decode_b64(&mut bytes)
+                        .is_ok_and(|decoded| decoded.len() >= 8)
+                })
+                && hash
+                    .hash
+                    .is_some_and(|output| output.len() == Params::DEFAULT_OUTPUT_LEN)
+                && Params::try_from(&hash).is_ok_and(|params| {
+                    params.m_cost() == Params::DEFAULT_M_COST
+                        && params.t_cost() == Params::DEFAULT_T_COST
+                        && params.p_cost() == Params::DEFAULT_P_COST
+                })
+        })
+    }
+
     /// Check `attempt` against a password lock. Always `false` for a
     /// random-text lock — that one is verified against the issued challenge
     /// instead, not through this method.
