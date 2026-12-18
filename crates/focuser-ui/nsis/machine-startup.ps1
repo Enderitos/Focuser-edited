@@ -12,13 +12,14 @@ $legacy = [IO.Path]::Combine([Environment]::GetFolderPath('LocalApplicationData'
 $directory = [IO.Path]::Combine([Environment]::GetFolderPath('ProgramFiles'), 'Focuser Machine')
 $installed = [IO.Path]::Combine($directory, 'focuser-ui.exe')
 $taskName = 'Focuser'
+$recoveryTaskName = 'Focuser Recovery'
 $scheduler = [Activator]::CreateInstance([type]::GetTypeFromProgID('Schedule.Service'))
 $scheduler.Connect()
 $root = $scheduler.GetFolder('\')
 
-function Find-FocuserTask {
+function Find-FocuserTask([string] $Name = $taskName) {
     foreach ($entry in $root.GetTasks(1)) {
-        if ($entry.Name -ieq $taskName) { return $entry }
+        if ($entry.Name -ieq $Name) { return $entry }
     }
 }
 
@@ -27,7 +28,7 @@ function Resolve-AccountSid([string] $Account) {
     return ([Security.Principal.NTAccount] $Account).Translate([Security.Principal.SecurityIdentifier]).Value
 }
 
-function Get-VerifiedTask($Task) {
+function Get-VerifiedTask($Task, [switch] $Recovery) {
     $definition = $Task.Definition
     $owner = ([Security.AccessControl.RawSecurityDescriptor]::new($Task.GetSecurityDescriptor(1))).Owner.Value
     if ($owner -notin $trusted -or (Resolve-AccountSid $definition.Principal.UserId) -cne $sid -or
@@ -39,6 +40,14 @@ function Get-VerifiedTask($Task) {
     $action = $definition.Actions.Item(1)
     $target = $action.Path.Trim('"')
     $triggerUser = [string] $definition.Triggers.Item(1).UserId
+    if ($Recovery) {
+        if ($target -ine $installed -or $action.Arguments -cne '--recovery-check' -or
+            $action.WorkingDirectory -ine $directory -or (Resolve-AccountSid $triggerUser) -cne $sid) {
+            throw 'The existing Focuser recovery task action or trigger was not recognized.'
+        }
+        Assert-RecoverySchedule $definition
+        return $target
+    }
     if ($action.Arguments -cne '--autostart' -or
         ($target -ine $legacy -and $target -ine $installed) -or
         ($target -ieq $legacy -and ($action.WorkingDirectory -or
@@ -62,18 +71,24 @@ function Assert-StartupBatterySettings($Settings) {
     }
 }
 
-function Set-StartupRecoverySettings($Settings) {
-    $Settings.RestartInterval = 'PT1M'
-    $Settings.RestartCount = 3
-    # TASK_INSTANCES_IGNORE_NEW. Leave an already running desktop alone.
-    $Settings.MultipleInstances = 2
+function Set-RecoverySchedule($Definition, [string] $UserSid) {
+    $Definition.Settings.MultipleInstances = 2 # TASK_INSTANCES_IGNORE_NEW
+    $Definition.Settings.ExecutionTimeLimit = 'PT1M'
+    $trigger = $Definition.Triggers.Create(9) # TASK_TRIGGER_LOGON
+    $trigger.UserId = $UserSid
+    $trigger.Repetition.Interval = 'PT1M' # No duration means repetition continues through the sign-in.
 }
 
-function Assert-StartupRecoverySettings($Settings) {
-    if ($Settings.RestartInterval -cne 'PT1M' -or $Settings.RestartCount -ne 3 -or
-        $Settings.MultipleInstances -ne 2) {
-        throw 'The startup task did not retain the requested recovery settings.'
+function Assert-RecoverySchedule($Definition) {
+    $settings = $Definition.Settings
+    if ($Definition.Triggers.Count -ne 1 -or $Definition.Triggers.Item(1).Type -ne 9 -or
+        $Definition.Triggers.Item(1).Repetition.Interval -cne 'PT1M' -or
+        $Definition.Triggers.Item(1).Repetition.Duration -or
+        $settings.RestartCount -ne 0 -or $settings.MultipleInstances -ne 2 -or
+        $settings.ExecutionTimeLimit -cne 'PT1M') {
+        throw 'The recovery task did not retain its one-minute check schedule.'
     }
+    Assert-StartupBatterySettings $settings
 }
 
 function Get-TaskGrantMasks($Descriptor) {
@@ -109,6 +124,20 @@ function Assert-ProtectedTaskAcl([string] $Requested, [string] $ReadBack) {
             throw "The startup ACL has unexpected rights for $account."
         }
     }
+}
+
+function Confirm-RegisteredTaskAcl($Task, [string] $Sddl) {
+    $descriptor = $Task.GetSecurityDescriptor(5)
+    try {
+        Assert-ProtectedTaskAcl $Sddl $descriptor
+    } catch {
+        # Scheduler registration can normalize the ACL. Reapply and verify
+        # while the task is disabled.
+        $Task.SetSecurityDescriptor($Sddl, 16)
+        $descriptor = $Task.GetSecurityDescriptor(5)
+        Assert-ProtectedTaskAcl $Sddl $descriptor
+    }
+    return $descriptor
 }
 
 $manifestDirectory = [IO.Path]::Combine($directory, 'native-messaging')
@@ -199,6 +228,34 @@ function Assert-StartupTaskIdle($Task) {
     }
 }
 
+function Suspend-FocuserTasks($Tasks, $Journal, [uint32] $MaintenancePid, [string] $Legacy, [string] $Installed) {
+    foreach ($entry in $Tasks) { Assert-StartupTaskIdle $entry.Task }
+    try {
+        foreach ($entry in $Tasks) {
+            $entry.WasEnabled = [bool] $entry.Task.Enabled
+            $entry.Journaled = $null -eq $Journal.GetValue($entry.Preference, $null)
+            if ($entry.Journaled) {
+                $Journal.SetValue($entry.Preference, [int] $entry.WasEnabled, 'DWord')
+            }
+            $entry.Task.Enabled = $false
+            if ((Get-VerifiedTask $entry.Task -Recovery:$entry.Recovery) -ine $entry.Target -or $entry.Task.Enabled) {
+                throw 'A Focuser task changed during migration.'
+            }
+        }
+        foreach ($entry in $Tasks) { Assert-StartupTaskIdle $entry.Task }
+        Assert-NoRunningFocuser ([Diagnostics.Process]::GetProcessesByName('focuser-ui')) $MaintenancePid $Legacy $Installed
+    } catch {
+        foreach ($entry in $Tasks) {
+            if ($entry.ContainsKey('WasEnabled') -and
+                (Get-VerifiedTask $entry.Task -Recovery:$entry.Recovery) -ieq $entry.Target) {
+                if ($entry.WasEnabled) { $entry.Task.Enabled = $true }
+                if ($entry.Journaled) { $Journal.DeleteValue($entry.Preference, $false) }
+            }
+        }
+        throw
+    }
+}
+
 # The restart preference survives an interrupted upgrade. This key lives in
 # the installer-owned native HKLM view, not in the legacy profile.
 $journalPath = 'SOFTWARE\FocuserMachine\Startup'
@@ -206,105 +263,115 @@ $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
 $journal = $hklm.CreateSubKey($journalPath)
 try {
     $task = Find-FocuserTask
+    $recovery = Find-FocuserTask $recoveryTaskName
+    $recoveryPreference = "$sid.RecoveryEnabled"
     if ($Operation -ne 'Register') {
         Assert-NoRunningFocuser ([Diagnostics.Process]::GetProcessesByName('focuser-ui')) $MaintenancePid $legacy $installed
         if ($Operation -eq 'Prepare') { Set-MachineHostRegistrations Check }
+        # Verify both tasks before changing either. Disable the checker first
+        # so an upgrade or uninstall cannot race a newly scheduled check.
+        $tasks = @()
+        if ($null -ne $recovery) {
+            $target = Get-VerifiedTask $recovery -Recovery
+            $tasks += @{ Task = $recovery; Name = $recoveryTaskName; Target = $target; Recovery = $true; Preference = $recoveryPreference }
+        }
         if ($null -ne $task) {
             $target = Get-VerifiedTask $task
-            Assert-StartupTaskIdle $task
-            $wasEnabled = [bool] $task.Enabled
-            $recordedForThisAttempt = $null -eq $journal.GetValue($sid, $null)
-            if ($recordedForThisAttempt) {
-                $journal.SetValue($sid, [int] $wasEnabled, 'DWord')
-            }
-            $task.Enabled = $false
-            if ((Get-VerifiedTask $task) -ine $target -or $task.Enabled) {
-                throw 'The startup task changed during migration.'
-            }
-            try {
-                Assert-StartupTaskIdle $task
-                Assert-NoRunningFocuser ([Diagnostics.Process]::GetProcessesByName('focuser-ui')) $MaintenancePid $legacy $installed
-            } catch {
-                if ($wasEnabled) { $task.Enabled = $true }
-                if ($recordedForThisAttempt) { $journal.DeleteValue($sid, $false) }
-                throw
-            }
-            $root.DeleteTask($taskName, 0)
-            if ($null -ne (Find-FocuserTask)) { throw 'Could not retire the Focuser task.' }
+            $tasks += @{ Task = $task; Name = $taskName; Target = $target; Recovery = $false; Preference = $sid }
         }
+        Suspend-FocuserTasks $tasks $journal $MaintenancePid $legacy $installed
+        foreach ($entry in $tasks) {
+            $root.DeleteTask($entry.Name, 0)
+            if ($null -ne (Find-FocuserTask $entry.Name)) { throw "Could not retire $($entry.Name)." }
+        }
+        $journal.DeleteValue('RecoveryStartupAcl', $false)
+        $journal.DeleteValue('RecoveryCheckAcl', $false)
+        $journal.DeleteValue('RecoveryPrincipal', $false)
+        $journal.DeleteSubKey('RecoverySession', $false)
+        [IO.File]::Delete([IO.Path]::Combine($directory, 'recovery.lock'))
         # An interrupted install can leave registrations even when no task
         # remains. Withdraw these before replacing any installed files.
         Set-MachineHostRegistrations Remove
     } elseif ($Operation -eq 'Register') {
-        if ($null -ne $task) { throw 'Refusing to overwrite an existing Focuser task.' }
+        if ($null -ne $task -or $null -ne $recovery) { throw 'Refusing to overwrite an existing Focuser task.' }
         if (-not [IO.File]::Exists($installed)) { throw 'Focuser has not been installed.' }
 
         Set-MachineHostRegistrations Check
         Write-NativeHostManifests
-
-        $definition = $scheduler.NewTask(0)
-        $definition.RegistrationInfo.Description = 'Launches Focuser from its machine installation.'
-        $definition.Principal.UserId = $sid
-        $definition.Principal.LogonType = 3
-        $definition.Principal.RunLevel = 1
         $enableStartup = $journal.GetValue($sid, 1) -eq 1
-        $definition.Settings.Enabled = $false
-        $definition.Settings.ExecutionTimeLimit = 'PT0S'
-        Set-StartupBatterySettings $definition.Settings
-        if ($NativeRecovery) { Set-StartupRecoverySettings $definition.Settings }
-        $trigger = $definition.Triggers.Create(9)
-        $trigger.UserId = $sid
-        $action = $definition.Actions.Create(0)
-        $action.Path = $installed
-        $action.Arguments = '--autostart'
-        $action.WorkingDirectory = $directory
+        $enableRecovery = $journal.GetValue($recoveryPreference, 1) -eq 1
         # Task owner and writers are privileged. The interactive account may
-        # read the task. The scheduler triggers it at that account's logon.
+        # read the task. CREATE | DONT_ADD_PRINCIPAL_ACE avoids overwriting.
         $sddl = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;$sid)"
-        # CREATE | DONT_ADD_PRINCIPAL_ACE. Never overwrite a task in a race.
-        $registered = $root.RegisterTaskDefinition($taskName, $definition, 18, $sid, $null, 3, $sddl)
+        $created = @()
         try {
-            $initial = $registered.GetSecurityDescriptor(5)
-            $sections = [Security.AccessControl.AccessControlSections] 'Owner, Access'
-            $expected = ([Security.AccessControl.RawSecurityDescriptor]::new($sddl)).GetSddlForm($sections)
-            try {
-                Assert-ProtectedTaskAcl $sddl $initial
-            } catch {
-                # Reapply the descriptor to the registered object if creation
-                # applied different security. The task is still disabled.
-                $actual = $initial
-                try {
-                    $registered.SetSecurityDescriptor($sddl, 16)
-                    $actual = $registered.GetSecurityDescriptor(5)
-                    Assert-ProtectedTaskAcl $sddl $actual
-                } catch {
-                    throw "Startup ACL verification failed. Requested: $sddl; registered: $initial; after ACL update: $actual. $($_.Exception.Message)"
+            $names = @($taskName)
+            if ($NativeRecovery) { $names += $recoveryTaskName }
+            foreach ($name in $names) {
+                $isRecovery = $name -eq $recoveryTaskName
+                $definition = $scheduler.NewTask(0)
+                $definition.Principal.UserId = $sid
+                $definition.Principal.LogonType = 3
+                $definition.Principal.RunLevel = 1
+                $definition.Settings.Enabled = $false
+                $definition.Settings.MultipleInstances = 2
+                Set-StartupBatterySettings $definition.Settings
+                if ($isRecovery) {
+                    $definition.RegistrationInfo.Description = 'Checks whether the scheduled Focuser desktop needs crash recovery.'
+                    Set-RecoverySchedule $definition $sid
+                } else {
+                    $definition.RegistrationInfo.Description = 'Launches Focuser from its machine installation.'
+                    $definition.Settings.ExecutionTimeLimit = 'PT0S'
+                    $trigger = $definition.Triggers.Create(9)
+                    $trigger.UserId = $sid
+                }
+                $action = $definition.Actions.Create(0)
+                $action.Path = $installed
+                $action.Arguments = if ($isRecovery) { '--recovery-check' } else { '--autostart' }
+                $action.WorkingDirectory = $directory
+                $registered = $root.RegisterTaskDefinition($name, $definition, 18, $sid, $null, 3, $sddl)
+                $created += @{ Task = $registered; Name = $name; Recovery = $isRecovery }
+                $null = Confirm-RegisteredTaskAcl $registered $sddl
+                if ((Get-VerifiedTask $registered -Recovery:$isRecovery) -ine $installed -or $registered.Enabled) {
+                    throw "The new $name task does not match its disabled machine definition."
+                }
+                Assert-StartupBatterySettings $registered.Definition.Settings
+            }
+
+            Set-MachineHostRegistrations Publish
+            foreach ($entry in $created) {
+                $enabled = if ($entry.Recovery) { $enableRecovery } else { $enableStartup }
+                if ($enabled) { $entry.Task.Enabled = $true }
+                $descriptor = $entry.Task.GetSecurityDescriptor(5)
+                Assert-ProtectedTaskAcl $sddl $descriptor
+                if ([bool] $entry.Task.Enabled -ne $enabled) {
+                    throw "The $($entry.Name) task did not retain its saved enabled state."
+                }
+                Assert-StartupBatterySettings $entry.Task.Definition.Settings
+                if ($entry.Recovery) {
+                    Assert-RecoverySchedule $entry.Task.Definition
+                    $journal.SetValue('RecoveryCheckAcl', $descriptor, 'String')
+                } elseif ($NativeRecovery) {
+                    $journal.SetValue('RecoveryStartupAcl', $descriptor, 'String')
+                    $journal.SetValue('RecoveryPrincipal', [string] $entry.Task.Definition.Principal.UserId, 'String')
                 }
             }
-            if ($initial -cne $expected) {
-                [Console]::WriteLine("Startup ACL requested: $expected; initially returned: $initial")
-            }
-            if ((Get-VerifiedTask $registered) -ine $installed -or $registered.Enabled) {
-                throw 'The new startup task does not match its disabled machine definition.'
-            }
-            Assert-StartupBatterySettings $registered.Definition.Settings
-            if ($NativeRecovery) { Assert-StartupRecoverySettings $registered.Definition.Settings }
-            Set-MachineHostRegistrations Publish
-            if ($enableStartup) { $registered.Enabled = $true }
-            Assert-ProtectedTaskAcl $sddl ($registered.GetSecurityDescriptor(5))
-            if ([bool] $registered.Enabled -ne $enableStartup) {
-                throw 'The startup task did not retain the saved enabled state.'
-            }
-            Assert-StartupBatterySettings $registered.Definition.Settings
-            if ($NativeRecovery) { Assert-StartupRecoverySettings $registered.Definition.Settings }
             $journal.DeleteValue($sid, $false)
+            if ($NativeRecovery) { $journal.DeleteValue($recoveryPreference, $false) }
         } catch {
             $failure = $_.Exception.Message
-            try { $registered.Enabled = $false } catch { $failure += " Could not disable failed task: $($_.Exception.Message)" }
-            try {
-                $root.DeleteTask($taskName, 0)
-                if ($null -ne (Find-FocuserTask)) { throw 'Task is still present.' }
-            } catch { $failure += " Could not remove failed task: $($_.Exception.Message)" }
+            foreach ($entry in $created) {
+                try { $entry.Task.Enabled = $false } catch { $failure += " Could not disable $($entry.Name): $($_.Exception.Message)" }
+            }
+            foreach ($entry in $created) {
+                try {
+                    $root.DeleteTask($entry.Name, 0)
+                    if ($null -ne (Find-FocuserTask $entry.Name)) { throw 'Task is still present.' }
+                } catch { $failure += " Could not remove $($entry.Name): $($_.Exception.Message)" }
+            }
+            $journal.DeleteValue('RecoveryStartupAcl', $false)
+            $journal.DeleteValue('RecoveryCheckAcl', $false)
+            $journal.DeleteValue('RecoveryPrincipal', $false)
             try { Set-MachineHostRegistrations Remove } catch { $failure += " Could not withdraw native hosts: $($_.Exception.Message)" }
             throw $failure
         }

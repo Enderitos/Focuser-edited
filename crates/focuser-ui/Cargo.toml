@@ -13,12 +13,12 @@ native-tray = [
     "windows/Win32_UI_HiDpi",
     "windows/Win32_Networking_WinSock",
     "windows/Win32_System_RemoteDesktop",
+    "windows/Win32_System_Com",
+    "windows/Win32_System_TaskScheduler",
 ]
 
 native-slint = [
     "native-tray", "dep:slint", "dep:slint-build",
-    "windows/Win32_System_Com",
-    "windows/Win32_System_TaskScheduler",
     "windows/Win32_System_Variant",
     "windows/Win32_UI_Controls_Dialogs",
 ]

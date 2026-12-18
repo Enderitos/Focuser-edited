@@ -9,7 +9,7 @@ fn main() -> std::io::Result<()> {
     let log = args.next().expect("probe log path");
     {
         let mut file = OpenOptions::new().create(true).append(true).open(log)?;
-        writeln!(file, "{}", process::id())?;
+        writeln!(file, "{} {}", process::id(), session()?)?;
     }
     match mode.to_str() {
         Some("clean") => Ok(()),
@@ -17,4 +17,23 @@ fn main() -> std::io::Result<()> {
         Some("abort") => process::abort(),
         _ => panic!("unknown probe mode"),
     }
+}
+
+#[cfg(windows)]
+fn session() -> std::io::Result<u32> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn ProcessIdToSessionId(pid: u32, session: *mut u32) -> i32;
+    }
+    let mut session = 0;
+    // SAFETY: The output pointer refers to writable storage for one DWORD.
+    if unsafe { ProcessIdToSessionId(process::id(), &mut session) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(session)
+}
+
+#[cfg(not(windows))]
+fn session() -> std::io::Result<u32> {
+    Ok(0)
 }

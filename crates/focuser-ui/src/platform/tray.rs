@@ -94,6 +94,9 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
     let Some(listener) = super::instance::bind_api(login, elevated)? else {
         return Ok(());
     };
+    if elevated {
+        super::startup_recovery::note_start(login);
+    }
     let state = crate::open_app_state()?;
     if elevated {
         if let Ok(engine) = state.engine.lock() {
@@ -218,6 +221,9 @@ unsafe extern "system" fn default_window_proc(
         // SAFETY: Defer the refresh to the owning window's outer message loop.
         let _ = unsafe { PostMessageW(window, OVERRIDES_CHANGED, WPARAM(0), LPARAM(0)) };
     }
+    if message == WM_ENDSESSION && wparam.0 != 0 {
+        super::startup_recovery::note_exit();
+    }
     if message == TRAY {
         // Sent messages arrive directly here. Posted ones reach here via
         // DispatchMessageW. Defer actions in both cases to the outer loop.
@@ -309,6 +315,7 @@ unsafe fn message_loop(
                                     "The lock state could not be read.",
                                 );
                             } else {
+                                super::startup_recovery::note_exit();
                                 return Ok(());
                             }
                         }

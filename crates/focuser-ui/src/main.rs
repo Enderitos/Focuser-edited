@@ -113,6 +113,15 @@ fn main() {
         )
         .init();
 
+    #[cfg(all(windows, not(feature = "desktop")))]
+    if std::env::args().nth(1).as_deref() == Some("--recovery-check") {
+        if let Err(error) = platform::startup_recovery::check(elevated) {
+            warn!(%error, "Focuser recovery check failed");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     #[cfg(windows)]
     if let Some(operation) = std::env::args().nth(1)
         && matches!(
@@ -151,7 +160,7 @@ fn main() {
     {
         if let Err(error) = platform::tray::run(elevated) {
             warn!(error = %format_args!("{error:#}"), "Focuser native startup failed");
-            std::process::exit(1);
+            std::process::exit(platform::startup_recovery::APPLICATION_EXIT_ERROR);
         }
     }
 

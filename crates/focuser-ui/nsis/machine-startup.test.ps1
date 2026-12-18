@@ -6,9 +6,9 @@ $errors = $null
 $source = Join-Path $PSScriptRoot 'machine-startup.ps1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($source, [ref] $tokens, [ref] $errors)
 if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
-foreach ($name in 'Assert-NoRunningFocuser', 'Assert-StartupTaskIdle',
+foreach ($name in 'Assert-NoRunningFocuser', 'Assert-StartupTaskIdle', 'Suspend-FocuserTasks',
     'Set-StartupBatterySettings', 'Assert-StartupBatterySettings',
-    'Set-StartupRecoverySettings', 'Assert-StartupRecoverySettings') {
+    'Set-RecoverySchedule', 'Assert-RecoverySchedule') {
     $function = $ast.Find({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
@@ -67,7 +67,57 @@ $task.Instances = 0
 Assert-StartupTaskIdle $task
 Write-Output 'Maintenance rejects a queued or running startup task, even when it is disabled.'
 
-# Exercise Windows' task definition without registering or running any task.
+function Get-VerifiedTask($Task, [switch] $Recovery) {
+    if ([bool] $Recovery -ne $Task.IsRecovery) { throw 'Wrong task was verified.' }
+    $Task.Target
+}
+
+$journal = [pscustomobject] @{ Values = @{} }
+$journal | Add-Member ScriptMethod GetValue {
+    param($Name, $Default)
+    if ($this.Values.ContainsKey($Name)) { return $this.Values[$Name] }
+    return $Default
+}
+$journal | Add-Member ScriptMethod SetValue {
+    param($Name, $Value, $Kind)
+    if ($Kind -ne 'DWord') { throw 'Unexpected journal value kind.' }
+    $this.Values[$Name] = $Value
+}
+$journal | Add-Member ScriptMethod DeleteValue { param($Name, $MissingError) $this.Values.Remove($Name) }
+function New-MaintenanceTask([bool] $Enabled, [bool] $Recovery, [bool] $Race) {
+    $task = [pscustomobject] @{
+        State = 3; Enabled = $Enabled; IsRecovery = $Recovery; Target = $installed; Race = $Race
+    }
+    $task | Add-Member ScriptMethod GetInstances {
+        param($Flags)
+        return @{ Count = [int] ($this.Race -and !$this.Enabled) }
+    }
+    return $task
+}
+$checker = New-MaintenanceTask $true $true $true
+$startup = New-MaintenanceTask $false $false $false
+$pair = @(
+    @{ Task = $checker; Target = $installed; Recovery = $true; Preference = 'recovery' },
+    @{ Task = $startup; Target = $installed; Recovery = $false; Preference = 'startup' }
+)
+$blocked = $false
+try {
+    Suspend-FocuserTasks $pair $journal $PID $legacy $installed
+} catch {
+    if ($_.Exception.Message -cne 'Focuser startup is running or queued. Retry after Focuser has quit.') { throw }
+    $blocked = $true
+}
+if (!$blocked -or !$checker.Enabled -or $startup.Enabled -or $journal.Values.Count -ne 0) {
+    throw 'Maintenance did not roll back both tasks when the checker raced the disable.'
+}
+$checker.Race = $false
+Suspend-FocuserTasks $pair $journal $PID $legacy $installed
+if ($checker.Enabled -or $startup.Enabled -or $journal.Values['recovery'] -ne 1 -or $journal.Values['startup'] -ne 0) {
+    throw 'Maintenance failed to disable both tasks and preserve their enabled preferences.'
+}
+Write-Output 'Maintenance disables both tasks and preserves preferences when a recovery check races it.'
+
+# Exercise the Windows task definition without registering or running a task.
 $scheduler = [Activator]::CreateInstance([type]::GetTypeFromProgID('Schedule.Service'))
 $scheduler.Connect()
 $definition = $scheduler.NewTask(0)
@@ -75,7 +125,6 @@ $settings = $definition.Settings
 $settings.DisallowStartIfOnBatteries = $true
 $settings.StopIfGoingOnBatteries = $true
 Set-StartupBatterySettings $settings
-Set-StartupRecoverySettings $settings
 Assert-StartupBatterySettings $definition.Settings
 
 foreach ($property in 'DisallowStartIfOnBatteries', 'StopIfGoingOnBatteries') {
@@ -93,142 +142,124 @@ foreach ($property in 'DisallowStartIfOnBatteries', 'StopIfGoingOnBatteries') {
 Assert-StartupBatterySettings $definition.Settings
 Write-Output 'Both battery settings are applied and a mismatch in either value is rejected.'
 
-# Check the Windows task definition after serialization and import.
+# Validate that Windows round-trips the dedicated check's indefinite logon
+# repetition and battery options. The ordinary startup definition stays one-shot.
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+Set-RecoverySchedule $definition $sid
 $action = $definition.Actions.Create(0)
 $action.Path = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
 $action.Arguments = '/d /c exit 0'
 $readBack = $scheduler.NewTask(0)
 $readBack.XmlText = $definition.XmlText
-Assert-StartupBatterySettings $readBack.Settings
-Assert-StartupRecoverySettings $readBack.Settings
-foreach ($case in @(
-    @{ Property = 'RestartInterval'; Value = 'PT2M' },
-    @{ Property = 'RestartCount'; Value = 4 },
-    @{ Property = 'MultipleInstances'; Value = 0 }
-)) {
-    $settings.($case.Property) = $case.Value
-    $rejected = $false
-    try {
-        Assert-StartupRecoverySettings $definition.Settings
-    } catch {
-        if ($_.Exception.Message -cne 'The startup task did not retain the requested recovery settings.') { throw }
-        $rejected = $true
-    }
-    if (!$rejected) { throw "Read-back incorrectly accepted a different $($case.Property)." }
-    Set-StartupRecoverySettings $settings
+Assert-RecoverySchedule $readBack
+$readBack.Triggers.Item(1).Repetition.Interval = 'PT2M'
+$rejected = $false
+try {
+    Assert-RecoverySchedule $readBack
+} catch {
+    if ($_.Exception.Message -cne 'The recovery task did not retain its one-minute check schedule.') { throw }
+    $rejected = $true
 }
-Write-Output 'Windows retains three one-minute retries and ignores overlapping launches.'
+if (!$rejected) { throw 'Read-back incorrectly accepted a different recovery interval.' }
+Write-Output 'Windows retains the one-minute recovery schedule and battery settings.'
 
 if ($ExerciseRecovery) {
-    # The probes run at least privilege on a disposable Windows runner. Each
-    # process records its launch before exiting, independently of the task result.
+    # Baseline: https://github.com/Enderitos/Focuser-edited/actions/runs/50386069836
+    # RestartOnFailure retried a missing executable, but neither a nonzero
+    # exit nor a native abort. Both failures must relaunch through the new Rust
+    # recovery decision and Task Scheduler RunEx path.
     $root = $scheduler.GetFolder('\')
-    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $prefix = 'Focuser-RecoveryTest-' + [guid]::NewGuid().ToString('N')
     $directory = Join-Path ([IO.Path]::GetTempPath()) $prefix
     $null = New-Item -ItemType Directory -Path $directory
     $executable = Join-Path $directory 'startup-recovery-probe.exe'
-    $missingExecutable = Join-Path $directory 'launch-control.exe'
-    $clean = @{ Name = 'clean'; Mode = 'clean' }
-    $nonzero = @{ Name = 'nonzero'; Mode = 'nonzero' }
-    $abort = @{ Name = 'abort'; Mode = 'abort' }
-    $launchControl = @{ Name = 'launch-control'; Mode = 'clean' }
-    $cases = @($clean, $nonzero, $abort, $launchControl)
-    $registeredNames = @()
+    $cases = @(
+        @{ Mode = 'clean'; Expected = '00000000'; Launches = 1 },
+        @{ Mode = 'nonzero'; Expected = '00000025'; Launches = 2 },
+        @{ Mode = 'abort'; Expected = 'C0000409'; Launches = 2 },
+        @{ Mode = 'absent'; Expected = '00041303'; Launches = 0 }
+    )
+    $names = @()
     try {
         rustc --edition 2024 --target x86_64-pc-windows-msvc (Join-Path $PSScriptRoot 'startup-recovery-probe.rs') -o $executable
         if ($LASTEXITCODE -ne 0) { throw 'Could not compile the native startup recovery probe.' }
-        $start = (Get-Date).AddSeconds(25)
-        Write-Output "Testing recovery on Windows $([Environment]::OSVersion.Version), trigger $($start.ToString('o'))."
+        $start = (Get-Date).AddSeconds(12)
         foreach ($case in $cases) {
             $probe = $scheduler.NewTask(0)
             $probe.Principal.UserId = $sid
             $probe.Principal.LogonType = 3
             $probe.Principal.RunLevel = 0
-            $probe.Settings.ExecutionTimeLimit = 'PT0S'
+            $probe.Settings.MultipleInstances = 2
             Set-StartupBatterySettings $probe.Settings
-            Set-StartupRecoverySettings $probe.Settings
             $trigger = $probe.Triggers.Create(1)
-            $trigger.StartBoundary = $start.ToString("yyyy-MM-dd'T'HH:mm:ss")
-            $case.TaskName = "$prefix-$($case.Name)"
-            $case.Marker = Join-Path $directory "$($case.Name).log"
-            $case.Launches = 0
-            $case.SawExpectedResult = $false
+            $boundary = if ($case.Mode -eq 'absent') { $start.AddHours(1) } else { $start }
+            $trigger.StartBoundary = $boundary.ToString("yyyy-MM-dd'T'HH:mm:ss")
+            $case.Name = "$prefix-$($case.Mode)"
+            $case.Marker = Join-Path $directory "$($case.Mode).log"
             $action = $probe.Actions.Create(0)
-            $action.Path = if ($case.Name -eq 'launch-control') { $missingExecutable } else { $executable }
-            $action.Arguments = '{0} "{1}"' -f $case.Mode, $case.Marker
-            $registered = $root.RegisterTaskDefinition($case.TaskName, $probe, 2, $sid, $null, 3, $null)
-            $registeredNames += $case.TaskName
-            Assert-StartupBatterySettings $registered.Definition.Settings
-            Assert-StartupRecoverySettings $registered.Definition.Settings
+            $action.Path = $executable
+            $mode = if ($case.Mode -eq 'absent') { 'clean' } else { $case.Mode }
+            $action.Arguments = '{0} "{1}"' -f $mode, $case.Marker
+            $null = $root.RegisterTaskDefinition($case.Name, $probe, 2, $sid, $null, 3, $null)
+            $names += $case.Name
         }
-        $cleanObservedAt = $null
-        while ((Get-Date) -lt $start.AddSeconds(150)) {
-            foreach ($case in $cases) {
-                $probe = $root.GetTask($case.TaskName)
-                $lastRun = [datetime] $probe.LastRunTime
+        foreach ($case in $cases) {
+            $deadline = $start.AddSeconds(35)
+            do {
+                $probe = $root.GetTask($case.Name)
                 $result = '{0:X8}' -f [int] $probe.LastTaskResult
-                $state = $probe.State
+                $launches = 0
                 if (Test-Path -LiteralPath $case.Marker) {
-                    $case.Launches = @(Get-Content -LiteralPath $case.Marker).Count
+                    $records = @(Get-Content -LiteralPath $case.Marker)
+                    $launches = $records.Count
+                    if ($launches -eq 1) { $case.Session = ($records[0] -split ' ')[1] }
                 }
-                $snapshot = "launches=$($case.Launches) state=$state lastRun=$($lastRun.ToString('o')) result=0x$result"
-                if ($case.Snapshot -ne $snapshot) {
-                    Write-Output "$($case.Name) $snapshot"
-                    $case.Snapshot = $snapshot
-                }
-                switch ($case.Name) {
-                    'clean' {
-                        if ($case.Launches -gt 0 -and $result -eq '00000000' -and !$cleanObservedAt) {
-                            $cleanObservedAt = Get-Date
-                        }
-                    }
-                    'nonzero' {
-                        if ($result -in '00000025', '80070025') { $case.SawExpectedResult = $true }
-                    }
-                    'abort' {
-                        # The pinned x64 Rust toolchain implements abort with
-                        # fast-fail, which reports STATUS_STACK_BUFFER_OVERRUN.
-                        if ($result -in 'C0000409', 'D0000409') { $case.SawExpectedResult = $true }
-                    }
-                    'launch-control' {
-                        # Restore the executable after Windows reports it
-                        # missing. Only the scheduler can start it afterward.
-                        if (!$case.SawExpectedResult -and $result -in '80070002', '00000002') {
-                            Copy-Item -LiteralPath $executable -Destination $missingExecutable
-                            $case.SawExpectedResult = $true
-                        }
-                    }
-                }
-            }
-            if ($cleanObservedAt -and (Get-Date) -ge $cleanObservedAt.AddSeconds(75) -and
-                $nonzero.Launches -ge 2 -and $abort.Launches -ge 2 -and $launchControl.Launches -ge 1) { break }
-            Start-Sleep -Seconds 2
-        }
-        if (!$launchControl.SawExpectedResult) {
-            Write-Warning 'Launch-failure control did not report the expected missing executable.'
-        } elseif ($launchControl.Launches -eq 0) {
-            Write-Warning 'Launch-failure control was not retried after its executable became available.'
-        } else {
-            Write-Output 'Launch-failure control confirmed that this runner retried a failed launch.'
-        }
-        $failures = @()
-        if (!$cleanObservedAt) { $failures += 'Clean-exit probe did not successfully complete.' }
-        elseif ((Get-Date) -lt $cleanObservedAt.AddSeconds(75)) { $failures += 'Clean-exit observation window was incomplete.' }
-        if ($clean.Launches -gt 1) { $failures += 'Task Scheduler retried a successful exit.' }
-        foreach ($case in $nonzero, $abort) {
-            if ($case.Launches -eq 0) {
-                $failures += "$($case.Name) probe never launched."
-            } elseif (!$case.SawExpectedResult) {
-                $failures += "$($case.Name) probe never reported the expected failure result."
-            } elseif ($case.Launches -lt 2) {
-                $failures += "Task Scheduler did not retry the $($case.Name) probe."
+                $initialLaunches = if ($case.Mode -eq 'absent') { 0 } else { 1 }
+                if ($result -eq $case.Expected -and $launches -eq $initialLaunches) { break }
+                Start-Sleep -Seconds 1
+            } while ((Get-Date) -lt $deadline)
+            Write-Output "$($case.Mode) initial launches=$launches result=0x$result"
+            if ($result -ne $case.Expected -or $launches -ne $initialLaunches) {
+                throw "Unexpected initial result from the $($case.Mode) probe."
             }
         }
-        if ($failures.Count) { throw ($failures -join ' ') }
-        Write-Output 'Task Scheduler retried both a nonzero exit and a native abort and left a successful exit stopped.'
+
+        # The Rust test uses the production COM result reader, state machine
+        # and RunEx request. Scoped fixture names only exist in the test build.
+        $sessions = @($cases | Where-Object { $_.Mode -ne 'absent' } | ForEach-Object { $_.Session } | Sort-Object -Unique)
+        if ($sessions.Count -ne 1 -or $sessions[0] -notmatch '^[1-9][0-9]*$') {
+            throw 'Recovery probes did not start in the same interactive Windows session.'
+        }
+        $env:FOCUSER_CI_RECOVERY_TASK_PREFIX = $prefix
+        $env:FOCUSER_CI_RECOVERY_SESSION_ID = $sessions[0]
+        try {
+            cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --bin focuser-ui -- platform::startup_recovery::tests::scheduled_probe_recovery --exact --ignored --nocapture
+            if ($LASTEXITCODE -ne 0) { throw 'Rust recovery integration test failed.' }
+        } finally {
+            Remove-Item Env:\FOCUSER_CI_RECOVERY_TASK_PREFIX, Env:\FOCUSER_CI_RECOVERY_SESSION_ID
+        }
+        $deadline = (Get-Date).AddSeconds(30)
+        do {
+            $allFinished = $true
+            foreach ($case in $cases) {
+                $case.Observed = 0
+                if (Test-Path -LiteralPath $case.Marker) {
+                    $case.Observed = @(Get-Content -LiteralPath $case.Marker).Count
+                }
+                $case.Running = $root.GetTask($case.Name).State -in 2, 4
+                if ($case.Observed -lt $case.Launches -or $case.Running) { $allFinished = $false }
+            }
+            if ($allFinished) { break }
+            Start-Sleep -Seconds 1
+        } while ((Get-Date) -lt $deadline)
+        foreach ($case in $cases) {
+            Write-Output "$($case.Mode) final launches=$($case.Observed)"
+            if ($case.Observed -ne $case.Launches -or $case.Running) {
+                throw "Unexpected launch count or task state for the $($case.Mode) recovery probe."
+            }
+        }
     } finally {
-        foreach ($name in $registeredNames) { $root.DeleteTask($name, 0) }
+        foreach ($name in $names) { $root.DeleteTask($name, 0) }
         Remove-Item -LiteralPath $directory -Recurse
     }
 }
