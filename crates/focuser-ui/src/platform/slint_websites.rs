@@ -155,7 +155,23 @@ fn show(
     match request {
         ViewRequest::Websites => show_websites(state, classic, None),
         ViewRequest::OverrideSettings(list) => show_websites(state, classic, Some(*list)),
-        ViewRequest::Override { from_extension } => show_override(state, *from_extension),
+        ViewRequest::Override { from_extension } => {
+            let sites = if *from_extension {
+                state.take_website_override_offer()
+            } else {
+                state.recent_website_override_sites()
+            }
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "Could not load recent blocked sites");
+                None
+            })
+            .unwrap_or_default();
+            if *from_extension && sites.is_empty() {
+                show_websites(state, classic, None)
+            } else {
+                show_override(state, sites, *from_extension)
+            }
+        }
     }
 }
 
@@ -200,22 +216,11 @@ fn show_websites(
     Ok(())
 }
 
-fn show_override(state: Arc<AppState>, from_extension: bool) -> anyhow::Result<()> {
-    let sites = if from_extension {
-        state.take_website_override_offer()
-    } else {
-        state.recent_website_override_sites()
-    };
-    let sites = sites
-        .unwrap_or_else(|error| {
-            tracing::warn!(%error, "Could not load recent blocked sites");
-            None
-        })
-        .unwrap_or_default();
+fn show_override(state: Arc<AppState>, sites: Vec<String>, preselect: bool) -> anyhow::Result<()> {
     if OVERRIDE.with_borrow(|slot| {
         slot.as_ref().is_some_and(|view| {
             if view.get_stage() == OverrideStage::Site {
-                website_override::set_sites(view, sites.clone(), from_extension);
+                website_override::set_sites(view, sites.clone(), preselect);
             }
             focus(view.window());
             true
@@ -224,7 +229,7 @@ fn show_override(state: Arc<AppState>, from_extension: bool) -> anyhow::Result<(
         return Ok(());
     }
     let view = OverrideDialog::new()?;
-    website_override::set_sites(&view, sites, from_extension);
+    website_override::set_sites(&view, sites, preselect);
     website_override::bind(&view, state);
     let weak = view.as_weak();
     view.on_dismiss(move || {
@@ -250,4 +255,68 @@ fn release_override() {
             slot.take();
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use focuser_common::types::{BlockList, IntentionalOverride, WebsiteRule};
+    use focuser_core::{BlockEngine, Database};
+    use slint::platform::{Platform, WindowAdapter, software_renderer::MinimalSoftwareWindow};
+    use std::rc::Rc;
+
+    struct Offscreen;
+
+    impl Platform for Offscreen {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            Ok(MinimalSoftwareWindow::new(Default::default()))
+        }
+    }
+
+    #[test]
+    fn open_focuser_routes_using_fresh_eligible_reports() {
+        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let mut list = BlockList::new("Focus");
+        list.websites.push(WebsiteRule::domain("eligible.test"));
+        list.intentional_override = Some(IntentionalOverride {
+            enabled: true,
+            question: "Why?".into(),
+            answer_hash: IntentionalOverride::hash_answer("Work").unwrap(),
+        });
+        db.create_block_list(&list).unwrap();
+        let state = Arc::new(AppState::new_headless(BlockEngine::new(db).unwrap()));
+        let (classic, _) = mpsc::channel();
+        let extension = ViewRequest::Override {
+            from_extension: true,
+        };
+        state.note_website_block("unrelated.test");
+        state.request_website_override_offer();
+        show(state.clone(), classic.clone(), &extension).unwrap();
+        assert!(VIEW.with_borrow(Option::is_some));
+        assert!(OVERRIDE.with_borrow(Option::is_none));
+
+        state.note_website_block("eligible.test");
+        state.request_website_override_offer();
+        show(state.clone(), classic.clone(), &extension).unwrap();
+        let dialog = OVERRIDE.with_borrow_mut(Option::take).unwrap();
+        assert_eq!(dialog.get_value(), "eligible.test");
+        assert_eq!(dialog.get_stage(), OverrideStage::Site);
+        dialog.hide().unwrap();
+
+        show(state.clone(), classic.clone(), &extension).unwrap();
+        assert!(OVERRIDE.with_borrow(Option::is_none));
+        show(
+            state,
+            classic,
+            &ViewRequest::Override {
+                from_extension: false,
+            },
+        )
+        .unwrap();
+        let manual = OVERRIDE.with_borrow_mut(Option::take).unwrap();
+        assert!(manual.get_value().is_empty());
+        manual.hide().unwrap();
+        VIEW.with_borrow_mut(Option::take).unwrap().hide().unwrap();
+    }
 }

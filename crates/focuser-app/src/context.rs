@@ -254,8 +254,6 @@ impl AppContext {
                 eligible.push(host);
             }
         }
-        // /api/show does not carry the tab or URL. Open the picker even without
-        // a usable report so stale reports and path-only rules can use manual entry.
         Ok(Some(eligible))
     }
 
