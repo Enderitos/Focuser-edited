@@ -120,54 +120,115 @@ foreach ($case in @(
 Write-Output 'Windows retains three one-minute retries and ignores overlapping launches.'
 
 if ($ExerciseRecovery) {
-    # Exercise the scheduler on a disposable Windows runner. These temporary
-    # least-privilege tasks run only the system shell's built-in exit command.
+    # The probes run at least privilege on a disposable Windows runner. Each
+    # process records its launch before exiting, independently of the task result.
     $root = $scheduler.GetFolder('\')
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $prefix = 'Focuser-RecoveryTest-' + [guid]::NewGuid().ToString('N')
-    $names = @{}
-    $firstRun = @{}
-    $start = (Get-Date).AddSeconds(15)
+    $directory = Join-Path ([IO.Path]::GetTempPath()) $prefix
+    $null = New-Item -ItemType Directory -Path $directory
+    $executable = Join-Path $directory 'startup-recovery-probe.exe'
+    $missingExecutable = Join-Path $directory 'launch-control.exe'
+    $clean = @{ Name = 'clean'; Mode = 'clean' }
+    $nonzero = @{ Name = 'nonzero'; Mode = 'nonzero' }
+    $abort = @{ Name = 'abort'; Mode = 'abort' }
+    $launchControl = @{ Name = 'launch-control'; Mode = 'clean' }
+    $cases = @($clean, $nonzero, $abort, $launchControl)
+    $registeredNames = @()
     try {
-        foreach ($code in 0, 37) {
+        rustc --edition 2024 --target x86_64-pc-windows-msvc (Join-Path $PSScriptRoot 'startup-recovery-probe.rs') -o $executable
+        if ($LASTEXITCODE -ne 0) { throw 'Could not compile the native startup recovery probe.' }
+        $start = (Get-Date).AddSeconds(25)
+        Write-Output "Testing recovery on Windows $([Environment]::OSVersion.Version), trigger $($start.ToString('o'))."
+        foreach ($case in $cases) {
             $probe = $scheduler.NewTask(0)
             $probe.Principal.UserId = $sid
             $probe.Principal.LogonType = 3
             $probe.Principal.RunLevel = 0
+            $probe.Settings.ExecutionTimeLimit = 'PT0S'
             Set-StartupBatterySettings $probe.Settings
             Set-StartupRecoverySettings $probe.Settings
             $trigger = $probe.Triggers.Create(1)
             $trigger.StartBoundary = $start.ToString("yyyy-MM-dd'T'HH:mm:ss")
+            $case.TaskName = "$prefix-$($case.Name)"
+            $case.Marker = Join-Path $directory "$($case.Name).log"
+            $case.Launches = 0
+            $case.SawExpectedResult = $false
             $action = $probe.Actions.Create(0)
-            $action.Path = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
-            $action.Arguments = "/d /c exit $code"
-            $name = "$prefix-$code"
-            $null = $root.RegisterTaskDefinition($name, $probe, 2, $sid, $null, 3, $null)
-            $names[$code] = $name
+            $action.Path = if ($case.Name -eq 'launch-control') { $missingExecutable } else { $executable }
+            $action.Arguments = '{0} "{1}"' -f $case.Mode, $case.Marker
+            $registered = $root.RegisterTaskDefinition($case.TaskName, $probe, 2, $sid, $null, 3, $null)
+            $registeredNames += $case.TaskName
+            Assert-StartupBatterySettings $registered.Definition.Settings
+            Assert-StartupRecoverySettings $registered.Definition.Settings
         }
-        $failedTaskRetried = $false
-        while ((Get-Date) -lt $start.AddMinutes(2)) {
-            foreach ($code in 0, 37) {
-                $probe = $root.GetTask($names[$code])
+        $cleanObservedAt = $null
+        while ((Get-Date) -lt $start.AddSeconds(150)) {
+            foreach ($case in $cases) {
+                $probe = $root.GetTask($case.TaskName)
                 $lastRun = [datetime] $probe.LastRunTime
-                if ($lastRun -lt $start.AddSeconds(-1) -or $probe.LastTaskResult -ne $code) { continue }
-                if (!$firstRun.ContainsKey($code)) {
-                    if ($lastRun -ge $start.AddMinutes(1)) { throw "Missed the first execution for exit code $code." }
-                    $firstRun[$code] = $lastRun
-                } elseif ($lastRun -gt $firstRun[$code]) {
-                    if ($code -eq 0) { throw 'Task Scheduler retried a successful exit.' }
-                    $failedTaskRetried = $true
+                $result = '{0:X8}' -f [int] $probe.LastTaskResult
+                $state = $probe.State
+                if (Test-Path -LiteralPath $case.Marker) {
+                    $case.Launches = @(Get-Content -LiteralPath $case.Marker).Count
+                }
+                $snapshot = "launches=$($case.Launches) state=$state lastRun=$($lastRun.ToString('o')) result=0x$result"
+                if ($case.Snapshot -ne $snapshot) {
+                    Write-Output "$($case.Name) $snapshot"
+                    $case.Snapshot = $snapshot
+                }
+                switch ($case.Name) {
+                    'clean' {
+                        if ($case.Launches -gt 0 -and $result -eq '00000000' -and !$cleanObservedAt) {
+                            $cleanObservedAt = Get-Date
+                        }
+                    }
+                    'nonzero' {
+                        if ($result -in '00000025', '80070025') { $case.SawExpectedResult = $true }
+                    }
+                    'abort' {
+                        # The pinned x64 Rust toolchain implements abort with
+                        # fast-fail, which reports STATUS_STACK_BUFFER_OVERRUN.
+                        if ($result -in 'C0000409', 'D0000409') { $case.SawExpectedResult = $true }
+                    }
+                    'launch-control' {
+                        # Restore the executable after Windows reports it
+                        # missing. Only the scheduler can start it afterward.
+                        if (!$case.SawExpectedResult -and $result -in '80070002', '00000002') {
+                            Copy-Item -LiteralPath $executable -Destination $missingExecutable
+                            $case.SawExpectedResult = $true
+                        }
+                    }
                 }
             }
-            if ($failedTaskRetried -and $firstRun.ContainsKey(0) -and
-                (Get-Date) -ge $firstRun[0].AddSeconds(75)) { break }
+            if ($cleanObservedAt -and (Get-Date) -ge $cleanObservedAt.AddSeconds(75) -and
+                $nonzero.Launches -ge 2 -and $abort.Launches -ge 2 -and $launchControl.Launches -ge 1) { break }
             Start-Sleep -Seconds 2
         }
-        if (!$firstRun.ContainsKey(0)) { throw 'The successful-exit task did not run.' }
-        if (!$failedTaskRetried) { throw 'Task Scheduler did not retry the failed task.' }
-        if ((Get-Date) -lt $firstRun[0].AddSeconds(75)) { throw 'The successful-exit observation window was incomplete.' }
-        Write-Output 'Task Scheduler retried a failed exit and left a successful exit stopped.'
+        if (!$launchControl.SawExpectedResult) {
+            Write-Warning 'Launch-failure control did not report the expected missing executable.'
+        } elseif ($launchControl.Launches -eq 0) {
+            Write-Warning 'Launch-failure control was not retried after its executable became available.'
+        } else {
+            Write-Output 'Launch-failure control confirmed that this runner retried a failed launch.'
+        }
+        $failures = @()
+        if (!$cleanObservedAt) { $failures += 'Clean-exit probe did not successfully complete.' }
+        elseif ((Get-Date) -lt $cleanObservedAt.AddSeconds(75)) { $failures += 'Clean-exit observation window was incomplete.' }
+        if ($clean.Launches -gt 1) { $failures += 'Task Scheduler retried a successful exit.' }
+        foreach ($case in $nonzero, $abort) {
+            if ($case.Launches -eq 0) {
+                $failures += "$($case.Name) probe never launched."
+            } elseif (!$case.SawExpectedResult) {
+                $failures += "$($case.Name) probe never reported the expected failure result."
+            } elseif ($case.Launches -lt 2) {
+                $failures += "Task Scheduler did not retry the $($case.Name) probe."
+            }
+        }
+        if ($failures.Count) { throw ($failures -join ' ') }
+        Write-Output 'Task Scheduler retried both a nonzero exit and a native abort and left a successful exit stopped.'
     } finally {
-        foreach ($name in $names.Values) { $root.DeleteTask($name, 0) }
+        foreach ($name in $registeredNames) { $root.DeleteTask($name, 0) }
+        Remove-Item -LiteralPath $directory -Recurse
     }
 }
