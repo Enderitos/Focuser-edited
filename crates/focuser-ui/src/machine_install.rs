@@ -20,8 +20,13 @@ pub(crate) fn run(operation: &str) -> Result<(), String> {
     let system = focuser_common::windows_paths::system_directory().map_err(|e| e.to_string())?;
     // The operation is fixed and the PID comes from this process. No user-supplied path, shell
     // fragment, or task action reaches this invocation.
+    let recovery = if cfg!(feature = "desktop") {
+        ""
+    } else {
+        " -NativeRecovery"
+    };
     let script = format!(
-        "& {{ {} }} '{operation}' {}",
+        "& {{ {} }} '{operation}' {}{recovery}",
         include_str!("../nsis/machine-startup.ps1"),
         std::process::id()
     );

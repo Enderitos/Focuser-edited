@@ -44,6 +44,7 @@ pub(super) fn refresh(view: &WebsitesWindow, state: &AppState) -> Result<(), Str
         startup_available: startup.is_some(),
         startup: startup.unwrap_or_default(),
         startup_locked,
+        startup_recovery: crate::platform::startup_recovery::summary().into(),
         close_browsers: setting(state, keys::CLOSE, "true")? == "true",
         grace: grace.into(),
         spare_automation: setting(state, keys::SPARE, "false")? == "true",

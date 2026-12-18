@@ -15,7 +15,13 @@ native-tray = [
     "windows/Win32_System_RemoteDesktop",
 ]
 
-native-slint = ["native-tray", "dep:slint", "dep:slint-build", "windows/Win32_UI_Controls_Dialogs"]
+native-slint = [
+    "native-tray", "dep:slint", "dep:slint-build",
+    "windows/Win32_System_Com",
+    "windows/Win32_System_TaskScheduler",
+    "windows/Win32_System_Variant",
+    "windows/Win32_UI_Controls_Dialogs",
+]
 
 [build-dependencies]
 slint-build = { version = "=1.19.1", optional = true }

@@ -7,6 +7,7 @@ export struct SettingsValues {
     startup-available: bool,
     startup: bool,
     startup-locked: bool,
+    startup-recovery: string,
     close-browsers: bool,
     grace: string,
     spare-automation: bool,
@@ -179,6 +180,10 @@ export component SettingsPage inherits VerticalLayout {
                     checked: root.values.startup;
                     enabled: root.pending == "" && root.values.startup-available && !(root.values.startup-locked && root.values.startup);
                     toggled(value) => { root.save("startup", value ? "true" : "false"); }
+                }
+                SettingRow {
+                    label: "Startup task recovery";
+                    description: root.values.startup-recovery;
                 }
             }
             Section {

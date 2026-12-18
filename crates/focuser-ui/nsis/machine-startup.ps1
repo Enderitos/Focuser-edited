@@ -1,6 +1,7 @@
 param(
     [ValidateSet('Prepare', 'Retire', 'Register')] [string] $Operation,
-    [Parameter(Mandatory)] [ValidateRange(1, 4294967295)] [uint32] $MaintenancePid
+    [Parameter(Mandatory)] [ValidateRange(1, 4294967295)] [uint32] $MaintenancePid,
+    [switch] $NativeRecovery
 )
 
 $ErrorActionPreference = 'Stop'
@@ -58,6 +59,20 @@ function Assert-StartupBatterySettings($Settings) {
     if ($Settings.DisallowStartIfOnBatteries -ne $false -or
         $Settings.StopIfGoingOnBatteries -ne $false) {
         throw 'The startup task did not retain the requested battery settings.'
+    }
+}
+
+function Set-StartupRecoverySettings($Settings) {
+    $Settings.RestartInterval = 'PT1M'
+    $Settings.RestartCount = 3
+    # TASK_INSTANCES_IGNORE_NEW. Leave an already running desktop alone.
+    $Settings.MultipleInstances = 2
+}
+
+function Assert-StartupRecoverySettings($Settings) {
+    if ($Settings.RestartInterval -cne 'PT1M' -or $Settings.RestartCount -ne 3 -or
+        $Settings.MultipleInstances -ne 2) {
+        throw 'The startup task did not retain the requested recovery settings.'
     }
 }
 
@@ -176,6 +191,14 @@ function Assert-NoRunningFocuser($Processes, [uint32] $MaintenancePid, [string] 
     }
 }
 
+function Assert-StartupTaskIdle($Task) {
+    # A disabled task can still have a running instance. State alone is
+    # insufficient after disabling it to prevent new launches and retries.
+    if ($Task.State -in 2, 4 -or $Task.GetInstances(0).Count -ne 0) {
+        throw 'Focuser startup is running or queued. Retry after Focuser has quit.'
+    }
+}
+
 # The restart preference survives an interrupted upgrade. This key lives in
 # the installer-owned native HKLM view, not in the legacy profile.
 $journalPath = 'SOFTWARE\FocuserMachine\Startup'
@@ -188,22 +211,30 @@ try {
         if ($Operation -eq 'Prepare') { Set-MachineHostRegistrations Check }
         if ($null -ne $task) {
             $target = Get-VerifiedTask $task
-            if ($task.State -in 2, 4) { throw 'Focuser startup is running or queued. Retry after Focuser has quit.' }
-        }
-        # An interrupted install can leave registrations even when no task
-        # remains. Withdraw these before replacing any installed files.
-        Set-MachineHostRegistrations Remove
-        if ($null -ne $task) {
-            if ($null -eq $journal.GetValue($sid, $null)) {
-                $journal.SetValue($sid, [int] $task.Enabled, 'DWord')
+            Assert-StartupTaskIdle $task
+            $wasEnabled = [bool] $task.Enabled
+            $recordedForThisAttempt = $null -eq $journal.GetValue($sid, $null)
+            if ($recordedForThisAttempt) {
+                $journal.SetValue($sid, [int] $wasEnabled, 'DWord')
             }
             $task.Enabled = $false
-            if ((Get-VerifiedTask $task) -ine $target -or $task.Enabled -or $task.State -in 2, 4) {
+            if ((Get-VerifiedTask $task) -ine $target -or $task.Enabled) {
                 throw 'The startup task changed during migration.'
+            }
+            try {
+                Assert-StartupTaskIdle $task
+                Assert-NoRunningFocuser ([Diagnostics.Process]::GetProcessesByName('focuser-ui')) $MaintenancePid $legacy $installed
+            } catch {
+                if ($wasEnabled) { $task.Enabled = $true }
+                if ($recordedForThisAttempt) { $journal.DeleteValue($sid, $false) }
+                throw
             }
             $root.DeleteTask($taskName, 0)
             if ($null -ne (Find-FocuserTask)) { throw 'Could not retire the Focuser task.' }
         }
+        # An interrupted install can leave registrations even when no task
+        # remains. Withdraw these before replacing any installed files.
+        Set-MachineHostRegistrations Remove
     } elseif ($Operation -eq 'Register') {
         if ($null -ne $task) { throw 'Refusing to overwrite an existing Focuser task.' }
         if (-not [IO.File]::Exists($installed)) { throw 'Focuser has not been installed.' }
@@ -220,6 +251,7 @@ try {
         $definition.Settings.Enabled = $false
         $definition.Settings.ExecutionTimeLimit = 'PT0S'
         Set-StartupBatterySettings $definition.Settings
+        if ($NativeRecovery) { Set-StartupRecoverySettings $definition.Settings }
         $trigger = $definition.Triggers.Create(9)
         $trigger.UserId = $sid
         $action = $definition.Actions.Create(0)
@@ -256,6 +288,7 @@ try {
                 throw 'The new startup task does not match its disabled machine definition.'
             }
             Assert-StartupBatterySettings $registered.Definition.Settings
+            if ($NativeRecovery) { Assert-StartupRecoverySettings $registered.Definition.Settings }
             Set-MachineHostRegistrations Publish
             if ($enableStartup) { $registered.Enabled = $true }
             Assert-ProtectedTaskAcl $sddl ($registered.GetSecurityDescriptor(5))
@@ -263,6 +296,7 @@ try {
                 throw 'The startup task did not retain the saved enabled state.'
             }
             Assert-StartupBatterySettings $registered.Definition.Settings
+            if ($NativeRecovery) { Assert-StartupRecoverySettings $registered.Definition.Settings }
             $journal.DeleteValue($sid, $false)
         } catch {
             $failure = $_.Exception.Message

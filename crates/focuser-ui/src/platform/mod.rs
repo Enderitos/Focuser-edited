@@ -5,6 +5,8 @@ mod settings_files;
 mod slint_commands;
 #[cfg(feature = "native-slint")]
 mod slint_websites;
+#[cfg(feature = "native-slint")]
+mod startup_recovery;
 pub mod tray;
 #[cfg(not(feature = "native-slint"))]
 mod website_override;
