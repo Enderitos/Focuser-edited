@@ -1,6 +1,8 @@
 //! Slint models and command callbacks for the modern settings window.
 #[path = "slint_pages/allowances.rs"]
 mod allowances;
+#[path = "slint_pages/dashboard.rs"]
+mod dashboard;
 #[path = "slint_pages/override_settings.rs"]
 mod override_settings;
 #[path = "slint_pages/protection.rs"]
@@ -43,6 +45,7 @@ pub(super) fn bind(
         pending: None,
         schedule: schedule::Draft::default(),
         allowances: allowances::PageState::default(),
+        dashboard: dashboard::Dashboard::default(),
         starters: slint_commands::starter_lists()?,
     }));
 
@@ -60,6 +63,75 @@ pub(super) fn bind(
         }};
     }
     page.borrow().allowances.bind_model(view);
+    let presets = focuser_common::pomodoro::presets();
+    view.set_dashboard_focus_presets(labels(
+        presets
+            .iter()
+            .map(|preset| preset.label.as_str())
+            .chain(["Custom"]),
+    ));
+    on!(on_dashboard_visibility_changed, |page, view| {
+        if view.get_visible_dashboard_tab() == 0 {
+            dashboard::Dashboard::live(&view, &page.state);
+        }
+        page.refresh_dashboard(&view);
+        if view.get_visible_dashboard_tab() == 1 {
+            page.dashboard.publish_chart(&view);
+        }
+    });
+    on!(on_dashboard_refresh, |page, view| {
+        page.refresh_dashboard(&view);
+    });
+    on!(on_dashboard_live, |page, view| {
+        if view.get_visible_dashboard_tab() == 0 {
+            dashboard::Dashboard::live(&view, &page.state);
+        }
+    });
+    on!(on_dashboard_list_selected, |page, _view, index| {
+        page.dashboard.select_list(index);
+    });
+    dashboard::Dashboard::show_preset(view, 0);
+    on!(on_dashboard_preset_selected, |_page, view, index| {
+        dashboard::Dashboard::show_preset(&view, index);
+    });
+    on!(on_dashboard_focus_action, |page, view, action| {
+        if view.get_visible_dashboard_tab() == 0 {
+            let error = page
+                .dashboard
+                .focus_command(&view, &page.state, action)
+                .err()
+                .map_or_else(String::new, |error| error.to_string());
+            view.set_dashboard_focus_error(error.into());
+        }
+    });
+    on!(on_dashboard_range_changed, |page, view| {
+        if view.get_visible_dashboard_tab() == 1 {
+            page.refresh_dashboard(&view);
+        }
+    });
+    on!(on_dashboard_chart_changed, |page, view| {
+        if view.get_visible_dashboard_tab() == 1 {
+            page.dashboard.publish_chart(&view);
+        }
+    });
+    on!(on_dashboard_target_selected, |page, view, index| {
+        if view.get_visible_dashboard_tab() == 1 {
+            page.dashboard.choose_target(&view, index);
+        }
+    });
+    on!(on_dashboard_clear, |page, view| {
+        if view.get_visible_dashboard_tab() == 1 && view.get_dashboard_clear_open() {
+            let error = execute(&page.state, Command::ClearStatistics)
+                .err()
+                .map_or_else(String::new, |error| error.to_string());
+            view.set_dashboard_clear_open(false);
+            view.set_dashboard_clear_error(error.into());
+            page.refresh_dashboard(&view);
+        }
+    });
+    on!(on_dashboard_retry, |page, view| {
+        page.refresh_dashboard(&view);
+    });
     on!(on_open_protection, |page, view, id| {
         page.open_protection(&view, &id);
     });
@@ -534,10 +606,35 @@ struct Page {
     pending: Option<(Command, &'static str)>,
     schedule: schedule::Draft,
     allowances: allowances::PageState,
+    dashboard: dashboard::Dashboard,
     starters: Vec<Starter>,
 }
 
 impl Page {
+    fn refresh_dashboard(&mut self, view: &WebsitesWindow) {
+        match view.get_visible_dashboard_tab() {
+            0 => {
+                let result = self.dashboard.overview(view, &self.state);
+                view.set_dashboard_overview_error(
+                    result
+                        .err()
+                        .map_or_else(String::new, |error| error.to_string())
+                        .into(),
+                );
+            }
+            1 => {
+                let result = self.dashboard.statistics(view, &self.state);
+                view.set_dashboard_stats_error(
+                    result
+                        .err()
+                        .map_or_else(String::new, |error| error.to_string())
+                        .into(),
+                );
+            }
+            _ => {}
+        }
+    }
+
     fn load_list_status(&mut self, view: &WebsitesWindow) -> bool {
         match execute(&self.state, Command::ListBlockLists) {
             Ok(CommandResult::BlockLists(lists)) => self.lists = lists,
@@ -868,6 +965,80 @@ mod tests {
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
             Ok(MinimalSoftwareWindow::new(Default::default()))
         }
+    }
+
+    #[test]
+    fn dashboard_refreshes_only_the_visible_tab_and_confirms_history_clear() {
+        use chrono::{Days, Local};
+
+        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        let state = Arc::new(AppState::new_headless(
+            BlockEngine::new(Database::open_in_memory().unwrap()).unwrap(),
+        ));
+        let today = Local::now().date_naive();
+        {
+            let engine = state.engine.lock().unwrap();
+            let db = engine.db();
+            db.record_usage_on("example.com", &today.to_string(), 4, 40)
+                .unwrap();
+            db.record_usage_on("editor.exe", &(today - Days::new(5)).to_string(), 7, 100)
+                .unwrap();
+        }
+        let view = WebsitesWindow::new().unwrap();
+        let (sender, _receiver) = mpsc::channel();
+        bind(&view, Arc::clone(&state), sender).unwrap();
+        view.set_page(3);
+        view.invoke_dashboard_visibility_changed();
+        assert_eq!(view.get_overview_stats().row_data(0).unwrap().value, "4");
+        assert_eq!(view.get_statistics_totals().row_count(), 0);
+
+        view.set_dashboard_tab(1);
+        view.invoke_dashboard_visibility_changed();
+        assert_eq!(
+            view.get_statistics_totals().row_data(0).unwrap().value,
+            "11"
+        );
+        assert_eq!(view.get_dashboard_days().row_count(), 7);
+        assert_eq!(
+            view.get_dashboard_ranked().row_data(0).unwrap().name,
+            "editor.exe"
+        );
+
+        view.set_dashboard_chart(1);
+        view.invoke_dashboard_chart_changed();
+        view.invoke_dashboard_target_selected(1);
+        assert_eq!(
+            view.get_dashboard_lines().row_data(0).unwrap().label,
+            "example.com  4"
+        );
+
+        view.set_dashboard_range(0);
+        view.invoke_dashboard_range_changed();
+        assert_eq!(view.get_dashboard_days().row_count(), 1);
+        assert_eq!(view.get_statistics_totals().row_data(0).unwrap().value, "4");
+
+        view.invoke_dashboard_clear();
+        assert_eq!(view.get_dashboard_ranked().row_count(), 1);
+        view.set_dashboard_clear_open(true);
+        view.set_page(0);
+        view.invoke_dashboard_clear();
+        state
+            .engine
+            .lock()
+            .unwrap()
+            .db()
+            .record_usage_on("example.com", &today.to_string(), 9, 90)
+            .unwrap();
+        view.invoke_dashboard_refresh();
+        assert_eq!(view.get_statistics_totals().row_data(0).unwrap().value, "4");
+
+        view.set_page(3);
+        view.invoke_dashboard_visibility_changed();
+        assert_eq!(view.get_statistics_totals().row_data(0).unwrap().value, "9");
+        view.invoke_dashboard_clear();
+        assert_eq!(view.get_dashboard_ranked().row_count(), 0);
+        assert_eq!(view.get_statistics_totals().row_data(0).unwrap().value, "0");
+        assert_eq!(view.get_overview_stats().row_data(0).unwrap().value, "4");
     }
 
     #[test]

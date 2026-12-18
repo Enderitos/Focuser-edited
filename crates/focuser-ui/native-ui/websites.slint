@@ -1,5 +1,7 @@
 import { AboutSlint, Button, ComboBox, LineEdit, ListView, ScrollView, TabWidget, TextEdit } from "std-widgets.slint";
 import "InterVariable.ttf";
+import { DashboardPage, DashboardStat, DashboardRank, ChartDay, ChartLine } from "dashboard.slint";
+export { DashboardStat, DashboardRank, ChartDay, ChartLine }
 
 import { Theme, Card, Copy, ActionButton, Toggle } from "theme.slint";
 import { ProtectionUnlock, TimedProtection } from "protection.slint";
@@ -239,6 +241,75 @@ export component WebsitesWindow inherits Window {
     background: Theme.canvas;
 
     in-out property <int> page: 0;
+    in-out property <int> dashboard-tab: 0;
+    in-out property <int> dashboard-range: 1;
+    in-out property <int> dashboard-chart: 0;
+    in-out property <int> dashboard-focus-list: -1;
+    in-out property <int> dashboard-focus-preset: 0;
+    in-out property <bool> dashboard-focus-custom: false;
+    in-out property <bool> dashboard-lock-session: false;
+    in-out property <string> dashboard-lock-rounds: "1";
+    in-out property <string> dashboard-work: "25";
+    in-out property <string> dashboard-short-break: "5";
+    in-out property <string> dashboard-long-break: "15";
+    in-out property <string> dashboard-cycles: "4";
+    in-out property <bool> dashboard-clear-open: false;
+    in property <[DashboardStat]> overview-stats;
+    in property <[DashboardStat]> statistics-totals;
+    in property <[DashboardRank]> dashboard-ranked;
+    in property <[ChartDay]> dashboard-days;
+    in property <[ChartLine]> dashboard-lines;
+    in property <[string]> dashboard-axis;
+    in property <[string]> dashboard-targets;
+    in property <[string]> dashboard-focus-lists;
+    in property <[string]> dashboard-focus-presets;
+    in property <float> dashboard-enabled-share;
+    in property <bool> dashboard-has-lists;
+    in property <bool> dashboard-has-locks;
+    in property <string> dashboard-override-host;
+    in property <string> dashboard-override-time;
+    in property <bool> dashboard-focus-available;
+    in property <bool> dashboard-focus-running;
+    in property <bool> dashboard-focus-lock;
+    in property <bool> dashboard-focus-paused;
+    in property <string> dashboard-focus-phase;
+    in property <string> dashboard-focus-detail;
+    in property <string> dashboard-focus-time;
+    in property <float> dashboard-focus-progress;
+    in property <string> dashboard-focus-error;
+    in property <string> dashboard-overview-error;
+    in property <string> dashboard-stats-error;
+    in property <string> dashboard-clear-error;
+    in property <string> dashboard-chart-summary;
+    in property <string> dashboard-target;
+    in property <int> dashboard-target-index: -1;
+    in property <int> dashboard-target-count;
+    callback dashboard-preset-selected(int);
+    callback dashboard-focus-action(int);
+    callback dashboard-list-selected(int);
+    callback dashboard-target-selected(int);
+    callback dashboard-clear();
+    callback dashboard-retry();
+    out property <int> visible-dashboard-tab: root.page == 3 && !root.about-open && !root.minimized
+        ? root.dashboard-tab : -1;
+    callback dashboard-visibility-changed();
+    callback dashboard-refresh();
+    callback dashboard-live();
+    callback dashboard-range-changed();
+    callback dashboard-chart-changed();
+    changed visible-dashboard-tab => { root.dashboard-visibility-changed(); }
+    changed dashboard-range => { root.dashboard-range-changed(); }
+    changed dashboard-chart => { root.dashboard-chart-changed(); }
+    Timer {
+        interval: 5s;
+        running: root.visible-dashboard-tab >= 0 && !root.dashboard-clear-open;
+        triggered => { root.dashboard-refresh(); }
+    }
+    Timer {
+        interval: 1s;
+        running: root.visible-dashboard-tab == 0;
+        triggered => { root.dashboard-live(); }
+    }
     property <int> tab: 0;
     property <int> rule-kind: 0;
     property <int> import-kind: 0;
@@ -424,7 +495,17 @@ export component WebsitesWindow inherits Window {
                     Image { source: @image-url("../frontend/public/icon.png"); width: 32px; height: 32px; }
                     Copy { text: "Focuser"; font-size: 16px; font-weight: 600; vertical-alignment: center; }
                 }
-                NavItem { label: "Dashboard"; icon: @image-url("layout-dashboard.svg"); }
+                NavItem {
+                    label: "Dashboard";
+                    icon: @image-url("layout-dashboard.svg");
+                    implemented: true;
+                    selected: root.page == 3 && !root.about-open;
+                    navigate => {
+                        root.cancel-pending();
+                        root.page = 3;
+                        root.close-about();
+                    }
+                }
                 NavItem {
                     label: "Block Lists";
                     icon: @image-url("list-checks.svg");
@@ -453,7 +534,6 @@ export component WebsitesWindow inherits Window {
                     selected: root.page == 2 && !root.about-open;
                     navigate => { root.about-open = false; root.open-schedule(""); }
                 }
-                NavItem { label: "Statistics"; icon: @image-url("chart-no-axes-column-increasing.svg"); }
                 NavItem { label: "Settings"; icon: @image-url("settings.svg"); }
                 Copy {
                     text: "Dimmed pages are not migrated.";
@@ -520,7 +600,57 @@ export component WebsitesWindow inherits Window {
                 close-dialog => { root.schedule-close-dialog(); }
             }
 
-            if root.about-open || root.page != 2: VerticalLayout {
+            if !root.about-open && root.page == 3: DashboardPage {
+                dashboard-tab <=> root.dashboard-tab;
+                dashboard-range <=> root.dashboard-range;
+                dashboard-chart <=> root.dashboard-chart;
+                dashboard-focus-list <=> root.dashboard-focus-list;
+                dashboard-focus-preset <=> root.dashboard-focus-preset;
+                dashboard-focus-custom <=> root.dashboard-focus-custom;
+                dashboard-lock-session <=> root.dashboard-lock-session;
+                dashboard-lock-rounds <=> root.dashboard-lock-rounds;
+                dashboard-work <=> root.dashboard-work;
+                dashboard-short-break <=> root.dashboard-short-break;
+                dashboard-long-break <=> root.dashboard-long-break;
+                dashboard-cycles <=> root.dashboard-cycles;
+                dashboard-clear-open <=> root.dashboard-clear-open;
+                overview-stats: root.overview-stats;
+                statistics-totals: root.statistics-totals;
+                dashboard-ranked: root.dashboard-ranked;
+                dashboard-days: root.dashboard-days;
+                dashboard-lines: root.dashboard-lines;
+                dashboard-axis: root.dashboard-axis;
+                dashboard-targets: root.dashboard-targets;
+                dashboard-focus-lists: root.dashboard-focus-lists;
+                dashboard-focus-presets: root.dashboard-focus-presets;
+                dashboard-enabled-share: root.dashboard-enabled-share;
+                dashboard-has-lists: root.dashboard-has-lists;
+                dashboard-has-locks: root.dashboard-has-locks;
+                dashboard-override-host: root.dashboard-override-host;
+                dashboard-override-time: root.dashboard-override-time;
+                dashboard-focus-available: root.dashboard-focus-available;
+                dashboard-focus-running: root.dashboard-focus-running;
+                dashboard-focus-lock: root.dashboard-focus-lock;
+                dashboard-focus-paused: root.dashboard-focus-paused;
+                dashboard-focus-phase: root.dashboard-focus-phase;
+                dashboard-focus-detail: root.dashboard-focus-detail;
+                dashboard-focus-time: root.dashboard-focus-time;
+                dashboard-focus-progress: root.dashboard-focus-progress;
+                dashboard-focus-error: root.dashboard-focus-error;
+                dashboard-overview-error: root.dashboard-overview-error;
+                dashboard-stats-error: root.dashboard-stats-error;
+                dashboard-clear-error: root.dashboard-clear-error;
+                dashboard-chart-summary: root.dashboard-chart-summary;
+                dashboard-target-index: root.dashboard-target-index;
+                dashboard-target-count: root.dashboard-target-count;
+                dashboard-preset-selected(value) => { root.dashboard-preset-selected(value); }
+                dashboard-focus-action(value) => { root.dashboard-focus-action(value); }
+                dashboard-list-selected(value) => { root.dashboard-list-selected(value); }
+                dashboard-target-selected(value) => { root.dashboard-target-selected(value); }
+                dashboard-clear() => { root.dashboard-clear(); }
+                dashboard-retry() => { root.dashboard-retry(); }
+            }
+            if root.about-open || (root.page != 2 && root.page != 3): VerticalLayout {
                 padding: 24px;
                 spacing: 12px;
                 if root.about-open: Card {
