@@ -861,10 +861,12 @@ export component OverrideDialog inherits Window {
 
     in property <OverrideStage> stage;
     in property <[string]> sites;
+    in-out property <string> suggested-site;
+    in-out property <int> recent-site-index: -1;
     in property <string> scope;
     in property <string> prompt-label;
     in property <styled-text> prompt;
-    in property <string> error;
+    in-out property <string> error;
     in-out property <string> value;
     callback edited(string);
     callback submit();
@@ -886,9 +888,9 @@ export component OverrideDialog inherits Window {
                 }
                 if stage == OverrideStage.site && sites.length > 0: ComboBox {
                     model: root.sites;
-                    current-index: -1;
+                    current-index <=> root.recent-site-index;
                     accessible-label: "Recent blocked websites";
-                    selected(site) => { root.value = site; entry.focus(); }
+                    selected(site) => { root.suggested-site = ""; root.value = site; root.error = ""; entry.focus(); }
                 }
                 if stage != OverrideStage.site: Copy {
                     text: root.scope;
@@ -928,7 +930,14 @@ export component OverrideDialog inherits Window {
                     text <=> root.value;
                     accessible-label: stage == OverrideStage.site ? "Website"
                         : stage == OverrideStage.answer ? "Answer" : "Duration in minutes";
-                    edited(value) => { root.edited(value); }
+                    edited(value) => {
+                        if root.stage == OverrideStage.site {
+                            root.suggested-site = "";
+                            root.recent-site-index = -1;
+                            root.error = "";
+                        }
+                        root.edited(value);
+                    }
                     accepted => { root.submit(); }
                 }
                 Rectangle {

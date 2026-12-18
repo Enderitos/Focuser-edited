@@ -25,6 +25,8 @@ pub struct OverrideRequest {
 #[serde(tag = "action", rename_all = "snake_case")]
 enum OverrideAction {
     Question,
+    #[serde(skip)]
+    QuestionWithStatus,
     Answer {
         list_id: EntityId,
         answer: String,
@@ -41,6 +43,13 @@ impl OverrideRequest {
         Self {
             url,
             action: OverrideAction::Question,
+        }
+    }
+
+    pub fn question_with_status(url: String) -> Self {
+        Self {
+            url,
+            action: OverrideAction::QuestionWithStatus,
         }
     }
 
@@ -67,6 +76,12 @@ impl OverrideRequest {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum OverrideReply {
     Unavailable,
+    #[serde(skip)]
+    AlreadyActive {
+        hostname: String,
+        expires_at_ms: i64,
+        still_blocked: bool,
+    },
     Question {
         list_id: EntityId,
         list_name: String,
@@ -144,11 +159,13 @@ impl BlockEngine {
             return Ok(Unavailable);
         };
         let baseline = self.compile_extension_rules_at(allowance_domains, &[], now);
-        if baseline.scopes.is_empty() && site.allowed_by(&baseline) {
+        let baseline_allows = baseline.scopes.is_empty() && site.allowed_by(&baseline);
+        let report_status = matches!(request.action, OverrideAction::QuestionWithStatus);
+        if baseline_allows && !report_status {
             return Ok(Unavailable);
         }
         let list_id = match &request.action {
-            OverrideAction::Question => None,
+            OverrideAction::Question | OverrideAction::QuestionWithStatus => None,
             OverrideAction::Answer { list_id, .. } | OverrideAction::Grant { list_id, .. } => {
                 Some(*list_id)
             }
@@ -164,26 +181,45 @@ impl BlockEngine {
         let has_allowance = !baseline.scopes.is_empty()
             && !shared
             && any_host_matches(allowance_domains, &site.hostname);
+        let mut still_blocked = false;
         let eligible = matching.into_iter().find_map(|(list, scope)| {
-            let config = list.intentional_override.as_ref().filter(|c| c.enabled)?;
-            let already_granted = grants
-                .get(&list.id.to_string())
-                .is_some_and(|grants| grants.contains(&site.hostname));
-            if list_id.is_some_and(|id| id != list.id)
-                || already_granted
-                || scope.shared_permits == Some(true)
-                || (has_allowance && !scope.scheduled)
+            if scope.shared_permits == Some(true) || (has_allowance && !scope.scheduled) {
+                return None;
+            }
+            let config = list.intentional_override.as_ref().filter(|c| c.enabled);
+            if config.is_some()
+                && grants
+                    .get(&list.id.to_string())
+                    .is_some_and(|grants| grants.contains(&site.hostname))
             {
                 return None;
             }
-            Some((list.id, list.name.clone(), config.clone()))
+            still_blocked = true;
+            if baseline_allows || list_id.is_some_and(|id| id != list.id) {
+                return None;
+            }
+            Some((list.id, list.name.clone(), config?.clone()))
         });
         let Some((id, list_name, config)) = eligible else {
+            if report_status
+                && let Some(expires_at_ms) = self
+                    .active_website_overrides(now)?
+                    .into_iter()
+                    .filter(|grant| grant.hostname == site.hostname)
+                    .map(|grant| grant.expires_at_ms)
+                    .min()
+            {
+                return Ok(AlreadyActive {
+                    hostname: site.hostname,
+                    expires_at_ms,
+                    still_blocked: still_blocked && !baseline_allows,
+                });
+            }
             return Ok(Unavailable);
         };
 
         match request.action {
-            OverrideAction::Question => Ok(Question {
+            OverrideAction::Question | OverrideAction::QuestionWithStatus => Ok(Question {
                 list_id: id,
                 list_name,
                 question: config.question,
@@ -757,6 +793,70 @@ mod tests {
                 .unwrap()
                 .scopes
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn active_override_status_preserves_independent_blockers_and_challenges() {
+        let db = Database::open_in_memory().unwrap();
+        let granted = configured_list(&db);
+        let mut overlap = BlockList::new("Independent");
+        overlap.websites.push(WebsiteRule::domain("example.com"));
+        db.create_block_list(&overlap).unwrap();
+        let mut engine = BlockEngine::new(db).unwrap();
+        let now = Local::now();
+        let expiry = now.timestamp_millis() + 60_000;
+        assert!(
+            engine
+                .db()
+                .save_site_grant(
+                    granted.id,
+                    granted.intentional_override.as_ref().unwrap(),
+                    "example.com",
+                    expiry,
+                    now.timestamp_millis()
+                )
+                .unwrap()
+        );
+        let status = |engine: &mut BlockEngine, now| {
+            engine
+                .respond_to_override(
+                    OverrideRequest::question_with_status(URL.into()),
+                    &[],
+                    now,
+                    Instant::now(),
+                )
+                .unwrap()
+        };
+        assert!(
+            matches!(status(&mut engine, now), OverrideReply::AlreadyActive {
+            hostname, expires_at_ms, still_blocked: true
+        } if hostname == "example.com" && expires_at_ms == expiry)
+        );
+        assert!(matches!(
+            engine
+                .intentional_override(OverrideRequest::question(URL.into()), &[])
+                .unwrap(),
+            OverrideReply::Unavailable
+        ));
+        overlap.intentional_override = granted.intentional_override;
+        engine.db().update_block_list(&overlap).unwrap();
+        engine.refresh().unwrap();
+        assert!(
+            matches!(status(&mut engine, now), OverrideReply::Question { list_id, .. } if list_id == overlap.id)
+        );
+        overlap.enabled = false;
+        engine.db().update_block_list(&overlap).unwrap();
+        engine.refresh().unwrap();
+        assert!(matches!(
+            status(&mut engine, now),
+            OverrideReply::AlreadyActive {
+                still_blocked: false,
+                ..
+            }
+        ));
+        assert!(
+            matches!(status(&mut engine, now + chrono::Duration::minutes(1)), OverrideReply::Question { list_id, .. } if list_id == granted.id)
         );
     }
 

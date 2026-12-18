@@ -296,7 +296,7 @@ impl OverrideWindow {
             Some(OverrideReply::InvalidDuration) => {
                 set_text(self.status, "Enter a positive whole number of minutes.")
             }
-            Some(OverrideReply::Unavailable) => {
+            Some(OverrideReply::Unavailable | OverrideReply::AlreadyActive { .. }) => {
                 // SAFETY: Removing a subclass that is not installed is harmless.
                 unsafe {
                     let _ = RemoveWindowSubclass(self.input, Some(block_answer_paste), 1);

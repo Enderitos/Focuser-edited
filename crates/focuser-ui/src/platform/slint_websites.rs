@@ -25,7 +25,7 @@ type ClassicRequest = (EntityId, ClassicPage);
 #[derive(Clone)]
 enum ViewRequest {
     Websites,
-    Override(Vec<String>),
+    Override { from_extension: bool },
     OverrideSettings(EntityId),
 }
 
@@ -48,8 +48,8 @@ impl Preview {
         self.enqueue(state, ViewRequest::Websites);
     }
 
-    pub(super) fn open_override(&mut self, state: &Arc<AppState>, sites: Vec<String>) {
-        self.enqueue(state, ViewRequest::Override(sites));
+    pub(super) fn open_override(&mut self, state: &Arc<AppState>, from_extension: bool) {
+        self.enqueue(state, ViewRequest::Override { from_extension });
     }
 
     pub(super) fn open_override_settings(&mut self, state: &Arc<AppState>, list: EntityId) {
@@ -155,7 +155,7 @@ fn show(
     match request {
         ViewRequest::Websites => show_websites(state, classic, None),
         ViewRequest::OverrideSettings(list) => show_websites(state, classic, Some(*list)),
-        ViewRequest::Override(sites) => show_override(state, sites),
+        ViewRequest::Override { from_extension } => show_override(state, *from_extension),
     }
 }
 
@@ -200,11 +200,22 @@ fn show_websites(
     Ok(())
 }
 
-fn show_override(state: Arc<AppState>, sites: &[String]) -> anyhow::Result<()> {
+fn show_override(state: Arc<AppState>, from_extension: bool) -> anyhow::Result<()> {
+    let sites = if from_extension {
+        state.take_website_override_offer()
+    } else {
+        state.recent_website_override_sites()
+    };
+    let sites = sites
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "Could not load recent blocked sites");
+            None
+        })
+        .unwrap_or_default();
     if OVERRIDE.with_borrow(|slot| {
         slot.as_ref().is_some_and(|view| {
-            if view.get_stage() == OverrideStage::Site && !sites.is_empty() {
-                website_override::set_sites(view, sites.to_vec());
+            if view.get_stage() == OverrideStage::Site {
+                website_override::set_sites(view, sites.clone(), from_extension);
             }
             focus(view.window());
             true
@@ -213,7 +224,7 @@ fn show_override(state: Arc<AppState>, sites: &[String]) -> anyhow::Result<()> {
         return Ok(());
     }
     let view = OverrideDialog::new()?;
-    website_override::set_sites(&view, sites.to_vec());
+    website_override::set_sites(&view, sites, from_extension);
     website_override::bind(&view, state);
     let weak = view.as_weak();
     view.on_dismiss(move || {

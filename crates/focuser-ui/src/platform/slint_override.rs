@@ -15,13 +15,29 @@ struct Challenge {
     ticket: Option<EntityId>,
 }
 
-pub(super) fn set_sites(view: &OverrideDialog, sites: Vec<String>) {
+pub(super) fn set_sites(view: &OverrideDialog, sites: Vec<String>, preselect: bool) {
+    if view.get_value() == view.get_suggested_site() || view.get_value().trim().is_empty() {
+        let suggestion = if preselect {
+            sites.first().map_or("", String::as_str)
+        } else {
+            ""
+        };
+        if view.get_value().as_str() != suggestion {
+            view.set_error(Default::default());
+        }
+        view.set_value(suggestion.into());
+        view.set_suggested_site(suggestion.into());
+    }
+    let selected = sites
+        .iter()
+        .position(|site| site == view.get_value().as_str());
     view.set_sites(ModelRc::new(VecModel::from(
         sites
             .into_iter()
             .map(SharedString::from)
             .collect::<Vec<_>>(),
     )));
+    view.set_recent_site_index(selected.map_or(-1, |index| index as i32));
 }
 
 pub(super) fn bind(view: &OverrideDialog, state: Arc<AppState>) {
@@ -56,7 +72,7 @@ fn submit(view: &OverrideDialog, state: &AppState, challenge: &mut Challenge) {
             } else {
                 format!("https://{site}")
             };
-            OverrideRequest::question(challenge.url.clone())
+            OverrideRequest::question_with_status(challenge.url.clone())
         }
         OverrideStage::Answer => {
             OverrideRequest::answer(challenge.url.clone(), challenge.list_id, value)
@@ -96,6 +112,29 @@ fn submit(view: &OverrideDialog, state: &AppState, challenge: &mut Challenge) {
         Ok(OverrideReply::IncorrectAnswer) => view.set_error("That answer does not match.".into()),
         Ok(OverrideReply::InvalidDuration) => {
             view.set_error("Enter a positive whole number of minutes.".into());
+        }
+        Ok(OverrideReply::AlreadyActive {
+            hostname,
+            expires_at_ms,
+            still_blocked,
+        }) => {
+            let seconds = expires_at_ms
+                .saturating_sub(chrono::Utc::now().timestamp_millis())
+                .max(1) as u64;
+            let seconds = seconds.div_ceil(1_000);
+            let remaining = if seconds >= 3600 {
+                format!("{} h {} min", seconds / 3600, seconds % 3600 / 60)
+            } else if seconds >= 60 {
+                format!("{} min {} s", seconds / 60, seconds % 60)
+            } else {
+                format!("{seconds} s")
+            };
+            let overlap = if still_blocked {
+                " Another block list still blocks this address."
+            } else {
+                ""
+            };
+            view.set_error(format!("{hostname} already has an active override. Time remaining: {remaining}.{overlap}").into());
         }
         Ok(OverrideReply::Unavailable) => {
             advance(view, OverrideStage::Site);
@@ -212,7 +251,13 @@ mod tests {
         view.show().unwrap();
         let (width, height) = (570, 470);
         surface.set_size(slint::PhysicalSize::new(width, height));
-        set_sites(&view, state.take_website_override_offer().unwrap().unwrap());
+        set_sites(
+            &view,
+            state.take_website_override_offer().unwrap().unwrap(),
+            true,
+        );
+        assert_eq!(view.get_value(), "example.test");
+        assert_eq!(view.get_stage(), OverrideStage::Site);
         assert_eq!(view.get_sites().row_data(0).unwrap(), "example.test");
         bind(&view, state.clone());
 
@@ -273,6 +318,15 @@ mod tests {
         view.set_value("5".into());
         view.invoke_submit();
         assert_eq!(view.get_stage(), OverrideStage::Granted);
+        view.set_stage(OverrideStage::Site);
+        view.set_value("example.test/watch".into());
+        view.invoke_submit();
+        assert!(
+            view.get_error()
+                .contains("example.test already has an active override")
+        );
+        assert!(view.get_error().contains("Another block list still blocks"));
+        assert_eq!(view.get_stage(), OverrideStage::Site);
 
         let engine = state.engine.lock().unwrap();
         let rules = engine.extension_rules_with_overrides(&[], &[]).unwrap();

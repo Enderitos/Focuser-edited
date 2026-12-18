@@ -16,7 +16,7 @@ const MAX_RECENT_BLOCKS: usize = 8;
 #[derive(Default)]
 struct RecentWebsiteBlocks {
     hosts: Vec<(String, Instant)>,
-    open_request: Option<(Instant, Vec<String>)>,
+    open_request: Option<(Instant, Vec<(String, Instant)>)>,
 }
 
 use focuser_core::BlockEngine;
@@ -191,7 +191,7 @@ impl AppContext {
                 .hosts
                 .iter()
                 .filter(|(_, at)| now.duration_since(*at) < RECENT_BLOCK_WINDOW)
-                .map(|(host, _)| host.clone())
+                .cloned()
                 .collect();
             recent.open_request = Some((now, hosts));
         }
@@ -208,6 +208,23 @@ impl AppContext {
                 _ => return Ok(None),
             }
         };
+        self.eligible_override_sites(hosts)
+    }
+
+    pub fn recent_website_override_sites(&self) -> Result<Option<Vec<String>>> {
+        let hosts = self
+            .recent_website_blocks
+            .lock()
+            .map_err(|err| FocuserError::Ipc(err.to_string()))?
+            .hosts
+            .clone();
+        self.eligible_override_sites(hosts)
+    }
+
+    fn eligible_override_sites(
+        &self,
+        hosts: Vec<(String, Instant)>,
+    ) -> Result<Option<Vec<String>>> {
         let mut engine = self
             .engine
             .lock()
@@ -225,7 +242,10 @@ impl AppContext {
         }
         let mut eligible = Vec::new();
         let allowances = self.allowance_exempt_domains(&engine);
-        for host in hosts {
+        for (host, reported_at) in hosts {
+            if reported_at.elapsed() >= RECENT_BLOCK_WINDOW {
+                continue;
+            }
             let request = OverrideRequest::question(format!("https://{host}/"));
             if matches!(
                 engine.intentional_override(request, &allowances)?,
@@ -312,6 +332,21 @@ mod tests {
             ["two.test", "one.test"]
         );
         assert!(ctx.take_website_override_offer().unwrap().is_none());
+
+        ctx.request_website_override_offer();
+        {
+            let mut recent = ctx.recent_website_blocks.lock().unwrap();
+            let (_, hosts) = recent.open_request.as_mut().unwrap();
+            hosts
+                .iter_mut()
+                .find(|(host, _)| host == "later.test")
+                .unwrap()
+                .1 = Instant::now() - RECENT_BLOCK_WINDOW;
+        }
+        assert_eq!(
+            ctx.take_website_override_offer().unwrap().unwrap(),
+            ["one.test", "two.test"]
+        );
     }
 
     #[test]

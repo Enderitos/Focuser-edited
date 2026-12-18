@@ -262,7 +262,7 @@ unsafe fn message_loop(
             // pending opens once the outer UI loop regains control.
             show_requested_windows(window, state, &mut websites, || {
                 #[cfg(feature = "native-slint")]
-                preview.open_override(state, override_sites(state));
+                preview.open_override(state, true);
                 #[cfg(not(feature = "native-slint"))]
                 open_override(window, &mut dialog, override_sites(state));
             });
@@ -295,7 +295,7 @@ unsafe fn message_loop(
                         #[cfg(not(feature = "native-slint"))]
                         OPEN => open_override(window, &mut dialog, override_sites(state)),
                         #[cfg(feature = "native-slint")]
-                        OPEN => request_override_from_tray(state),
+                        OPEN => preview.open_override(state, false),
                         WEBSITES => open_websites(window, state, &mut websites),
                         #[cfg(feature = "native-slint")]
                         WEBSITES_PREVIEW => preview.open(state),
@@ -456,12 +456,7 @@ fn open_websites(
     }
 }
 
-#[cfg(feature = "native-slint")]
-fn request_override_from_tray(state: &AppState) {
-    state.request_website_override_offer();
-    api::request_show();
-}
-
+#[cfg(any(not(feature = "native-slint"), test))]
 fn override_sites(state: &AppState) -> Vec<String> {
     match state.take_website_override_offer() {
         Ok(sites) => sites.unwrap_or_default(),
@@ -909,16 +904,6 @@ mod tests {
                     0
                 );
             }
-        }
-        #[cfg(feature = "native-slint")]
-        {
-            request_override_from_tray(&state);
-            next_message(window, WORKER);
-            show_requested_windows(window, &state, &mut settings, || {
-                override_activations.push(override_sites(&state));
-            });
-            assert_eq!(override_activations.len(), 2);
-            assert!(override_activations.iter().all(Vec::is_empty));
         }
         RECEIVER.store(0, Ordering::Relaxed);
         drop(settings);
