@@ -47,7 +47,7 @@ jobs:
           if ($watchdog) {
             if ($env:GITHUB_REPOSITORY -cne 'Enderitos/Focuser-edited' -or
                 $env:NATIVE_VARIANT -cne 'native-slint' -or
-                $env:SOURCE_SHA -cne '2e9bca3a0a8bc0b71f569a437c98329358ab4a44') {
+                $env:SOURCE_SHA -cne 'c999349c472b43cce596d171610fd565ab1bfac4') {
               throw 'Watchdog packaging is approved only for the reviewed Slint source in Enderitos/Focuser-edited'
             }
             $env:SOURCE_BRANCH = 'native-win32-watchdog'
@@ -102,8 +102,8 @@ jobs:
           if ($watchdog) {
             $previewStep = 'Test startup settings, maintenance guards, and exit recovery'
             $traySteps += 'Inspect and compile the native desktop and messaging host'
-            $previewRunId = 50393503783
-            $trayRunId = 50393503363
+            $previewRunId = 50484330831
+            $trayRunId = 50484330658
           }
           if ($env:PREVIEW_BUILD -eq 'true') {
             $preview = Find-ValidatedRun 'windows-slint-preview.yml' 'preview' @(
