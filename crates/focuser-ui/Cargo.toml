@@ -20,6 +20,7 @@ native-tray = [
 native-slint = [
     "native-tray", "dep:slint", "dep:slint-build",
     "windows/Win32_Security_Authorization",
+    "windows/Win32_System_Environment",
     "windows/Win32_System_JobObjects",
     "windows/Win32_System_Pipes",
     "windows/Win32_System_Variant",

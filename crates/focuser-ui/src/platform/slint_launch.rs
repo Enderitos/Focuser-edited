@@ -1,6 +1,11 @@
 //! Start the window process at the interactive user's privilege level.
 use anyhow::{Context, Result, ensure};
-use std::{ffi::OsStr, os::windows::ffi::OsStrExt, path::Path};
+use std::{
+    ffi::{OsStr, c_void},
+    os::windows::ffi::OsStrExt,
+    path::Path,
+    ptr::null_mut,
+};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use windows::{
     Win32::{
@@ -9,22 +14,24 @@ use windows::{
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
             },
-            DuplicateTokenEx, EqualSid, GetTokenInformation, PSECURITY_DESCRIPTOR,
-            SECURITY_ATTRIBUTES, SecurityImpersonation, TOKEN_ACCESS_MASK, TOKEN_ASSIGN_PRIMARY,
-            TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation,
-            TokenPrimary, TokenUser,
+            EqualSid, GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+            TOKEN_ACCESS_MASK, TOKEN_DUPLICATE, TOKEN_QUERY, TOKEN_USER, TokenUser,
         },
         System::{
+            Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock},
             JobObjects::{
                 AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
                 JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
                 SetInformationJobObject,
             },
             Threading::{
-                CREATE_PROCESS_LOGON_FLAGS, CREATE_SUSPENDED, CreateProcessW,
-                CreateProcessWithTokenW, GetCurrentProcess, OpenProcess, OpenProcessToken,
-                PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, ResumeThread, STARTUPINFOW,
-                TerminateProcess, WaitForSingleObject,
+                CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+                DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+                InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
+                OpenProcessToken, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_CREATE_PROCESS,
+                PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, ResumeThread,
+                STARTUPINFOEXW, STARTUPINFOW, TerminateProcess, UpdateProcThreadAttribute,
+                WaitForSingleObject,
             },
         },
         UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId},
@@ -54,6 +61,14 @@ pub(super) struct Child {
     pub(super) pid: u32,
     process: Handle,
     job: Option<Handle>,
+}
+
+#[cfg(test)]
+impl Child {
+    pub(super) fn exited(&self) -> bool {
+        // SAFETY: the child retains the process handle.
+        unsafe { WaitForSingleObject(self.process.0, 0) == WAIT_OBJECT_0 }
+    }
 }
 
 impl Drop for Child {
@@ -102,49 +117,123 @@ fn current_token() -> Result<Handle> {
     token(unsafe { GetCurrentProcess() }, TOKEN_QUERY)
 }
 
-fn desktop_token() -> Result<Handle> {
+fn verify_user(process_token: &Handle) -> Result<()> {
+    let current = current_token()?;
+    with_user_sid(process_token, |source_sid| {
+        with_user_sid(&current, |current_sid| {
+            // SAFETY: both SID buffers outlive the comparison.
+            unsafe { EqualSid(source_sid, current_sid) }
+                .context("The UI process belongs to another user")
+        })
+    })
+}
+
+fn desktop_shell() -> Result<(Handle, Handle)> {
     let mut pid = 0;
     // SAFETY: the window handle is borrowed and pid is writable.
     unsafe { GetWindowThreadProcessId(GetShellWindow(), Some(&mut pid)) };
     ensure!(pid != 0, "The interactive Windows shell is unavailable");
-    // SAFETY: the shell process is opened only to inspect and duplicate its token.
-    let shell = Handle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)? });
+    ensure!(
+        super::instance::session(pid)? == super::instance::session(std::process::id())?,
+        "The interactive shell is in another session"
+    );
+    // SAFETY: this handle is used to inspect the shell and inherit its token.
+    let shell = Handle(unsafe {
+        OpenProcess(
+            PROCESS_CREATE_PROCESS | PROCESS_QUERY_LIMITED_INFORMATION,
+            false,
+            pid,
+        )?
+    });
     let source = token(shell.0, TOKEN_QUERY | TOKEN_DUPLICATE)?;
-    let current = current_token()?;
-    with_user_sid(&source, |source_sid| {
-        with_user_sid(&current, |current_sid| {
-            // SAFETY: both SID buffers outlive the comparison.
-            unsafe { EqualSid(source_sid, current_sid) }
-                .context("The shell belongs to another user")
-        })
-    })?;
+    verify_user(&source)?;
+    ensure!(
+        !crate::windows_process_is_elevated(shell.0)?,
+        "The interactive shell is elevated"
+    );
+    Ok((shell, source))
+}
 
-    let mut elevation = TOKEN_ELEVATION::default();
-    let mut written = 0;
-    let mut primary = HANDLE::default();
-    // SAFETY: out parameters and token buffers are valid for the calls.
-    unsafe {
-        GetTokenInformation(
-            source.0,
-            TokenElevation,
-            Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
-            size_of_val(&elevation) as u32,
-            &mut written,
-        )?;
-        ensure!(
-            elevation.TokenIsElevated == 0,
-            "The interactive shell is elevated"
-        );
-        DuplicateTokenEx(
-            source.0,
-            TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY,
-            None,
-            SecurityImpersonation,
-            TokenPrimary,
-            &mut primary,
-        )?;
+struct Environment(*mut c_void);
+
+impl Drop for Environment {
+    fn drop(&mut self) {
+        // SAFETY: this block was allocated by CreateEnvironmentBlock.
+        let _ = unsafe { DestroyEnvironmentBlock(self.0) };
     }
-    Ok(Handle(primary))
+}
+
+struct Attributes(LPPROC_THREAD_ATTRIBUTE_LIST);
+
+impl Drop for Attributes {
+    fn drop(&mut self) {
+        // SAFETY: the attribute list was initialized and its backing storage is still live.
+        unsafe { DeleteProcThreadAttributeList(self.0) };
+    }
+}
+
+fn spawn_from_desktop(
+    program: PCWSTR,
+    command: PWSTR,
+    directory: PCWSTR,
+    info: &mut PROCESS_INFORMATION,
+) -> Result<()> {
+    let (shell, source) =
+        desktop_shell().context("Could not verify the unelevated desktop shell")?;
+    let mut environment = null_mut();
+    // SAFETY: Windows queries the live shell token and returns an owned Unicode block.
+    unsafe { CreateEnvironmentBlock(&mut environment, source.0, false) }
+        .context("Could not create the desktop user's environment")?;
+    let environment = Environment(environment);
+
+    let mut size = 0;
+    // SAFETY: a null list asks Windows for the required size.
+    let _ = unsafe {
+        InitializeProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_LIST::default(), 1, 0, &mut size)
+    };
+    ensure!(size != 0, "Could not size the desktop launch attributes");
+    let mut buffer = vec![0usize; size.div_ceil(size_of::<usize>())];
+    let list = LPPROC_THREAD_ATTRIBUTE_LIST(buffer.as_mut_ptr().cast());
+    // SAFETY: the backing store is aligned and contains at least size writable bytes.
+    unsafe { InitializeProcThreadAttributeList(list, 1, 0, &mut size)? };
+    let _attributes = Attributes(list);
+    // Inherit the verified shell's primary token through CreateProcessW. This
+    // needs neither a secondary logon nor a change to the task's privileges.
+    // SAFETY: the shell handle, strings, environment and attributes stay live
+    // for process creation. Windows writes the new handles to info.
+    unsafe {
+        UpdateProcThreadAttribute(
+            list,
+            0,
+            PROC_THREAD_ATTRIBUTE_PARENT_PROCESS as usize,
+            Some((&shell.0 as *const HANDLE).cast()),
+            size_of::<HANDLE>(),
+            None,
+            None,
+        )?;
+        let mut desktop = wide(r"winsta0\default");
+        let startup = STARTUPINFOEXW {
+            StartupInfo: STARTUPINFOW {
+                cb: size_of::<STARTUPINFOEXW>() as u32,
+                lpDesktop: PWSTR(desktop.as_mut_ptr()),
+                ..Default::default()
+            },
+            lpAttributeList: list,
+        };
+        CreateProcessW(
+            program,
+            command,
+            None,
+            None,
+            false,
+            CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+            Some(environment.0),
+            directory,
+            &startup.StartupInfo,
+            info,
+        )
+        .context("Could not create the window process from the interactive desktop")
+    }
 }
 
 pub(super) fn server(name: &str) -> Result<NamedPipeServer> {
@@ -226,36 +315,30 @@ pub(super) fn spawn(exe: &Path, arguments: &str, elevated: bool) -> Result<Child
         )?;
     }
 
-    // SAFETY: the mutable command line and terminated paths live through process creation.
-    // Start suspended so arbitrary UI code cannot run before it is in our private job.
-    unsafe {
-        if elevated {
-            let desktop = desktop_token()?;
-            CreateProcessWithTokenW(
-                desktop.0,
-                CREATE_PROCESS_LOGON_FLAGS(0),
-                PCWSTR(program.as_ptr()),
-                PWSTR(command.as_mut_ptr()),
-                CREATE_SUSPENDED,
-                None,
-                PCWSTR(directory.as_ptr()),
-                &startup,
-                &mut info,
-            )?;
-        } else {
+    // Start suspended so UI code cannot run before verifying its token and
+    // assigning the private job.
+    let program = PCWSTR(program.as_ptr());
+    let command = PWSTR(command.as_mut_ptr());
+    let directory = PCWSTR(directory.as_ptr());
+    if elevated {
+        spawn_from_desktop(program, command, directory, &mut info)?;
+    } else {
+        // SAFETY: the command line and paths live through process creation.
+        unsafe {
             CreateProcessW(
-                PCWSTR(program.as_ptr()),
-                PWSTR(command.as_mut_ptr()),
+                program,
+                command,
                 None,
                 None,
                 false,
                 CREATE_SUSPENDED,
                 None,
-                PCWSTR(directory.as_ptr()),
+                directory,
                 &startup,
                 &mut info,
-            )?;
+            )
         }
+        .context("Could not create the window process for the direct launch")?;
     }
     let child = Child {
         pid: info.dwProcessId,
@@ -263,9 +346,19 @@ pub(super) fn spawn(exe: &Path, arguments: &str, elevated: bool) -> Result<Child
         job: Some(job),
     };
     let thread = Handle(info.hThread);
+    ensure!(
+        !crate::windows_process_is_elevated(child.process.0)?,
+        "The window process has an elevated token"
+    );
+    ensure!(
+        super::instance::session(child.pid)? == super::instance::session(std::process::id())?,
+        "The window process is in another session"
+    );
+    verify_user(&token(child.process.0, TOKEN_QUERY)?)?;
     // SAFETY: handles belong to the newly created suspended process and its initial thread.
     unsafe {
-        AssignProcessToJobObject(child.job.as_ref().unwrap().0, child.process.0)?;
+        AssignProcessToJobObject(child.job.as_ref().unwrap().0, child.process.0)
+            .context("Could not assign the window process to its job")?;
         ensure!(
             ResumeThread(thread.0) != u32::MAX,
             "Could not resume the Focuser window process"

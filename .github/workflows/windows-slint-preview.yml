@@ -60,3 +60,6 @@ jobs:
         if: ${{ !cancelled() }}
         shell: powershell
         run: ./crates/focuser-ui/nsis/machine-startup.test.ps1 -ExerciseRecovery
+      - name: Test unelevated Slint launch from an elevated interactive task
+        shell: powershell
+        run: ./crates/focuser-ui/nsis/slint-scheduled.test.ps1

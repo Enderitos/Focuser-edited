@@ -29,6 +29,7 @@ use windows::Win32::{
     },
 };
 
+const CHILD_READY: u8 = 1;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
@@ -111,7 +112,7 @@ impl Preview {
                         ))
                     });
                 if let Err(error) = result {
-                    tracing::warn!(%error, "Focuser window process ended");
+                    tracing::warn!(error = %format_args!("{error:#}"), "Focuser window launch failed");
                     if matches!(request, ViewRequest::Websites) {
                         let _ = show_classic(&classic, ClassicRequest::Websites);
                     }
@@ -145,17 +146,15 @@ async fn parent(
     elevated: bool,
 ) -> Result<()> {
     let id = new_id();
-    let pipe = slint_launch::server(&pipe_name(id))?;
+    let mut pipe =
+        slint_launch::server(&pipe_name(id)).context("Could not create the window channel")?;
     let child = slint_launch::spawn(
         &std::env::current_exe()?,
         &format!("--slint-child {id} {}", std::process::id()),
         elevated,
     )?;
     let session = async {
-        timeout(CONNECT_TIMEOUT, pipe.connect())
-            .await
-            .context("Window connection timed out")??;
-        authenticate(pipe.as_raw_handle(), child.pid, Peer::Client)?;
+        wait_for_child(&mut pipe, child.pid).await?;
         if let Err(error) = parent_session(pipe, &state, &classic, first_view, views).await {
             tracing::debug!(%error, "Focuser window channel closed");
         }
@@ -165,6 +164,27 @@ async fn parent(
         result = session => result,
         _ = &mut stopped => Ok(()),
     }
+}
+
+async fn wait_for_child(pipe: &mut NamedPipeServer, pid: u32) -> Result<()> {
+    timeout(CONNECT_TIMEOUT, async {
+        pipe.connect()
+            .await
+            .context("Could not connect the window channel")?;
+        authenticate(pipe.as_raw_handle(), pid, Peer::Client)?;
+        // Only a child that has initialized Slint and verified the owner can
+        // acknowledge the connection. A disconnect here triggers the fallback.
+        ensure!(
+            pipe.read_u8()
+                .await
+                .context("Window exited during initialization")?
+                == CHILD_READY,
+            "Unexpected window initialization response"
+        );
+        Ok(())
+    })
+    .await
+    .context("Window initialization timed out")?
 }
 
 async fn parent_session(
@@ -253,6 +273,10 @@ pub(crate) fn child(elevated: bool) -> Result<()> {
         "Invalid window process arguments"
     );
 
+    run_child(id, parent_pid)
+}
+
+fn run_child(id: EntityId, parent_pid: u32) -> Result<()> {
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
@@ -306,7 +330,7 @@ async fn child_session(
     pending: Pending,
 ) -> Result<()> {
     // Request identification only, so a pipe server cannot impersonate this user.
-    let pipe = ClientOptions::new()
+    let mut pipe = ClientOptions::new()
         .security_qos_flags(SECURITY_IDENTIFICATION)
         .open(pipe_name(id))?;
     authenticate(pipe.as_raw_handle(), parent_pid, Peer::Server)?;
@@ -320,6 +344,7 @@ async fn child_session(
             && instance::session(parent_pid)? == instance::session(std::process::id())?,
         "The window channel does not belong to this Focuser installation and session",
     );
+    timeout(IO_TIMEOUT, pipe.write_u8(CHILD_READY)).await??;
     let (mut read, mut write) = tokio::io::split(pipe);
     let requests = async {
         while let Some(request) = outgoing.recv().await {
@@ -473,7 +498,7 @@ mod tests {
                     Some(ToChild::Reply(Ok(_)))
                 ));
                 // Simulate a window that stops processing requests.
-                std::future::pending::<()>().await;
+                tokio::time::sleep(Duration::from_secs(30)).await;
             });
     }
 
@@ -513,11 +538,11 @@ mod tests {
             .block_on(async {
                 let id = new_id();
                 let pipe = slint_launch::server(&pipe_name(id)).unwrap();
-                let child = slint_launch::spawn(
-                    &std::env::current_exe().unwrap(),
-                    &format!("--ignored --exact {FIXTURE} --skip {id}/{}", list.id),
-                    false,
-                ).unwrap();
+                // This peer tests the wire contract without relying on an
+                // interactive desktop. The real launcher is tested separately.
+                let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--ignored", "--exact", FIXTURE, "--skip", &format!("{id}/{}", list.id)])
+                    .spawn().unwrap();
                 timeout(CONNECT_TIMEOUT, pipe.connect())
                     .await
                     .unwrap()
@@ -525,7 +550,7 @@ mod tests {
                 assert!(
                     authenticate(pipe.as_raw_handle(), std::process::id(), Peer::Client).is_err()
                 );
-                authenticate(pipe.as_raw_handle(), child.pid, Peer::Client).unwrap();
+                authenticate(pipe.as_raw_handle(), child.id(), Peer::Client).unwrap();
                 let (classic, requests) = mpsc::sync_channel(1);
                 let idle = tokio::task::spawn_blocking(move || requests.recv_timeout(CONNECT_TIMEOUT));
                 let (_opens, views) = queue::channel(1);
@@ -534,11 +559,91 @@ mod tests {
                 });
                 assert!(matches!(idle.await.unwrap().unwrap(), ClassicRequest::Schedule(id) if id == list.id));
                 assert_official_rules(address);
-                drop(child);
+                child.kill().unwrap();
+                child.wait().unwrap();
                 // A terminated peer can produce either EOF or a broken-pipe error.
                 let _ = timeout(IO_TIMEOUT, session).await.unwrap().unwrap();
                 assert_official_rules(address);
             });
+    }
+
+    #[test]
+    #[ignore = "launched by the highest-privilege interactive test task"]
+    fn scheduled_owner_opens_unelevated_slint_window() {
+        use windows::Win32::{
+            Foundation::{BOOL, HWND, LPARAM, WPARAM},
+            UI::WindowsAndMessaging::{
+                EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+            },
+        };
+
+        struct WindowSearch {
+            pid: u32,
+            found: Option<HWND>,
+        }
+
+        unsafe extern "system" fn find_window(window: HWND, data: LPARAM) -> BOOL {
+            // SAFETY: EnumWindows synchronously calls back with this live search.
+            let search = unsafe { &mut *(data.0 as *mut WindowSearch) };
+            let mut pid = 0;
+            unsafe {
+                GetWindowThreadProcessId(window, Some(&mut pid));
+                if pid == search.pid && IsWindowVisible(window).as_bool() {
+                    search.found = Some(window);
+                }
+            }
+            true.into()
+        }
+
+        let elevated = crate::elevation_status().unwrap();
+        assert!(elevated, "the scheduled owner must run elevated");
+        assert_ne!(instance::session(std::process::id()).unwrap(), 0);
+        let state =
+            AppState::new_headless(BlockEngine::new(Database::open_in_memory().unwrap()).unwrap());
+        let (classic, fallback) = mpsc::sync_channel(1);
+        Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let id = new_id();
+            let mut pipe = slint_launch::server(&pipe_name(id)).unwrap();
+            let child = slint_launch::spawn(
+                &std::env::current_exe().unwrap(),
+                &format!("--ignored --exact platform::slint_process::tests::scheduled_slint_child_fixture --skip {id}/{}", std::process::id()),
+                elevated,
+            ).expect("spawn unelevated Slint child from the scheduled owner");
+            wait_for_child(&mut pipe, child.pid).await.unwrap();
+            let (_opens, views) = queue::channel(1);
+            let session = parent_session(pipe, &state, &classic, ViewRequest::Websites, views);
+            let open_and_close = async {
+                let window = loop {
+                    assert!(!child.exited(), "Slint child exited before showing Websites");
+                    let mut search = WindowSearch { pid: child.pid, found: None };
+                    // SAFETY: the callback uses the search only during this synchronous call.
+                    unsafe { EnumWindows(Some(find_window), LPARAM((&mut search as *mut WindowSearch) as isize)) }.unwrap();
+                    if let Some(window) = search.found {
+                        break window;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                };
+                assert!(fallback.try_recv().is_err(), "the child requested classic fallback");
+                // SAFETY: send the normal close request to the verified child window.
+                unsafe { PostMessageW(window, WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+                while !child.exited() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            };
+            timeout(CONNECT_TIMEOUT, async {
+                // A closed child pipe may be observed as EOF or broken pipe.
+                let (_, ()) = tokio::join!(session, open_and_close);
+            }).await.expect("Slint child did not show and close its Websites window");
+        });
+    }
+
+    #[test]
+    #[ignore = "launched only by the scheduled owner regression"]
+    fn scheduled_slint_child_fixture() {
+        assert!(!crate::elevation_status().unwrap());
+        let arguments = std::env::args().last().unwrap();
+        let (id, owner) = arguments.split_once('/').unwrap();
+        run_child(id.parse().unwrap(), owner.parse().unwrap()).unwrap();
     }
 
     fn assert_official_rules(address: SocketAddr) {
