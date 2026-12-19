@@ -284,7 +284,10 @@ unsafe fn message_loop(
             }
             match GetMessageW(&mut message, None, 0, 0).0 {
                 -1 => return Err(windows::core::Error::from_win32().into()),
-                0 => return Ok(()),
+                0 => {
+                    super::startup_recovery::note_exit();
+                    return Ok(());
+                }
                 _ => {}
             }
             match message.message {

@@ -268,6 +268,7 @@ if ($ExerciseRecovery) {
         @{ Mode = 'clean'; Expected = '00000000'; Launches = 1 },
         @{ Mode = 'nonzero'; Expected = '00000025'; Launches = 2 },
         @{ Mode = 'abort'; Expected = 'C0000409'; Launches = 2 },
+        @{ Mode = 'end-task'; Launches = 2 },
         @{ Mode = 'absent'; Expected = '00041303'; Launches = 0 }
     )
     $names = @()
@@ -306,17 +307,34 @@ if ($ExerciseRecovery) {
                     if ($launches -eq 1) { $case.Session = ($records[0] -split ' ')[1] }
                 }
                 $initialLaunches = if ($case.Mode -eq 'absent') { 0 } else { 1 }
-                if ($result -eq $case.Expected -and $launches -eq $initialLaunches) { break }
+                if ($case.Mode -eq 'end-task' -and $launches -eq 1) {
+                    $identity = $records[0] -split ' '
+                    if (!$case.Terminated) {
+                        $process = Get-Process -Id ([int] $identity[0])
+                        if ($process.Path -ine $executable -or $process.SessionId -ne [int] $identity[1] -or
+                            $process.StartTime.ToFileTimeUtc() -ne [long] $identity[2]) {
+                            throw 'End Task fixture identity mismatch.'
+                        }
+                        Stop-Process -InputObject $process -Force
+                        $case.Terminated = $true
+                    } elseif ($probe.State -eq 3 -and $probe.GetInstances(0).Count -eq 0) {
+                        break
+                    }
+                } elseif ($result -eq $case.Expected -and $launches -eq $initialLaunches) { break }
                 Start-Sleep -Seconds 1
             } while ((Get-Date) -lt $deadline)
             Write-Output "$($case.Mode) initial launches=$launches result=0x$result"
-            if ($result -ne $case.Expected -or $launches -ne $initialLaunches) {
+            if ($case.Mode -eq 'end-task') {
+                if (!$case.Terminated -or $probe.State -ne 3 -or $launches -ne 1) {
+                    throw 'End Task fixture did not terminate and return to Ready.'
+                }
+            } elseif ($result -ne $case.Expected -or $launches -ne $initialLaunches) {
                 throw "Unexpected initial result from the $($case.Mode) probe."
             }
         }
 
-        # The Rust test uses the production COM result reader, state machine
-        # and RunEx request. Scoped fixture names only exist in the test build.
+        # Exercise the production process identity, recovery policy and RunEx.
+        # Scoped fixture names only exist in the test build.
         $sessions = @($cases | Where-Object { $_.Mode -ne 'absent' } | ForEach-Object { $_.Session } | Sort-Object -Unique)
         if ($sessions.Count -ne 1 -or $sessions[0] -notmatch '^[1-9][0-9]*$') {
             throw 'Recovery probes did not start in the same interactive Windows session.'

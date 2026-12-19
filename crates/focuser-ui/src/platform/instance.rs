@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, ensure};
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE, NO_ERROR},
+        Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, FILETIME, HANDLE, NO_ERROR},
         NetworkManagement::IpHelper::{
             GetExtendedTcpTable, MIB_TCP_STATE_ESTAB, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
             TCP_TABLE_OWNER_PID_CONNECTIONS,
@@ -20,8 +20,8 @@ use windows::{
         System::{
             RemoteDesktop::ProcessIdToSessionId,
             Threading::{
-                OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-                QueryFullProcessImageNameW,
+                GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32,
+                PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
             },
         },
     },
@@ -119,7 +119,10 @@ fn verify_duplicate(
     Ok(())
 }
 
-fn connection_owner(server: SocketAddrV4, client: SocketAddrV4) -> io::Result<Option<u32>> {
+pub(super) fn connection_owner(
+    server: SocketAddrV4,
+    client: SocketAddrV4,
+) -> io::Result<Option<u32>> {
     let mut size = 0;
     let mut buffer = Vec::<u32>::new();
     for _ in 0..4 {
@@ -179,17 +182,29 @@ fn connection_owner(server: SocketAddrV4, client: SocketAddrV4) -> io::Result<Op
     Err(io::Error::other("Windows TCP table kept changing"))
 }
 
-fn session(pid: u32) -> windows::core::Result<u32> {
+pub(super) fn session(pid: u32) -> windows::core::Result<u32> {
     let mut id = 0;
     // SAFETY: id is a valid output pointer.
     unsafe { ProcessIdToSessionId(pid, &mut id) }?;
     Ok(id)
 }
 
-struct Process(HANDLE);
+pub(super) struct Process(pub(super) HANDLE);
 
 impl Process {
-    fn image(&self) -> windows::core::Result<PathBuf> {
+    pub(super) fn creation_time(&self) -> windows::core::Result<u64> {
+        let (mut created, mut exited, mut kernel, mut user) = (
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+        );
+        // SAFETY: The handle is live, and each FILETIME has its own output slot.
+        unsafe { GetProcessTimes(self.0, &mut created, &mut exited, &mut kernel, &mut user) }?;
+        Ok((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+    }
+
+    pub(super) fn image(&self) -> windows::core::Result<PathBuf> {
         let mut path = vec![0u16; 32_768];
         let mut len = path.len() as u32;
         // SAFETY: The process handle is live and path has len writable units.

@@ -1,9 +1,10 @@
-//! Demand-start the protected startup task after a recorded Focuser run fails.
+//! Monitor the enrolled desktop and recover unexpected exits through the protected startup task.
 
 use std::{
     fs::{File, OpenOptions},
-    net::{Ipv4Addr, SocketAddr, TcpStream},
-    path::Path,
+    io::{Read, Write},
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream},
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -12,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use windows::{
     Win32::{
         Foundation::{
-            CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, HANDLE, RPC_E_CHANGED_MODE,
+            CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_PATH_NOT_FOUND,
+            HANDLE, RPC_E_CHANGED_MODE, SCHED_S_TASK_TERMINATED, WAIT_OBJECT_0, WAIT_TIMEOUT,
         },
         Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_STATISTICS, TokenStatistics},
         System::{
@@ -23,7 +25,10 @@ use windows::{
             Registry::*,
             RemoteDesktop::ProcessIdToSessionId,
             TaskScheduler::*,
-            Threading::{GetCurrentProcess, OpenProcessToken},
+            Threading::{
+                GetCurrentProcess, OpenProcess, OpenProcessToken,
+                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+            },
         },
     },
     core::{BSTR, HSTRING, Interface, PCWSTR, VARIANT, w},
@@ -36,49 +41,167 @@ pub(crate) const APPLICATION_EXIT_ERROR: i32 = 37;
 const STATE_KEY: PCWSTR = w!("RecoverySession");
 const CONFIG_KEY: PCWSTR = w!("SOFTWARE\\FocuserMachine\\Startup");
 
+const HEALTH_MISSES: u8 = 2;
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+struct Enrollment {
+    pid: u32,
+    created: u64,
+    session: u32,
+    image: PathBuf,
+    scheduled_run: Option<u64>,
+}
+
 #[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
 struct RecoveryState {
     logon: u64,
-    armed_run: Option<u64>,
+    enrolled: Option<Enrollment>,
     authorized_exit: bool,
     attempts: u8,
-    last_failure: Option<u32>,
+    missed_probes: u8,
     last_request_utc: Option<i64>,
 }
 
 impl RecoveryState {
-    /// Consume the evidence before asking Windows to launch. An RPC error
-    /// can occur after the scheduler has already accepted the request.
-    fn reserve(&mut self, run: u64, result: u32) -> bool {
-        if self.authorized_exit
-            || self.armed_run != Some(run)
-            || self.attempts >= MAX_ATTEMPTS
-            || !application_failure(result)
+    fn enroll(&mut self, enrollment: Enrollment) {
+        self.enrolled = Some(enrollment);
+        self.authorized_exit = false;
+        self.missed_probes = 0;
+    }
+
+    fn authorize_exit(&mut self, pid: u32) -> bool {
+        if !self
+            .enrolled
+            .as_ref()
+            .is_some_and(|instance| instance.pid == pid)
         {
             return false;
         }
-        self.armed_run = None;
+        self.clear();
+        true
+    }
+
+    fn clear(&mut self) {
+        self.enrolled = None;
+        self.authorized_exit = true;
+        self.missed_probes = 0;
+    }
+
+    fn record_health(&mut self, responsive: bool) -> bool {
+        let misses = if responsive {
+            0
+        } else {
+            self.missed_probes.saturating_add(1).min(HEALTH_MISSES)
+        };
+        let changed = self.missed_probes != misses;
+        self.missed_probes = misses;
+        changed
+    }
+
+    /// Commit the attempt before RunEx, which can accept a request even if the
+    /// caller subsequently loses the RPC reply.
+    fn reserve_exit(&mut self, exited: &Enrollment) -> bool {
+        if self.authorized_exit
+            || self.enrolled.as_ref() != Some(exited)
+            || self.attempts >= MAX_ATTEMPTS
+        {
+            return false;
+        }
+        self.enrolled = None;
+        self.missed_probes = 0;
         self.attempts += 1;
-        self.last_failure = Some(result);
         true
     }
 }
 
-fn application_failure(result: u32) -> bool {
-    // Accept Focuser's explicit failure exit and common native exceptions.
-    // A generic external termination code or scheduler result is ambiguous.
-    result == APPLICATION_EXIT_ERROR as u32
-        || result == (0x80070000 | APPLICATION_EXIT_ERROR as u32)
-        || matches!(
-            result,
-            0xC0000005 // access violation
-            | 0xC000001D // illegal instruction
-            | 0xC0000094 // integer divide by zero
-            | 0xC00000FD // stack overflow
-            | 0xC0000374 // heap corruption
-            | 0xC0000409 // fast fail / Rust abort
-            | 0xC0000602 // fail-fast exception
-        )
+impl Enrollment {
+    fn verified_current(expected_image: &Path, scheduled_run: Option<u64>) -> Result<Self> {
+        let pid = std::process::id();
+        let session = current_session()?;
+        // SAFETY: The successfully opened process handle belongs to this guard.
+        let process = super::instance::Process(unsafe {
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+        }?);
+        let image = process.image()?;
+        ensure!(
+            image == expected_image,
+            "Focuser enrollment requires the protected image"
+        );
+        Ok(Self {
+            pid,
+            created: process.creation_time()?,
+            session,
+            image,
+            scheduled_run,
+        })
+    }
+
+    fn open_process(&self) -> Result<Option<super::instance::Process>> {
+        ensure!(self.pid != 0);
+        // SAFETY: Request only identity inspection and a nonblocking wait.
+        let process = match unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                false,
+                self.pid,
+            )
+        } {
+            Ok(handle) => super::instance::Process(handle),
+            Err(error) if error.code() == ERROR_INVALID_PARAMETER.to_hresult() => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        // An unrelated process may have reused this PID. A different
+        // creation time proves the original instance is gone.
+        if process.creation_time()? != self.created {
+            return Ok(None);
+        }
+        // SAFETY: The handle pins the specific process, even after its exit.
+        match unsafe { WaitForSingleObject(process.0, 0) } {
+            WAIT_OBJECT_0 => Ok(None),
+            WAIT_TIMEOUT => {
+                ensure!(
+                    process.image()? == self.image
+                        && super::instance::session(self.pid)? == self.session,
+                    "enrolled Focuser identity changed"
+                );
+                Ok(Some(process))
+            }
+            _ => Err(windows::core::Error::from_win32().into()),
+        }
+    }
+}
+
+fn status_responds(pid: u32, server: SocketAddrV4) -> bool {
+    fn probe(pid: u32, server: SocketAddrV4) -> Result<bool> {
+        let timeout = Duration::from_millis(750);
+        let mut stream = TcpStream::connect_timeout(&server.into(), timeout)?;
+        let SocketAddr::V4(client) = stream.local_addr()? else {
+            return Ok(false);
+        };
+        // The TCP handshake can finish before the receiving process accepts.
+        // Wait briefly for Windows to expose the connected socket's owner.
+        if socket_owner(server, client)? != Some(pid) {
+            return Ok(false);
+        }
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
+        stream.write_all(b"GET /api/status HTTP/1.0\r\n\r\n")?;
+        let mut status = [0; 13];
+        stream.read_exact(&mut status)?;
+        Ok(&status == b"HTTP/1.1 200 ")
+    }
+    probe(pid, server).unwrap_or(false)
+}
+
+fn socket_owner(server: SocketAddrV4, client: SocketAddrV4) -> std::io::Result<Option<u32>> {
+    for _ in 0..10 {
+        if let Some(owner) = super::instance::connection_owner(server, client)? {
+            return Ok(Some(owner));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(None)
 }
 
 struct Key(HKEY);
@@ -149,7 +272,7 @@ impl Key {
 
     fn state(&self, logon: u64) -> Result<RecoveryState> {
         let value = HSTRING::from(format!("{logon:016X}"));
-        let mut data = [0u8; 512];
+        let mut data = [0u8; 8192];
         let mut size = data.len() as u32;
         // SAFETY: The output buffer and length are valid for the call.
         let result = unsafe {
@@ -220,6 +343,14 @@ fn state_lock_file() -> Result<File> {
         .create(true)
         .truncate(false)
         .open(crate::machine_install::machine_ui_path()?.with_file_name("recovery.lock"))?)
+}
+
+fn try_lock_state(lock: &File) -> Result<bool> {
+    match lock.try_lock() {
+        Ok(()) => Ok(true),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
 struct Scheduler {
@@ -340,19 +471,27 @@ fn mark_start(scheduled: bool) -> Result<()> {
     else {
         return Ok(());
     };
+    // Registration alone never arms recovery. The first actual protected
+    // desktop start (manual or scheduled) records its own identity.
+    config.string(w!("RecoveryCheckAcl"))?;
     // SAFETY: These task properties are read in the connected apartment.
-    let armed_run = if scheduled && unsafe { task.State()? == TASK_STATE_RUNNING } {
+    let scheduled_run = if scheduled && unsafe { task.State()? == TASK_STATE_RUNNING } {
         let time = unsafe { task.LastRunTime()? };
         (time.is_finite() && time > 0.0).then(|| time.to_bits())
     } else {
         None
     };
+    let enrollment =
+        Enrollment::verified_current(&crate::machine_install::machine_ui_path()?, scheduled_run)?;
+    ensure!(
+        enrollment.session != 0,
+        "Focuser enrollment requires an interactive session"
+    );
     let lock = state_lock_file()?;
     lock.lock()?;
     let key = config.session()?;
     let mut state = key.state(logon_id()?)?;
-    state.armed_run = armed_run;
-    state.authorized_exit = false;
+    state.enroll(enrollment);
     key.save(&state)
 }
 
@@ -375,31 +514,15 @@ fn mark_exit() -> Result<()> {
     let lock = state_lock_file()?;
     lock.lock()?;
     let mut state = key.state(logon_id()?)?;
-    state.authorized_exit = true;
-    state.armed_run = None;
-    key.save(&state)
+    if state.authorize_exit(std::process::id()) {
+        key.save(&state)?;
+    }
+    Ok(())
 }
 
 pub(super) fn note_exit() {
     if let Err(error) = mark_exit() {
         tracing::warn!(%error, "Could not record authorized Focuser exit");
-    }
-}
-
-fn failure_result(task: &IRegisteredTask, expected_run: u64) -> Result<Option<u32>> {
-    // SAFETY: The task is called on the thread that connected to the scheduler.
-    unsafe {
-        if task.State()? != TASK_STATE_READY
-            || task.GetInstances(0)?.Count()? != 0
-            || task.LastRunTime()?.to_bits() != expected_run
-        {
-            return Ok(None);
-        }
-        let result = task.LastTaskResult()? as u32;
-        if task.State()? != TASK_STATE_READY || task.LastRunTime()?.to_bits() != expected_run {
-            return Ok(None);
-        }
-        Ok(Some(result))
     }
 }
 
@@ -462,10 +585,30 @@ fn check(elevated: bool) -> Result<()> {
     };
     let logon = logon_id()?;
     let state = key.state(logon)?;
-    let Some(run) = state.armed_run else {
+    let Some(instance) = state.enrolled.as_ref() else {
         return Ok(());
     };
-    if state.authorized_exit || state.attempts >= MAX_ATTEMPTS {
+    if state.authorized_exit
+        || instance.session != current_session()?
+        || instance.image != crate::machine_install::machine_ui_path()?
+    {
+        return Ok(());
+    }
+
+    let server = SocketAddrV4::new(Ipv4Addr::LOCALHOST, crate::api::API_PORT);
+    if let Some(_process) = instance.open_process()? {
+        let responsive = status_responds(instance.pid, server);
+        let lock = state_lock_file()?;
+        if !try_lock_state(&lock)? {
+            return Ok(());
+        }
+        let mut latest = key.state(logon)?;
+        if latest.enrolled.as_ref() == Some(instance) && latest.record_health(responsive) {
+            key.save(&latest)?;
+        }
+        return Ok(());
+    }
+    if state.attempts >= MAX_ATTEMPTS {
         return Ok(());
     }
 
@@ -475,13 +618,6 @@ fn check(elevated: bool) -> Result<()> {
     else {
         return Ok(());
     };
-    let Some(result) = failure_result(&startup, run)? else {
-        return Ok(());
-    };
-    if !application_failure(result) {
-        return Ok(());
-    }
-
     let Some(recovery) = scheduler.verified_task(
         &config,
         RECOVERY,
@@ -491,42 +627,73 @@ fn check(elevated: bool) -> Result<()> {
     else {
         return Ok(());
     };
-    // SAFETY: The task properties are queried in the connected apartment.
-    if !unsafe { recovery.Enabled()? }.as_bool() || !unsafe { startup.Enabled()? }.as_bool() {
-        return Ok(());
-    }
-    if failure_result(&startup, run)? != Some(result) {
-        return Ok(());
-    }
-    let session = current_session()?;
-    ensure!(
-        session != 0,
-        "Focuser recovery requires an interactive session"
-    );
-    let lock = state_lock_file()?;
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
-        Err(error) => return Err(error.into()),
-    }
-    // An independently opened desktop may already own the API. The regular
-    // startup single-instance guard also covers a concurrent manual launch.
-    if TcpStream::connect_timeout(
-        &SocketAddr::from((Ipv4Addr::LOCALHOST, crate::api::API_PORT)),
-        Duration::from_millis(150),
-    )
-    .is_ok()
+    // SAFETY: Task properties are read on the connected COM thread. A
+    // documented scheduler Stop for this specific run is intentional.
+    let stopped_by_scheduler = unsafe {
+        instance.scheduled_run == Some(startup.LastRunTime()?.to_bits())
+            && startup.LastTaskResult()? == SCHED_S_TASK_TERMINATED.0
+    };
+    if !stopped_by_scheduler
+        && (!unsafe { recovery.Enabled()? }.as_bool()
+            || !unsafe { startup.Enabled()? }.as_bool()
+            || unsafe { startup.State()? } != TASK_STATE_READY
+            || unsafe { startup.GetInstances(0)?.Count()? } != 0)
     {
         return Ok(());
     }
-    let mut state = key.state(logon)?;
-    if !state.reserve(run, result) {
+    let lock = state_lock_file()?;
+    if !try_lock_state(&lock)? {
         return Ok(());
     }
-    state.last_request_utc = Some(chrono::Utc::now().timestamp());
-    key.save(&state)?;
+    let mut latest = key.state(logon)?;
+    if latest.enrolled.as_ref() != Some(instance) {
+        return Ok(());
+    }
+    if stopped_by_scheduler {
+        latest.clear();
+        return key.save(&latest);
+    }
+    // A replacement may be opening independently. Never start alongside a
+    // listener, even if it fails the health check or belongs to another PID.
+    if let Ok(stream) = TcpStream::connect_timeout(&server.into(), Duration::from_millis(150)) {
+        // An ordinary unelevated desktop cannot enroll itself. If it took
+        // over from the recorded process, don't keep a stale restart pending
+        // for after that replacement later quits.
+        if verified_replacement(&stream, server, instance).unwrap_or(false) {
+            latest.enrolled = None;
+            latest.missed_probes = 0;
+            key.save(&latest)?;
+        }
+        return Ok(());
+    }
+    if !latest.reserve_exit(instance) {
+        return Ok(());
+    }
+    latest.last_request_utc = Some(chrono::Utc::now().timestamp());
+    key.save(&latest)?;
     drop(lock);
-    request_start(&startup, session).context("could not request Focuser startup")
+    request_start(&startup, instance.session).context("could not request Focuser startup")
+}
+
+fn verified_replacement(
+    stream: &TcpStream,
+    server: SocketAddrV4,
+    original: &Enrollment,
+) -> Result<bool> {
+    let SocketAddr::V4(client) = stream.local_addr()? else {
+        return Ok(false);
+    };
+    let Some(pid) = socket_owner(server, client)? else {
+        return Ok(false);
+    };
+    // SAFETY: The guard owns the query-only handle returned on success.
+    let replacement = super::instance::Process(unsafe {
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+    }?);
+    Ok(replacement.creation_time()? > original.created
+        && replacement.image()? == original.image
+        && super::instance::session(pid)? == original.session
+        && super::instance::connection_owner(server, client)? == Some(pid))
 }
 
 #[cfg(feature = "native-slint")]
@@ -558,15 +725,20 @@ pub(super) fn summary() -> String {
         if !unsafe { startup.Enabled()? }.as_bool() || !unsafe { recovery.Enabled()? }.as_bool() {
             return Ok("Paused · Startup or recovery is disabled.".into());
         }
-        let mut text = "Waiting for a scheduled start".to_owned();
+        if !crate::elevation_status()? {
+            return Ok("Open Focuser as administrator to enroll this desktop in recovery.".into());
+        }
+        let mut text = "Waiting for an elevated desktop launch".to_owned();
         let mut last_request = None;
         if let Some(key) = Key::open(config.0, STATE_KEY, false)? {
             let state = key.state(logon_id()?)?;
             if state.authorized_exit {
-                text = "Paused after Quit".into();
+                text = "Paused after authorized stop".into();
+            } else if state.missed_probes >= HEALTH_MISSES {
+                text = "Focuser did not respond to consecutive checks".into();
             } else if state.attempts >= MAX_ATTEMPTS {
                 text = "Retry limit reached for this sign-in".into();
-            } else if state.armed_run.is_some() || state.attempts > 0 {
+            } else if state.enrolled.is_some() || state.attempts > 0 {
                 text = "Checks every minute".into();
             }
             text.push_str(&format!(" · {}/{MAX_ATTEMPTS} attempts", state.attempts));
@@ -576,11 +748,6 @@ pub(super) fn summary() -> String {
             {
                 let local = time.with_timezone(&chrono::Local);
                 last_request = Some(format!("Last request {}", local.format("%m-%d %H:%M")));
-            }
-            if let Some(result) = state.last_failure
-                && let Some(request) = last_request.as_mut()
-            {
-                request.push_str(&format!(" (failure 0x{result:08X})"));
             }
         }
         let mut last_check = None;
@@ -641,66 +808,120 @@ mod tests {
             .context("expected the isolated fixture prefix")?;
         ensure!(id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()));
         let session = std::env::var("FOCUSER_CI_RECOVERY_SESSION_ID")?.parse()?;
+        let directory = std::env::temp_dir().join(&prefix);
         let scheduler = Scheduler::connect()?;
-        for (mode, expected) in [
-            ("nonzero", Some(APPLICATION_EXIT_ERROR as u32)),
-            ("abort", Some(0xC0000409)),
-            ("clean", Some(0)),
-            ("absent", None),
-        ] {
+        for mode in ["nonzero", "abort", "end-task", "clean", "absent"] {
             let task = scheduler
                 .task(&format!("{prefix}-{mode}"))?
                 .context("missing recovery fixture")?;
-            // SAFETY: This is a task on the local fixture scheduler connection.
-            let run = unsafe { task.LastRunTime()? }.to_bits();
-            let mut state = RecoveryState {
-                armed_run: expected.map(|_| run),
-                ..RecoveryState::default()
+            let marker = directory.join(format!("{mode}.log"));
+            if mode == "absent" {
+                assert!(!marker.exists());
+                continue;
+            }
+            let text = std::fs::read_to_string(marker)?;
+            let mut fields = text.split_whitespace();
+            let enrollment = Enrollment {
+                pid: fields.next().context("fixture PID")?.parse()?,
+                session: fields.next().context("fixture session")?.parse()?,
+                created: fields.next().context("fixture creation time")?.parse()?,
+                image: directory.join("startup-recovery-probe.exe"),
+                scheduled_run: None,
             };
-            if let Some(expected) = expected {
-                let observed = failure_result(&task, run)?.context("fixture has not stopped")?;
-                assert_eq!(observed, expected);
-                assert_eq!(state.reserve(run, observed), expected != 0);
-                if expected != 0 {
-                    request_start(&task, session)?;
-                    assert!(!state.reserve(run, observed));
-                }
-            } else {
-                assert!(!state.reserve(run, APPLICATION_EXIT_ERROR as u32));
+            ensure!(enrollment.session == session);
+            let mut state = RecoveryState::default();
+            state.enroll(enrollment.clone());
+            if mode == "clean" {
+                assert!(state.authorize_exit(enrollment.pid));
+            }
+            // There is no exit-code filter, even for Task Manager-style termination.
+            assert!(enrollment.open_process()?.is_none());
+            if mode == "end-task" {
+                assert_ne!(unsafe { task.LastTaskResult()? }, SCHED_S_TASK_TERMINATED.0);
+            }
+            assert_eq!(state.reserve_exit(&enrollment), mode != "clean");
+            if mode != "clean" {
+                request_start(&task, session)?;
+                assert!(!state.reserve_exit(&enrollment));
             }
         }
         Ok(())
     }
 
     #[test]
-    fn recovery_requires_a_matching_run_and_an_application_failure() {
-        let mut state = RecoveryState {
-            armed_run: Some(1),
-            ..RecoveryState::default()
+    fn enrollment_verifies_identity_without_a_scheduled_start() -> Result<()> {
+        let image = std::env::current_exe()?;
+        let enrollment = Enrollment::verified_current(&image, None)?;
+        assert_eq!(enrollment.pid, std::process::id());
+        assert!(enrollment.open_process()?.is_some());
+        assert!(Enrollment::verified_current(&image.with_file_name("other.exe"), None).is_err());
+        let reused = Enrollment {
+            created: enrollment.created.wrapping_add(1),
+            ..enrollment
         };
-        for result in [0, 1, 0x41301, 0x41306, 0x80070002, 0xC000013A] {
-            assert!(!state.reserve(1, result));
-        }
-        assert!(!state.reserve(2, 37));
-        assert!(state.reserve(1, 37));
-        assert!(!state.reserve(1, 37));
-        assert!(!RecoveryState::default().reserve(1, 37));
+        assert!(reused.open_process()?.is_none());
+        Ok(())
     }
 
     #[test]
-    fn authorized_exit_and_retry_limit_prevent_a_restart() {
-        let mut state = RecoveryState {
-            armed_run: Some(1),
-            authorized_exit: true,
-            ..RecoveryState::default()
-        };
-        assert!(!state.reserve(1, 0xC0000409));
-        state.authorized_exit = false;
-        for run in 1..=u64::from(MAX_ATTEMPTS) {
-            state.armed_run = Some(run);
-            assert!(state.reserve(run, 0xC0000409));
+    fn authorized_exit_and_retry_limit_prevent_a_restart() -> Result<()> {
+        let mut enrollment = Enrollment::verified_current(&std::env::current_exe()?, None)?;
+        let mut state = RecoveryState::default();
+        assert!(!state.reserve_exit(&enrollment));
+        state.enroll(enrollment.clone());
+        assert!(state.authorize_exit(enrollment.pid));
+        assert!(!state.reserve_exit(&enrollment));
+        for _ in 0..MAX_ATTEMPTS {
+            enrollment.created += 1;
+            state.enroll(enrollment.clone());
+            let stale = Enrollment {
+                created: enrollment.created - 1,
+                ..enrollment.clone()
+            };
+            assert!(!state.reserve_exit(&stale));
+            assert!(state.reserve_exit(&enrollment));
+            assert!(!state.reserve_exit(&enrollment));
         }
-        state.armed_run = Some(10);
-        assert!(!state.reserve(10, 0xC0000409));
+        state.enroll(enrollment.clone());
+        assert!(!state.reserve_exit(&enrollment));
+        Ok(())
+    }
+
+    #[test]
+    fn consecutive_http_failures_report_an_unresponsive_instance() -> Result<()> {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let SocketAddr::V4(server) = listener.local_addr()? else {
+            unreachable!()
+        };
+        let pid = std::process::id();
+        let mut state = RecoveryState::default();
+        let worker = std::thread::spawn(move || -> std::io::Result<()> {
+            let mut stalled = Vec::new();
+            for response in [false, false, true] {
+                let (mut stream, _) = listener.accept()?;
+                let mut request = [0; b"GET /api/status HTTP/1.0\r\n\r\n".len()];
+                stream.read_exact(&mut request)?;
+                if response {
+                    stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n")?;
+                } else {
+                    stalled.push(std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(850));
+                        drop(stream);
+                    }));
+                }
+            }
+            for stream in stalled {
+                stream.join().unwrap();
+            }
+            Ok(())
+        });
+        for misses in [1, HEALTH_MISSES, 0] {
+            state.record_health(status_responds(pid, server));
+            assert_eq!(state.missed_probes, misses);
+            assert_eq!(state.attempts, 0);
+        }
+        worker.join().unwrap()?;
+        Ok(())
     }
 }
