@@ -47,7 +47,7 @@ jobs:
           if ($watchdog) {
             if ($env:GITHUB_REPOSITORY -cne 'Enderitos/Focuser-edited' -or
                 $env:NATIVE_VARIANT -cne 'native-slint' -or
-                $env:SOURCE_SHA -cne '742b50e08a90babe38b5020751e26531b6326152') {
+                $env:SOURCE_SHA -cne 'aa5df541c362681ca85a51d9d69ec23e4d973214') {
               throw 'Watchdog packaging is approved only for the reviewed Slint source in Enderitos/Focuser-edited'
             }
             $env:SOURCE_BRANCH = 'native-win32-watchdog'
@@ -102,8 +102,8 @@ jobs:
           if ($watchdog) {
             $previewStep = 'Test startup settings, maintenance guards, and exit recovery'
             $traySteps += 'Inspect and compile the native desktop and messaging host'
-            $previewRunId = 50508139742
-            $trayRunId = 50508139659
+            $previewRunId = 50542949973
+            $trayRunId = 50542950036
           }
           if ($env:PREVIEW_BUILD -eq 'true') {
             $preview = Find-ValidatedRun 'windows-slint-preview.yml' 'preview' @(
@@ -117,6 +117,9 @@ jobs:
 
           $tray = Find-ValidatedRun 'windows-native-tray.yml' 'compile' $traySteps $env:SOURCE_SHA $trayRunId
           if ($tray) {
+            if ($watchdog) {
+              Write-Output 'Approved for personal Windows validation only. Hosted scheduled Slint runtime validation was BLOCKED by an elevated shell. Manual Windows validation is pending for this source.'
+            }
             "ORDINARY_CI=$($tray.id)" >> $env:GITHUB_ENV
             return
           }

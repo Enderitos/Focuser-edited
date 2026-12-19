@@ -40,6 +40,12 @@ Before approving a watchdog Slint build for packaging, record a passing strict r
 
 The scheduled test must authenticate the unelevated child, show its Websites window, and observe a normal close. Keep the source SHA and the test output as approval evidence.
 
+### Personal-validation exception
+
+Experimental packaging of `aa5df541c362681ca85a51d9d69ec23e4d973214` is approved for personal Windows testing only. [Hosted Slint CI](https://github.com/Enderitos/Focuser-edited/actions/runs/50542949973) reported scheduled-launch runtime validation as **BLOCKED** because its interactive shell was elevated. [Hosted native tray CI](https://github.com/Enderitos/Focuser-edited/actions/runs/50542950036) passed.
+
+Pending manual Windows testing will substitute for the strict automated scheduled-launch test at this milestone. Record the result for this exact source on isolated Windows with Defender enabled and an unelevated interactive shell. Check that the scheduled owner opens modern Websites in an unelevated child and that the window closes normally. This exception applies only to this source and personal validation.
+
 ## Distribution hold
 
 Zen Browser blocked the GitHub Actions ZIP from commit `c8e5494` twice with a malware download warning. Windows Defender showed no new detection in the reported test. The browser's underlying reason and any specific flagged payload remain unresolved. The investigation is paused and that artifact remains on hold.
