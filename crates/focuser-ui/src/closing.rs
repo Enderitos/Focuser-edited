@@ -457,25 +457,45 @@ mod tests {
             .args([
                 "-NoProfile",
                 "-NonInteractive",
+                "-Sta",
                 "-Command",
-                "Add-Type -AssemblyName System.Windows.Forms; \
+                "$ErrorActionPreference = 'Stop'; \
+                 Add-Type -AssemblyName System.Windows.Forms; \
                  $f = New-Object System.Windows.Forms.Form; \
                  $f.Text = 'focuser-stubborn-marker'; \
                  $f.StartPosition = 'Manual'; \
-                 $f.Location = New-Object System.Drawing.Point(-3000, -3000); \
+                 $f.Location = [System.Drawing.Point]::new(-3000, -3000); \
                  $f.Add_FormClosing({ param($s, $e) $e.Cancel = $true }); \
                  [System.Windows.Forms.Application]::Run($f)",
             ])
             .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
         let pid = form.id();
         let waited = Instant::now();
-        while !process::window_titles()
-            .get(&pid)
-            .is_some_and(|t| t.iter().any(|t| t == "focuser-stubborn-marker"))
-            && waited.elapsed() < Duration::from_secs(30)
-        {
+        loop {
+            if let Some(status) = form.try_wait().unwrap() {
+                let output = form.wait_with_output().unwrap();
+                panic!(
+                    "Windows Forms fixture exited before its window was visible ({status}): {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            if process::window_titles()
+                .get(&pid)
+                .is_some_and(|titles| titles.iter().any(|title| title == "focuser-stubborn-marker"))
+            {
+                break;
+            }
+            if waited.elapsed() >= Duration::from_secs(30) {
+                let _ = form.kill();
+                let output = form.wait_with_output().unwrap();
+                panic!(
+                    "Windows Forms fixture window was not visible on the test desktop: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
             std::thread::sleep(Duration::from_millis(100));
         }
 
@@ -487,7 +507,12 @@ mod tests {
             forced.set(forced.get() + 1);
             process::terminate(pid)
         };
-        closer.close(&blocked, t, process::ask_to_close, force);
+        let asked = std::cell::Cell::new(false);
+        closer.close(&blocked, t, |pid| {
+            let sent = process::ask_to_close(pid);
+            asked.set(sent);
+            sent
+        }, force);
         std::thread::sleep(Duration::from_secs(2));
         let alive_after_asking = form.try_wait().unwrap().is_none();
         closer.close(&blocked, t + 10 * SEC, process::ask_to_close, force);
@@ -503,6 +528,7 @@ mod tests {
         }
         let _ = form.wait();
 
+        assert!(asked.get(), "no close request reached the fixture window");
         assert!(alive_after_asking, "it was meant to refuse");
         assert_eq!(forced_early, 0, "closed by force before its time was up");
         assert!(exited.is_some(), "still running after its time was up");
