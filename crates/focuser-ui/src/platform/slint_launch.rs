@@ -130,25 +130,40 @@ fn verify_user(process_token: &Handle) -> Result<()> {
 
 fn desktop_shell() -> Result<(Handle, Handle)> {
     let mut pid = 0;
-    // SAFETY: the window handle is borrowed and pid is writable.
-    unsafe { GetWindowThreadProcessId(GetShellWindow(), Some(&mut pid)) };
-    ensure!(pid != 0, "The interactive Windows shell is unavailable");
+    // SAFETY: the shell window handle is borrowed.
+    let window = unsafe { GetShellWindow() };
     ensure!(
-        super::instance::session(pid)? == super::instance::session(std::process::id())?,
+        !window.0.is_null(),
+        "GetShellWindow found no interactive shell"
+    );
+    // SAFETY: the window handle is borrowed and pid is writable.
+    if unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) } == 0 {
+        return Err(windows::core::Error::from_win32())
+            .context("Could not query the shell window owner");
+    }
+    ensure!(
+        super::instance::session(pid).context("Could not query the shell session")?
+            == super::instance::session(std::process::id())
+                .context("Could not query the resident session")?,
         "The interactive shell is in another session"
     );
     // SAFETY: this handle is used to inspect the shell and inherit its token.
-    let shell = Handle(unsafe {
-        OpenProcess(
-            PROCESS_CREATE_PROCESS | PROCESS_QUERY_LIMITED_INFORMATION,
-            false,
-            pid,
-        )?
-    });
-    let source = token(shell.0, TOKEN_QUERY | TOKEN_DUPLICATE)?;
-    verify_user(&source)?;
+    let shell = Handle(
+        unsafe {
+            OpenProcess(
+                PROCESS_CREATE_PROCESS | PROCESS_QUERY_LIMITED_INFORMATION,
+                false,
+                pid,
+            )
+        }
+        .context("Could not open the interactive shell process")?,
+    );
+    let source = token(shell.0, TOKEN_QUERY | TOKEN_DUPLICATE)
+        .context("Could not open the interactive shell token")?;
+    verify_user(&source).context("Could not verify the interactive shell user")?;
     ensure!(
-        !crate::windows_process_is_elevated(shell.0)?,
+        !crate::windows_process_is_elevated(shell.0)
+            .context("Could not query interactive shell elevation")?,
         "The interactive shell is elevated"
     );
     Ok((shell, source))
@@ -188,14 +203,18 @@ fn spawn_from_desktop(
 
     let mut size = 0;
     // SAFETY: a null list asks Windows for the required size.
-    let _ = unsafe {
+    let sizing = unsafe {
         InitializeProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_LIST::default(), 1, 0, &mut size)
     };
-    ensure!(size != 0, "Could not size the desktop launch attributes");
+    if size == 0 {
+        sizing.context("Could not size the desktop launch attributes")?;
+        anyhow::bail!("The desktop launch attribute list has zero size");
+    }
     let mut buffer = vec![0usize; size.div_ceil(size_of::<usize>())];
     let list = LPPROC_THREAD_ATTRIBUTE_LIST(buffer.as_mut_ptr().cast());
     // SAFETY: the backing store is aligned and contains at least size writable bytes.
-    unsafe { InitializeProcThreadAttributeList(list, 1, 0, &mut size)? };
+    unsafe { InitializeProcThreadAttributeList(list, 1, 0, &mut size) }
+        .context("Could not initialize the desktop launch attribute list")?;
     let _attributes = Attributes(list);
     // Inherit the verified shell's primary token through CreateProcessW. This
     // needs neither a secondary logon nor a change to the task's privileges.
@@ -210,7 +229,8 @@ fn spawn_from_desktop(
             size_of::<HANDLE>(),
             None,
             None,
-        )?;
+        )
+        .context("Could not set the interactive shell as the creation parent")?;
         let mut desktop = wide(r"winsta0\default");
         let startup = STARTUPINFOEXW {
             StartupInfo: STARTUPINFOW {
@@ -305,14 +325,18 @@ pub(super) fn spawn(exe: &Path, arguments: &str, elevated: bool) -> Result<Child
         ..Default::default()
     };
     // SAFETY: the unnamed job owns no other processes, and limits has the specified layout.
-    let job = Handle(unsafe { CreateJobObjectW(None, PCWSTR::null())? });
+    let job = Handle(
+        unsafe { CreateJobObjectW(None, PCWSTR::null()) }
+            .context("Could not create the window process job")?,
+    );
     unsafe {
         SetInformationJobObject(
             job.0,
             JobObjectExtendedLimitInformation,
             (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
             size_of_val(&limits) as u32,
-        )?;
+        )
+        .context("Could not configure the window process job")?;
     }
 
     // Start suspended so UI code cannot run before verifying its token and
@@ -347,22 +371,30 @@ pub(super) fn spawn(exe: &Path, arguments: &str, elevated: bool) -> Result<Child
     };
     let thread = Handle(info.hThread);
     ensure!(
-        !crate::windows_process_is_elevated(child.process.0)?,
+        !crate::windows_process_is_elevated(child.process.0)
+            .context("Could not query the suspended child's elevation")?,
         "The window process has an elevated token"
     );
     ensure!(
-        super::instance::session(child.pid)? == super::instance::session(std::process::id())?,
+        super::instance::session(child.pid)
+            .context("Could not query the suspended child's session")?
+            == super::instance::session(std::process::id())
+                .context("Could not query the resident session")?,
         "The window process is in another session"
     );
-    verify_user(&token(child.process.0, TOKEN_QUERY)?)?;
+    verify_user(
+        &token(child.process.0, TOKEN_QUERY)
+            .context("Could not open the suspended child's token")?,
+    )
+    .context("Could not verify the suspended child's user")?;
     // SAFETY: handles belong to the newly created suspended process and its initial thread.
     unsafe {
         AssignProcessToJobObject(child.job.as_ref().unwrap().0, child.process.0)
             .context("Could not assign the window process to its job")?;
-        ensure!(
-            ResumeThread(thread.0) != u32::MAX,
-            "Could not resume the Focuser window process"
-        );
+        if ResumeThread(thread.0) == u32::MAX {
+            return Err(windows::core::Error::from_win32())
+                .context("Could not resume the Focuser window process");
+        }
     }
     Ok(child)
 }

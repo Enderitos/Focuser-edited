@@ -171,7 +171,8 @@ async fn wait_for_child(pipe: &mut NamedPipeServer, pid: u32) -> Result<()> {
         pipe.connect()
             .await
             .context("Could not connect the window channel")?;
-        authenticate(pipe.as_raw_handle(), pid, Peer::Client)?;
+        authenticate(pipe.as_raw_handle(), pid, Peer::Client)
+            .context("Could not authenticate the window client")?;
         // Only a child that has initialized Slint and verified the owner can
         // acknowledge the connection. A disconnect here triggers the fallback.
         ensure!(
@@ -280,7 +281,8 @@ fn run_child(id: EntityId, parent_pid: u32) -> Result<()> {
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
-        .select()?;
+        .select()
+        .context("Could not initialize the software-rendered Slint backend")?;
     let (outgoing, requests) = queue::channel(1);
     let pending = Arc::new(Mutex::new(None));
     let backend = Arc::new(Backend::Child(Client {
@@ -306,7 +308,7 @@ fn run_child(id: EntityId, parent_pid: u32) -> Result<()> {
                         ))
                     });
                 if let Err(error) = result {
-                    tracing::warn!(%error, "Focuser window connection closed");
+                    tracing::warn!(error = %format_args!("{error:#}"), "Focuser window connection closed");
                 }
                 if let Ok(mut pending) = pending.lock() {
                     pending.take();
@@ -317,8 +319,8 @@ fn run_child(id: EntityId, parent_pid: u32) -> Result<()> {
             tracing::warn!(%error, "Could not start Focuser window channel");
             let _ = slint::quit_event_loop();
         }
-    })?;
-    slint::run_event_loop_until_quit()?;
+    }).context("Could not schedule the window broker on the Slint event loop")?;
+    slint::run_event_loop_until_quit().context("Could not run the Slint event loop")?;
     Ok(())
 }
 
@@ -332,19 +334,28 @@ async fn child_session(
     // Request identification only, so a pipe server cannot impersonate this user.
     let mut pipe = ClientOptions::new()
         .security_qos_flags(SECURITY_IDENTIFICATION)
-        .open(pipe_name(id))?;
-    authenticate(pipe.as_raw_handle(), parent_pid, Peer::Server)?;
+        .open(pipe_name(id))
+        .context("Could not open the resident window pipe")?;
+    authenticate(pipe.as_raw_handle(), parent_pid, Peer::Server)
+        .context("Could not authenticate the window server")?;
     let image = |pid| -> windows::core::Result<_> {
         // SAFETY: this opens a query-only handle, which Process closes after reading the path.
         instance::Process(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)? })
             .image()
     };
     ensure!(
-        image(parent_pid)? == image(std::process::id())?
-            && instance::session(parent_pid)? == instance::session(std::process::id())?,
+        image(parent_pid).context("Could not query the window owner's image")?
+            == image(std::process::id()).context("Could not query the window child's image")?
+            && instance::session(parent_pid)
+                .context("Could not query the window owner's session")?
+                == instance::session(std::process::id())
+                    .context("Could not query the window child's session")?,
         "The window channel does not belong to this Focuser installation and session",
     );
-    timeout(IO_TIMEOUT, pipe.write_u8(CHILD_READY)).await??;
+    timeout(IO_TIMEOUT, pipe.write_u8(CHILD_READY))
+        .await
+        .context("Window readiness reply timed out")?
+        .context("Could not send window readiness reply")?;
     let (mut read, mut write) = tokio::io::split(pipe);
     let requests = async {
         while let Some(request) = outgoing.recv().await {
@@ -567,6 +578,28 @@ mod tests {
             });
     }
 
+    // A scheduled Windows-subsystem executable has no CI console. Libtest's
+    // --logfile records the outcome only, so keep panic and tracing output here.
+    fn scheduled_diagnostics(trace: &std::path::Path, role: &str) {
+        let log = std::fs::OpenOptions::new()
+            .create_new(true)
+            .append(true)
+            .open(trace.with_extension(format!("{role}.log")))
+            .expect("create the scheduled Slint diagnostic file");
+        let panic_log = log.try_clone().expect("open the panic diagnostic writer");
+        let previous_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let _ = writeln!(&panic_log, "{info}");
+            previous_hook(info);
+        }));
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .without_time()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(Mutex::new(log))
+            .init();
+    }
+
     #[test]
     #[ignore = "launched by the highest-privilege interactive test task"]
     fn scheduled_owner_opens_unelevated_slint_window() {
@@ -595,21 +628,32 @@ mod tests {
             true.into()
         }
 
-        let elevated = crate::elevation_status().unwrap();
+        let trace = std::env::args().last().expect("scheduled diagnostic path");
+        scheduled_diagnostics(std::path::Path::new(&trace), "owner");
+        tracing::info!("Checking scheduled owner identity");
+        let elevated = crate::elevation_status().expect("query scheduled owner elevation");
+        let session = instance::session(std::process::id()).expect("query scheduled owner session");
+        tracing::info!(elevated, session, "Scheduled owner identity");
         assert!(elevated, "the scheduled owner must run elevated");
-        assert_ne!(instance::session(std::process::id()).unwrap(), 0);
+        assert_ne!(
+            session, 0,
+            "the scheduled owner needs an interactive session"
+        );
         let state =
             AppState::new_headless(BlockEngine::new(Database::open_in_memory().unwrap()).unwrap());
         let (classic, fallback) = mpsc::sync_channel(1);
         Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             let id = new_id();
-            let mut pipe = slint_launch::server(&pipe_name(id)).unwrap();
+            let mut pipe = slint_launch::server(&pipe_name(id)).expect("create the scheduled window pipe");
+            tracing::info!("Launching the unelevated Slint child");
             let child = slint_launch::spawn(
                 &std::env::current_exe().unwrap(),
-                &format!("--ignored --exact platform::slint_process::tests::scheduled_slint_child_fixture --skip {id}/{}", std::process::id()),
+                &format!("--ignored --exact platform::slint_process::tests::scheduled_slint_child_fixture --skip \"{id}/{}/{trace}\"", std::process::id()),
                 elevated,
             ).expect("spawn unelevated Slint child from the scheduled owner");
-            wait_for_child(&mut pipe, child.pid).await.unwrap();
+            tracing::info!("Waiting for authenticated Slint readiness");
+            wait_for_child(&mut pipe, child.pid).await.expect("wait for authenticated Slint readiness");
+            tracing::info!("Slint child authenticated and ready");
             let (_opens, views) = queue::channel(1);
             let session = parent_session(pipe, &state, &classic, ViewRequest::Websites, views);
             let open_and_close = async {
@@ -617,7 +661,7 @@ mod tests {
                     assert!(!child.exited(), "Slint child exited before showing Websites");
                     let mut search = WindowSearch { pid: child.pid, found: None };
                     // SAFETY: the callback uses the search only during this synchronous call.
-                    unsafe { EnumWindows(Some(find_window), LPARAM((&mut search as *mut WindowSearch) as isize)) }.unwrap();
+                    unsafe { EnumWindows(Some(find_window), LPARAM((&mut search as *mut WindowSearch) as isize)) }.expect("enumerate windows on the scheduled owner's desktop");
                     if let Some(window) = search.found {
                         break window;
                     }
@@ -625,7 +669,9 @@ mod tests {
                 };
                 assert!(fallback.try_recv().is_err(), "the child requested classic fallback");
                 // SAFETY: send the normal close request to the verified child window.
-                unsafe { PostMessageW(window, WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+                tracing::info!("Slint Websites window appeared; requesting normal close");
+                unsafe { PostMessageW(window, WM_CLOSE, WPARAM(0), LPARAM(0)) }
+                    .expect("post WM_CLOSE to the Slint window");
                 while !child.exited() {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
@@ -640,10 +686,18 @@ mod tests {
     #[test]
     #[ignore = "launched only by the scheduled owner regression"]
     fn scheduled_slint_child_fixture() {
-        assert!(!crate::elevation_status().unwrap());
         let arguments = std::env::args().last().unwrap();
-        let (id, owner) = arguments.split_once('/').unwrap();
-        run_child(id.parse().unwrap(), owner.parse().unwrap()).unwrap();
+        let mut parts = arguments.splitn(3, '/');
+        let (id, owner, trace) = (
+            parts.next().unwrap(),
+            parts.next().unwrap(),
+            parts.next().unwrap(),
+        );
+        scheduled_diagnostics(std::path::Path::new(trace), "child");
+        tracing::info!("Checking Slint child identity");
+        assert!(!crate::elevation_status().expect("query Slint child elevation"));
+        tracing::info!("Starting Slint child initialization");
+        run_child(id.parse().unwrap(), owner.parse().unwrap()).expect("run the Slint child");
     }
 
     fn assert_official_rules(address: SocketAddr) {

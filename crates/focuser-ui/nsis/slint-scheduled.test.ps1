@@ -13,6 +13,7 @@ $root = $scheduler.GetFolder('\')
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $name = 'Focuser-SlintTest-' + [guid]::NewGuid().ToString('N')
 $log = Join-Path $env:RUNNER_TEMP "$name.log"
+$trace = Join-Path $env:RUNNER_TEMP "$name.trace"
 $definition = $scheduler.NewTask(0)
 $definition.Principal.UserId = $sid
 $definition.Principal.LogonType = 3 # Interactive token, as in the installed startup task.
@@ -21,7 +22,7 @@ $definition.Settings.ExecutionTimeLimit = 'PT1M'
 $action = $definition.Actions.Create(0)
 $action.Path = $executables[0].executable
 $action.WorkingDirectory = Split-Path -Parent $action.Path
-$action.Arguments = '--ignored --exact platform::slint_process::tests::scheduled_owner_opens_unelevated_slint_window --logfile "{0}"' -f $log
+$action.Arguments = '--ignored --exact platform::slint_process::tests::scheduled_owner_opens_unelevated_slint_window --logfile "{0}" --skip "{1}"' -f $log, $trace
 
 $task = $root.RegisterTaskDefinition($name, $definition, 2, $sid, $null, 3, $null)
 try {
@@ -34,6 +35,13 @@ try {
         Start-Sleep -Milliseconds 500
     } while ((Get-Date) -lt $deadline)
     if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log }
+    foreach ($role in 'owner', 'child') {
+        $diagnostic = [IO.Path]::ChangeExtension($trace, "$role.log")
+        if (Test-Path -LiteralPath $diagnostic) {
+            Write-Output "Scheduled Slint $role diagnostics"
+            Get-Content -LiteralPath $diagnostic
+        }
+    }
     if ($task.LastTaskResult -ne 0 -or !(Test-Path -LiteralPath $log) -or
         !(Select-String -LiteralPath $log -SimpleMatch 'ok platform::slint_process::tests::scheduled_owner_opens_unelevated_slint_window')) {
         throw ('Scheduled Slint launch test failed (task result 0x{0:X8}).' -f [int] $task.LastTaskResult)
