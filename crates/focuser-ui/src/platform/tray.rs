@@ -35,6 +35,10 @@ const QUIT: usize = 2;
 const WEBSITES: usize = 3;
 #[cfg(feature = "native-slint")]
 const WEBSITES_PREVIEW: usize = 4;
+#[cfg(feature = "native-slint")]
+const PRIMARY_WEBSITES: usize = WEBSITES_PREVIEW;
+#[cfg(not(feature = "native-slint"))]
+const PRIMARY_WEBSITES: usize = WEBSITES;
 static RECEIVER: AtomicIsize = AtomicIsize::new(0);
 static SHOW_WEBSITES_REQUESTED: AtomicBool = AtomicBool::new(false);
 // Compared on the existing blocker refresh, including when a grant appears
@@ -230,10 +234,7 @@ unsafe extern "system" fn default_window_proc(
         if wparam.0 == ICON_ID as usize {
             let action = match lparam.0 as u32 {
                 WM_RBUTTONUP => TRAY_MENU,
-                #[cfg(feature = "native-slint")]
-                WM_LBUTTONUP => WEBSITES_PREVIEW,
-                #[cfg(not(feature = "native-slint"))]
-                WM_LBUTTONUP => WEBSITES,
+                WM_LBUTTONUP => PRIMARY_WEBSITES,
                 _ => return LRESULT(0),
             };
             // SAFETY: Post only the scalar action to this same window.
@@ -273,14 +274,24 @@ unsafe fn message_loop(
         loop {
             // A modal menu may dispatch the wake-up message itself. Service
             // pending opens once the outer UI loop regains control.
-            show_requested_windows(window, state, &mut websites, || {
-                #[cfg(feature = "native-slint")]
-                preview.open(
-                    state,
-                    ViewRequest::Override { from_extension: true },
-                );
-                #[cfg(not(feature = "native-slint"))]
-                open_override(window, &mut dialog, override_sites(state));
+            show_requested_windows(|request| match request {
+                WindowRequest::Websites(action) => match action {
+                    #[cfg(feature = "native-slint")]
+                    WEBSITES_PREVIEW => preview.open(state, ViewRequest::Websites),
+                    WEBSITES => open_websites(window, state, &mut websites),
+                    _ => unreachable!("unexpected primary Websites action"),
+                },
+                WindowRequest::Extension => {
+                    #[cfg(feature = "native-slint")]
+                    preview.open(
+                        state,
+                        ViewRequest::Override {
+                            from_extension: true,
+                        },
+                    );
+                    #[cfg(not(feature = "native-slint"))]
+                    open_override(window, &mut dialog, override_sites(state));
+                }
             });
             #[cfg(feature = "native-slint")]
             {
@@ -317,7 +328,9 @@ unsafe fn message_loop(
                         #[cfg(feature = "native-slint")]
                         OPEN => preview.open(
                             state,
-                            ViewRequest::Override { from_extension: false },
+                            ViewRequest::Override {
+                                from_extension: false,
+                            },
                         ),
                         WEBSITES => open_websites(window, state, &mut websites),
                         #[cfg(feature = "native-slint")]
@@ -418,17 +431,17 @@ unsafe fn message_loop(
     }
 }
 
-fn show_requested_windows(
-    owner: HWND,
-    state: &AppState,
-    websites: &mut Option<super::website_settings::WebsiteWindow>,
-    show_override: impl FnOnce(),
-) {
+enum WindowRequest {
+    Websites(usize),
+    Extension,
+}
+
+fn show_requested_windows(mut show: impl FnMut(WindowRequest)) {
     if SHOW_WEBSITES_REQUESTED.swap(false, Ordering::Relaxed) {
-        open_websites(owner, state, websites);
+        show(WindowRequest::Websites(PRIMARY_WEBSITES));
     }
     if api::SHOW_WINDOW_REQUESTED.swap(false, Ordering::Relaxed) {
-        show_override();
+        show(WindowRequest::Extension);
     }
 }
 
@@ -480,7 +493,7 @@ fn open_websites(
     }
 }
 
-#[cfg(any(not(feature = "native-slint"), test))]
+#[cfg(not(feature = "native-slint"))]
 fn override_sites(state: &AppState) -> Vec<String> {
     match state.take_website_override_offer() {
         Ok(sites) => sites.unwrap_or_default(),
@@ -810,6 +823,25 @@ mod tests {
         );
     }
 
+    fn verify_window(hwnd: HWND, owner: HWND, branded: HICON) {
+        // SAFETY: The on-demand window is alive and owned by this thread.
+        unsafe {
+            assert_eq!(GetClassLongPtrW(hwnd, GCLP_HICON), branded.0 as usize);
+            assert_eq!(
+                GetWindowThreadProcessId(hwnd, None),
+                GetWindowThreadProcessId(owner, None)
+            );
+            assert!(IsWindowVisible(hwnd).as_bool());
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            activate_window(hwnd);
+            assert!(IsWindowVisible(hwnd).as_bool());
+            assert_ne!(
+                GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_APPWINDOW.0,
+                0
+            );
+        }
+    }
+
     #[test]
     fn native_tray_dispatches_shell_and_http_events() {
         // SAFETY: The test registers and dispatches the test windows on this thread.
@@ -860,8 +892,6 @@ mod tests {
         let mut settings = None;
         #[cfg(not(feature = "native-slint"))]
         let mut override_dialog = None;
-        #[cfg(feature = "native-slint")]
-        let mut override_activations = Vec::new();
         for (request, is_get) in [
             ("GET /api/show HTTP/1.0\r\n\r\n", true),
             (
@@ -878,57 +908,47 @@ mod tests {
             client.read_to_string(&mut response).unwrap();
             assert!(response.starts_with("HTTP/1.1 200"));
             next_message(window, WORKER);
-            show_requested_windows(window, &state, &mut settings, || {
-                #[cfg(not(feature = "native-slint"))]
-                open_override(window, &mut override_dialog, override_sites(&state));
-                #[cfg(feature = "native-slint")]
-                override_activations.push(override_sites(&state));
+            let mut activations = 0;
+            show_requested_windows(|request| {
+                activations += 1;
+                match request {
+                    WindowRequest::Websites(action) => {
+                        assert!(is_get);
+                        assert_eq!(
+                            action, click,
+                            "existing-instance activation must match the tray click"
+                        );
+                        #[cfg(not(feature = "native-slint"))]
+                        open_websites(window, &state, &mut settings);
+                    }
+                    WindowRequest::Extension => {
+                        assert!(!is_get);
+                        #[cfg(not(feature = "native-slint"))]
+                        open_override(window, &mut override_dialog, override_sites(&state));
+                    }
+                }
             });
-            let hwnd = if is_get {
-                #[cfg(not(feature = "native-slint"))]
-                assert!(override_dialog.is_none());
-                #[cfg(feature = "native-slint")]
-                assert!(override_activations.is_empty());
-                let hwnd = settings.as_ref().unwrap().hwnd();
-                // SAFETY: The live settings window belongs to this thread.
-                assert_eq!(
-                    unsafe { GetClassLongPtrW(hwnd, GCLP_HICON) },
-                    branded.0 as usize
-                );
-                hwnd
-            } else {
-                #[cfg(feature = "native-slint")]
-                {
-                    assert_eq!(override_activations.len(), 1);
-                    continue;
-                }
-                #[cfg(not(feature = "native-slint"))]
-                {
-                    let hwnd = override_dialog.as_ref().unwrap().hwnd();
-                    // SAFETY: The live override window belongs to this thread.
-                    assert_eq!(
-                        unsafe { GetClassLongPtrW(hwnd, GCLP_HICON) },
-                        branded.0 as usize
-                    );
-                    hwnd
-                }
-            };
-            // SAFETY: The on-demand window is alive and owned by this thread.
-            unsafe {
-                assert_eq!(
-                    GetWindowThreadProcessId(hwnd, None),
-                    GetWindowThreadProcessId(window, None)
-                );
-                assert!(IsWindowVisible(hwnd).as_bool());
-                let _ = ShowWindow(hwnd, SW_HIDE);
-                activate_window(hwnd);
-                assert!(IsWindowVisible(hwnd).as_bool());
-                assert_ne!(
-                    GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_APPWINDOW.0,
-                    0
-                );
+            assert_eq!(activations, 1);
+            #[cfg(not(feature = "native-slint"))]
+            {
+                let hwnd = if is_get {
+                    assert!(override_dialog.is_none());
+                    settings.as_ref().unwrap().hwnd()
+                } else {
+                    override_dialog.as_ref().unwrap().hwnd()
+                };
+                verify_window(hwnd, window, branded);
             }
         }
+        // Exercise the classic editor directly in Slint builds. Hosted runners
+        // without an unelevated shell cannot exercise the real Slint child here.
+        #[cfg(feature = "native-slint")]
+        {
+            assert!(settings.is_none());
+            open_websites(window, &state, &mut settings);
+            verify_window(settings.as_ref().unwrap().hwnd(), window, branded);
+        }
+
         RECEIVER.store(0, Ordering::Relaxed);
         drop(settings);
         #[cfg(not(feature = "native-slint"))]

@@ -57,10 +57,46 @@ impl Drop for LocalAllocation {
     }
 }
 
+pub(super) struct WindowJob(Handle);
+
+impl WindowJob {
+    pub(super) fn new() -> Result<Self> {
+        let limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+            BasicLimitInformation:
+                windows::Win32::System::JobObjects::JOBOBJECT_BASIC_LIMIT_INFORMATION {
+                    LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                    ..Default::default()
+                },
+            ..Default::default()
+        };
+        // SAFETY: the unnamed job owns no other processes, and limits has the specified layout.
+        let job = Handle(
+            unsafe { CreateJobObjectW(None, PCWSTR::null()) }
+                .context("Could not create the window process job")?,
+        );
+        unsafe {
+            SetInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                size_of_val(&limits) as u32,
+            )
+            .context("Could not configure the window process job")?;
+        }
+        Ok(Self(job))
+    }
+
+    pub(super) fn assign(&self, process: HANDLE) -> Result<()> {
+        // SAFETY: The caller retains the live process handle during assignment.
+        unsafe { AssignProcessToJobObject(self.0.0, process) }
+            .context("Could not assign the window process to its job")
+    }
+}
+
 pub(super) struct Child {
     pub(super) pid: u32,
     process: Handle,
-    job: Option<Handle>,
+    job: Option<WindowJob>,
 }
 
 #[cfg(test)]
@@ -316,28 +352,7 @@ pub(super) fn spawn(exe: &Path, arguments: &str, elevated: bool) -> Result<Child
         ..Default::default()
     };
     let mut info = PROCESS_INFORMATION::default();
-    let limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
-        BasicLimitInformation:
-            windows::Win32::System::JobObjects::JOBOBJECT_BASIC_LIMIT_INFORMATION {
-                LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-                ..Default::default()
-            },
-        ..Default::default()
-    };
-    // SAFETY: the unnamed job owns no other processes, and limits has the specified layout.
-    let job = Handle(
-        unsafe { CreateJobObjectW(None, PCWSTR::null()) }
-            .context("Could not create the window process job")?,
-    );
-    unsafe {
-        SetInformationJobObject(
-            job.0,
-            JobObjectExtendedLimitInformation,
-            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-            size_of_val(&limits) as u32,
-        )
-        .context("Could not configure the window process job")?;
-    }
+    let job = WindowJob::new()?;
 
     // Start suspended so UI code cannot run before verifying its token and
     // assigning the private job.
@@ -387,10 +402,9 @@ pub(super) fn spawn(exe: &Path, arguments: &str, elevated: bool) -> Result<Child
             .context("Could not open the suspended child's token")?,
     )
     .context("Could not verify the suspended child's user")?;
-    // SAFETY: handles belong to the newly created suspended process and its initial thread.
+    child.job.as_ref().unwrap().assign(child.process.0)?;
+    // SAFETY: the handle belongs to the newly created initial thread.
     unsafe {
-        AssignProcessToJobObject(child.job.as_ref().unwrap().0, child.process.0)
-            .context("Could not assign the window process to its job")?;
         if ResumeThread(thread.0) == u32::MAX {
             return Err(windows::core::Error::from_win32())
                 .context("Could not resume the Focuser window process");

@@ -40,6 +40,10 @@ Before approving a watchdog Slint build for packaging, record a passing strict r
 
 The scheduled test must authenticate the unelevated child, show its Websites window, and observe a normal close. Keep the source SHA and the test output as approval evidence.
 
+### Identify the resident when checking recovery
+
+With Slint open, the resident and the window child both use `focuser-ui.exe`. Task Manager's Processes tab can act on the visible window. To test recovery from an unexpected resident exit on an isolated test machine, record the PID that owns the `127.0.0.1:17549` listener and use that PID in Task Manager's Details tab. Verify that a new resident PID owns the listener after the watchdog runs. Closing or ending just the child should leave the original resident PID listening.
+
 ### Personal-validation exception
 
 Experimental packaging of `aa5df541c362681ca85a51d9d69ec23e4d973214` is approved for personal Windows testing only. [Hosted Slint CI](https://github.com/Enderitos/Focuser-edited/actions/runs/50542949973) reported scheduled-launch runtime validation as **BLOCKED** because its interactive shell was elevated. [Hosted native tray CI](https://github.com/Enderitos/Focuser-edited/actions/runs/50542950036) passed.

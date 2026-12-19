@@ -848,6 +848,122 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "native-slint")]
+    #[test]
+    fn ending_the_window_and_ending_the_resident_have_distinct_recovery_outcomes() -> Result<()> {
+        use std::{io::BufRead, net::TcpListener, process::Command};
+
+        for end_resident in [false, true] {
+            let rendezvous = TcpListener::bind("127.0.0.1:0")?;
+            rendezvous.set_nonblocking(true)?;
+            let mut resident = Command::new(std::env::current_exe()?)
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "platform::startup_recovery::tests::resident_with_window_fixture",
+                    "--skip",
+                    &rendezvous.local_addr()?.to_string(),
+                ])
+                .spawn()?;
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let mut connection = loop {
+                match rendezvous.accept() {
+                    Ok((connection, _)) => break connection,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        ensure!(
+                            std::time::Instant::now() < deadline,
+                            "resident fixture did not start"
+                        );
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            };
+            connection.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut line = String::new();
+            std::io::BufReader::new(&mut connection).read_line(&mut line)?;
+            let (enrolled, ui_pid, api): (Enrollment, u32, SocketAddrV4) =
+                serde_json::from_str(&line)?;
+            assert_eq!(enrolled.pid, resident.id());
+            assert_ne!(ui_pid, resident.id());
+            assert!(enrolled.open_process()?.is_some());
+            assert!(TcpStream::connect_timeout(&api.into(), Duration::from_secs(1)).is_ok());
+
+            // Keep the fixture's exact child handle across the exit. No process
+            // is discovered or terminated by executable name.
+            let ui = super::super::instance::Process(unsafe {
+                OpenProcess(PROCESS_SYNCHRONIZE, false, ui_pid)?
+            });
+            assert_eq!(unsafe { WaitForSingleObject(ui.0, 0) }, WAIT_TIMEOUT);
+            if end_resident {
+                resident.kill()?;
+                resident.wait()?;
+            } else {
+                connection.write_all(b"c")?;
+            }
+            assert_eq!(unsafe { WaitForSingleObject(ui.0, 5000) }, WAIT_OBJECT_0);
+
+            let mut state = RecoveryState::default();
+            state.enroll(enrolled.clone());
+            if end_resident {
+                assert!(enrolled.open_process()?.is_none());
+                assert!(TcpStream::connect_timeout(&api.into(), Duration::from_secs(1)).is_err());
+                assert!(state.reserve_exit(&enrolled));
+            } else {
+                assert!(enrolled.open_process()?.is_some());
+                assert!(TcpStream::connect_timeout(&api.into(), Duration::from_secs(1)).is_ok());
+                drop(connection);
+                assert!(resident.wait()?.success());
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "native-slint")]
+    #[test]
+    #[ignore = "launched by the isolated resident and window lifetime test"]
+    fn resident_with_window_fixture() -> Result<()> {
+        use std::{net::TcpListener, os::windows::io::AsRawHandle, process::Command};
+
+        let image = std::env::current_exe()?;
+        let callback: SocketAddrV4 = std::env::args()
+            .last()
+            .context("fixture address")?
+            .parse()?;
+        let mut connection = TcpStream::connect_timeout(&callback.into(), Duration::from_secs(5))?;
+        connection.set_read_timeout(Some(Duration::from_secs(20)))?;
+        let api = TcpListener::bind("127.0.0.1:0")?;
+        let job = super::super::slint_launch::WindowJob::new()?;
+        let mut window = Command::new(&image)
+            .args([
+                "--ignored",
+                "--exact",
+                "platform::startup_recovery::tests::window_lifetime_fixture",
+            ])
+            .spawn()?;
+        job.assign(HANDLE(window.as_raw_handle()))?;
+        let owner = Enrollment::verified_current(&image, None)?;
+        serde_json::to_writer(&mut connection, &(owner, window.id(), api.local_addr()?))?;
+        connection.write_all(b"\n")?;
+
+        // In the child-only case, the resident closes just its own fixture.
+        let mut close = [0];
+        if connection.read(&mut close)? != 0 {
+            assert_eq!(close, *b"c");
+            window.kill()?;
+            window.wait()?;
+            let _ = connection.read(&mut close);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "native-slint")]
+    #[test]
+    #[ignore = "represents the on-demand UI process in the recovery test"]
+    fn window_lifetime_fixture() {
+        std::thread::sleep(Duration::from_secs(25));
+    }
+
     #[test]
     fn enrollment_verifies_identity_without_a_scheduled_start() -> Result<()> {
         let image = std::env::current_exe()?;
