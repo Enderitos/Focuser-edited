@@ -60,6 +60,6 @@ jobs:
         if: ${{ !cancelled() }}
         shell: powershell
         run: ./crates/focuser-ui/nsis/machine-startup.test.ps1 -ExerciseRecovery
-      - name: Test unelevated Slint launch from an elevated interactive task
+      - name: Check scheduled Slint runtime validation and report hosted shell limits
         shell: powershell
-        run: ./crates/focuser-ui/nsis/slint-scheduled.test.ps1
+        run: ./crates/focuser-ui/nsis/slint-scheduled.test.ps1 -ReportHostedShellLimitation

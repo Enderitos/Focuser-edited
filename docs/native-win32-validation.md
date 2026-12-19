@@ -28,6 +28,18 @@ The user observed about 15.2 MB with the UI open and 5.8 MB with it closed. Thes
 
 The user found that wildcard rules with a pasted HTTP(S) prefix could miss the intended website. Live verification of the normalization and modern Intentional Override remains outstanding, along with untested schedules, allowances, the full native-lock matrix, accessibility, AC-to-battery continuity, and end-to-end compatibility with both official extensions.
 
+## Required scheduled Slint validation
+
+The GitHub-hosted Windows runner in run [50540593023](https://github.com/Enderitos/Focuser-edited/actions/runs/50540593023) had an elevated shell in the scheduled owner's interactive session. An elevated shell cannot supply the required unelevated child token. A hosted result of **BLOCKED** leaves scheduled launch validation outstanding.
+
+Before approving a watchdog Slint build for packaging, record a passing strict run for the exact source SHA on isolated Windows with Defender enabled. Sign in as an administrator with an unelevated Explorer shell, then run the test from an elevated PowerShell session with the Windows Rust toolchain configured.
+
+```powershell
+./crates/focuser-ui/nsis/slint-scheduled.test.ps1
+```
+
+The scheduled test must authenticate the unelevated child, show its Websites window, and observe a normal close. Keep the source SHA and the test output as approval evidence.
+
 ## Distribution hold
 
 Zen Browser blocked the GitHub Actions ZIP from commit `c8e5494` twice with a malware download warning. Windows Defender showed no new detection in the reported test. The browser's underlying reason and any specific flagged payload remain unresolved. The investigation is paused and that artifact remains on hold.
