@@ -428,7 +428,27 @@ fn request_start(task: &IRegisteredTask, session: u32) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn check(elevated: bool) -> Result<()> {
+pub(crate) fn run_one_shot(elevated: bool) -> Result<()> {
+    // Task Scheduler bypasses ExecutionTimeLimit for on-demand runs. Bound
+    // the process even if a COM call stalls and the task was started manually.
+    check_with_deadline(Duration::from_secs(10), move || check(elevated))
+}
+
+fn check_with_deadline(
+    timeout: Duration,
+    check: impl FnOnce() -> Result<()> + Send + 'static,
+) -> Result<()> {
+    let (result, done) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("recovery-check".into())
+        .spawn(move || {
+            let _ = result.send(check());
+        })?;
+    done.recv_timeout(timeout)
+        .context("waiting for the one-shot recovery check")?
+}
+
+fn check(elevated: bool) -> Result<()> {
     ensure!(
         elevated,
         "Focuser recovery requires administrator privileges"
@@ -593,6 +613,24 @@ pub(super) fn summary() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_check_returns_on_completion_or_a_stall() {
+        check_with_deadline(Duration::from_secs(5), || Ok(())).unwrap();
+
+        // Keep the worker waiting until the deadline returns to the caller.
+        let (release, blocked) = std::sync::mpsc::channel();
+        let error = check_with_deadline(Duration::from_millis(25), move || {
+            let _ = blocked.recv();
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<std::sync::mpsc::RecvTimeoutError>(),
+            Some(&std::sync::mpsc::RecvTimeoutError::Timeout)
+        );
+        let _ = release.send(());
+    }
 
     #[test]
     #[ignore = "requires the disposable Task Scheduler probes from machine-startup.test.ps1"]

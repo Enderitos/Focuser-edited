@@ -113,12 +113,16 @@ fn main() {
         )
         .init();
 
-    #[cfg(all(windows, not(feature = "desktop")))]
+    #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some("--recovery-check") {
-        if let Err(error) = platform::startup_recovery::check(elevated) {
+        #[cfg(not(feature = "desktop"))]
+        if let Err(error) = platform::startup_recovery::run_one_shot(elevated) {
             warn!(%error, "Focuser recovery check failed");
             std::process::exit(1);
         }
+        #[cfg(feature = "desktop")]
+        std::process::exit(1);
+        #[cfg(not(feature = "desktop"))]
         return;
     }
 

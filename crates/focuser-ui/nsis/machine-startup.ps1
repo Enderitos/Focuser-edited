@@ -33,21 +33,25 @@ function Get-VerifiedTask($Task, [switch] $Recovery) {
     $owner = ([Security.AccessControl.RawSecurityDescriptor]::new($Task.GetSecurityDescriptor(1))).Owner.Value
     if ($owner -notin $trusted -or (Resolve-AccountSid $definition.Principal.UserId) -cne $sid -or
         $definition.Principal.LogonType -ne 3 -or $definition.Principal.RunLevel -ne 1 -or
-        $definition.Triggers.Count -ne 1 -or $definition.Triggers.Item(1).Type -ne 9 -or
+        $definition.Triggers.Count -ne 1 -or
         $definition.Actions.Count -ne 1 -or $definition.Actions.Item(1).Type -ne 0) {
         throw 'An unrelated or unexpected Focuser task exists. No task was removed.'
     }
     $action = $definition.Actions.Item(1)
     $target = $action.Path.Trim('"')
-    $triggerUser = [string] $definition.Triggers.Item(1).UserId
+    $trigger = $definition.Triggers.Item(1)
     if ($Recovery) {
         if ($target -ine $installed -or $action.Arguments -cne '--recovery-check' -or
-            $action.WorkingDirectory -ine $directory -or (Resolve-AccountSid $triggerUser) -cne $sid) {
+            $action.WorkingDirectory -ine $directory -or
+            ($trigger.Type -eq 9 -and (Resolve-AccountSid $trigger.UserId) -cne $sid)) {
             throw 'The existing Focuser recovery task action or trigger was not recognized.'
         }
-        Assert-RecoverySchedule $definition
+        # Upgrades and uninstalls must also recognize the old logon-only task.
+        Assert-RecoverySchedule $definition -ForRetirement
         return $target
     }
+    if ($trigger.Type -ne 9) { throw 'The existing Focuser startup trigger was not recognized.' }
+    $triggerUser = [string] $trigger.UserId
     if ($action.Arguments -cne '--autostart' -or
         ($target -ine $legacy -and $target -ine $installed) -or
         ($target -ieq $legacy -and ($action.WorkingDirectory -or
@@ -71,24 +75,41 @@ function Assert-StartupBatterySettings($Settings) {
     }
 }
 
-function Set-RecoverySchedule($Definition, [string] $UserSid) {
+function Set-RecoverySchedule($Definition) {
     $Definition.Settings.MultipleInstances = 2 # TASK_INSTANCES_IGNORE_NEW
     $Definition.Settings.ExecutionTimeLimit = 'PT1M'
-    $trigger = $Definition.Triggers.Create(9) # TASK_TRIGGER_LOGON
-    $trigger.UserId = $UserSid
-    $trigger.Repetition.Interval = 'PT1M' # No duration means repetition continues through the sign-in.
+    $trigger = $Definition.Triggers.Create(1) # TASK_TRIGGER_TIME
+    # An interactive principal can use the same minute cadence at installation
+    # and after later sign-ins. A second trigger would create another cadence.
+    $trigger.StartBoundary = [DateTimeOffset]::Now.AddSeconds(15).ToString(
+        "yyyy-MM-dd'T'HH:mm:sszzz", [Globalization.CultureInfo]::InvariantCulture)
+    $trigger.Repetition.Interval = 'PT1M' # Omit Duration for indefinite repetition.
 }
 
-function Assert-RecoverySchedule($Definition) {
+function Assert-RecoverySchedule($Definition, [switch] $ForRetirement) {
     $settings = $Definition.Settings
-    if ($Definition.Triggers.Count -ne 1 -or $Definition.Triggers.Item(1).Type -ne 9 -or
-        $Definition.Triggers.Item(1).Repetition.Interval -cne 'PT1M' -or
-        $Definition.Triggers.Item(1).Repetition.Duration -or
+    if ($Definition.Triggers.Count -ne 1) { throw 'The recovery task must have exactly one trigger.' }
+    $trigger = $Definition.Triggers.Item(1)
+    $legacyLogon = $ForRetirement -and $trigger.Type -eq 9
+    if ((!$legacyLogon -and ($trigger.Type -ne 1 -or !$trigger.StartBoundary -or $trigger.EndBoundary)) -or
+        (!$ForRetirement -and !$trigger.Enabled) -or $trigger.Repetition.Interval -cne 'PT1M' -or
+        $trigger.Repetition.Duration -or
         $settings.RestartCount -ne 0 -or $settings.MultipleInstances -ne 2 -or
         $settings.ExecutionTimeLimit -cne 'PT1M') {
         throw 'The recovery task did not retain its one-minute check schedule.'
     }
     Assert-StartupBatterySettings $settings
+}
+
+function Assert-RecoveryActive($Task) {
+    for ($attempt = 0; $attempt -lt 4; $attempt++) {
+        $next = $Task.NextRunTime
+        $now = Get-Date
+        if ($Task.Enabled -and $null -ne $next -and [datetime] $next -gt $now -and
+            [datetime] $next -le $now.AddSeconds(75)) { return }
+        Start-Sleep -Milliseconds 250
+    }
+    throw "The recovery task has no imminent next run ($next)."
 }
 
 function Get-TaskGrantMasks($Descriptor) {
@@ -318,7 +339,7 @@ try {
                 Set-StartupBatterySettings $definition.Settings
                 if ($isRecovery) {
                     $definition.RegistrationInfo.Description = 'Checks whether the scheduled Focuser desktop needs crash recovery.'
-                    Set-RecoverySchedule $definition $sid
+                    Set-RecoverySchedule $definition
                 } else {
                     $definition.RegistrationInfo.Description = 'Launches Focuser from its machine installation.'
                     $definition.Settings.ExecutionTimeLimit = 'PT0S'
@@ -351,6 +372,7 @@ try {
                 if ($entry.Recovery) {
                     Assert-RecoverySchedule $entry.Task.Definition
                     $journal.SetValue('RecoveryCheckAcl', $descriptor, 'String')
+                    if ($enabled) { Assert-RecoveryActive ($root.GetTask($entry.Name)) }
                 } elseif ($NativeRecovery) {
                     $journal.SetValue('RecoveryStartupAcl', $descriptor, 'String')
                     $journal.SetValue('RecoveryPrincipal', [string] $entry.Task.Definition.Principal.UserId, 'String')

@@ -8,7 +8,8 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile($source, [ref] 
 if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
 foreach ($name in 'Assert-NoRunningFocuser', 'Assert-StartupTaskIdle', 'Suspend-FocuserTasks',
     'Set-StartupBatterySettings', 'Assert-StartupBatterySettings',
-    'Set-RecoverySchedule', 'Assert-RecoverySchedule') {
+    'Set-RecoverySchedule', 'Assert-RecoverySchedule', 'Assert-RecoveryActive',
+    'Get-TaskGrantMasks', 'Assert-ProtectedTaskAcl', 'Confirm-RegisteredTaskAcl') {
     $function = $ast.Find({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
@@ -142,10 +143,10 @@ foreach ($property in 'DisallowStartIfOnBatteries', 'StopIfGoingOnBatteries') {
 Assert-StartupBatterySettings $definition.Settings
 Write-Output 'Both battery settings are applied and a mismatch in either value is rejected.'
 
-# Validate that Windows round-trips the dedicated check's indefinite logon
-# repetition and battery options. The ordinary startup definition stays one-shot.
+# Validate that Windows round-trips the timed check's minute cadence and
+# battery options. The ordinary startup definition remains logon-triggered.
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-Set-RecoverySchedule $definition $sid
+Set-RecoverySchedule $definition
 $action = $definition.Actions.Create(0)
 $action.Path = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
 $action.Arguments = '/d /c exit 0'
@@ -163,7 +164,97 @@ try {
 if (!$rejected) { throw 'Read-back incorrectly accepted a different recovery interval.' }
 Write-Output 'Windows retains the one-minute recovery schedule and battery settings.'
 
+# Retiring an older installation must accept its known logon-only definition.
+$old = $scheduler.NewTask(0)
+$oldTrigger = $old.Triggers.Create(9)
+$oldTrigger.UserId = $sid
+$oldTrigger.Repetition.Interval = 'PT1M'
+$old.Settings.MultipleInstances = 2
+$old.Settings.ExecutionTimeLimit = 'PT1M'
+Set-StartupBatterySettings $old.Settings
+Assert-RecoverySchedule $old -ForRetirement
+$rejected = $false
+try {
+    Assert-RecoverySchedule $old
+} catch {
+    if ($_.Exception.Message -cne 'The recovery task did not retain its one-minute check schedule.') { throw }
+    $rejected = $true
+}
+if (!$rejected) { throw 'Accepted a logon-only definition for a new recovery task.' }
+
+function Wait-RecoveryCheckCompleted($Root, [string] $Name, [datetime] $After) {
+    $deadline = (Get-Date).AddSeconds(28)
+    do {
+        $task = $Root.GetTask($Name)
+        if ([datetime] $task.LastRunTime -gt $After -and $task.State -eq 3 -and $task.GetInstances(0).Count -eq 0) {
+            if ($task.LastTaskResult -ne 0) { throw "The one-shot check failed: $($task.LastTaskResult)." }
+            return $task
+        }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $deadline)
+    throw "The one-shot check did not return to Ready. State=$($task.State), result=$($task.LastTaskResult)."
+}
+
+function Test-RecoveryTaskLifecycle($Scheduler, [string] $UserSid) {
+    $root = $Scheduler.GetFolder('\')
+    $name = 'Focuser-Recovery-Lifecycle-' + [guid]::NewGuid().ToString('N')
+    $directory = Split-Path $installed
+    $startupKey = 'HKLM:\SOFTWARE\FocuserMachine\Startup'
+    if ((Test-Path -LiteralPath $directory) -or (Test-Path -LiteralPath $startupKey)) {
+        throw 'The lifecycle test requires a disposable Windows runner without Focuser installed.'
+    }
+    $binary = (Resolve-Path 'target/x86_64-pc-windows-msvc/release/focuser-ui.exe').Path
+    # Run the real binary from its expected Program Files path, with no
+    # recorded failure, using an isolated task and the production task ACL.
+    $null = New-Item -ItemType Directory -Path $directory
+    $registered = $null
+    try {
+        Copy-Item -LiteralPath $binary -Destination $installed
+        $definition = $Scheduler.NewTask(0)
+        $definition.Principal.UserId = $UserSid
+        $definition.Principal.LogonType = 3
+        $definition.Principal.RunLevel = 1
+        $definition.Settings.Enabled = $false
+        Set-StartupBatterySettings $definition.Settings
+        Set-RecoverySchedule $definition
+        $action = $definition.Actions.Create(0)
+        $action.Path = $installed
+        $action.Arguments = '--recovery-check'
+        $action.WorkingDirectory = $directory
+        $acl = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;$UserSid)"
+        $beforeRegistration = (Get-Date).AddSeconds(-1)
+        $registered = $root.RegisterTaskDefinition($name, $definition, 18, $UserSid, $null, 3, $acl)
+        $null = Confirm-RegisteredTaskAcl $registered $acl
+        $registered.Enabled = $true
+        $task = $root.GetTask($name)
+        Assert-RecoverySchedule $task.Definition
+        Assert-ProtectedTaskAcl $acl ($task.GetSecurityDescriptor(5))
+        Assert-RecoveryActive $task
+        $first = Wait-RecoveryCheckCompleted $root $name $beforeRegistration
+        $scheduledRun = [datetime] $first.LastRunTime
+        Assert-RecoveryActive $first
+        $spacing = ([datetime] $first.NextRunTime - $scheduledRun).TotalSeconds
+        if ($spacing -lt 50 -or $spacing -gt 65) {
+            throw "The next periodic check is not one minute after the preceding one ($spacing seconds)."
+        }
+        Start-Sleep -Seconds 1 # LastRunTime has second-level resolution.
+        $null = $first.Run($null)
+        $manual = Wait-RecoveryCheckCompleted $root $name $scheduledRun
+        Assert-RecoveryActive $manual
+        Write-Output 'The real checker ran without a new sign-in and returned to Ready after scheduled and manual checks.'
+    } finally {
+        if ($null -ne $registered) {
+            $registered.Enabled = $false
+            if ($registered.GetInstances(0).Count -ne 0) { $registered.Stop(0) }
+            $root.DeleteTask($name, 0)
+        }
+        if (Test-Path -LiteralPath $installed) { Remove-Item -LiteralPath $installed }
+        Remove-Item -LiteralPath $directory
+    }
+}
+
 if ($ExerciseRecovery) {
+    Test-RecoveryTaskLifecycle $scheduler $sid
     # Baseline: https://github.com/Enderitos/Focuser-edited/actions/runs/50386069836
     # RestartOnFailure retried a missing executable, but neither a nonzero
     # exit nor a native abort. Both failures must relaunch through the new Rust
