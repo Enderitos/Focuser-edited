@@ -1,31 +1,26 @@
 use std::{fs, io::Read, path::Path};
 
-use focuser_app::{Command, CommandResult, command::BrowserStatus, execute};
-
-use crate::platform::settings_files::Picker;
-use crate::{AppState, autostart, native, sound};
+use focuser_app::{Command, CommandResult, command::BrowserStatus};
 
 use super::{WebsitesWindow, model};
-use crate::platform::slint_websites::{SettingsBrowser, SettingsValues};
+use crate::{
+    native,
+    platform::{
+        settings_files::Picker,
+        slint_backend::{Backend, Request, SettingsStatus, execute},
+        slint_websites::{SettingsBrowser, SettingsValues},
+    },
+    sound,
+};
 
-pub(super) fn refresh(view: &WebsitesWindow, state: &AppState) -> Result<(), String> {
-    let (locked, startup_locked, restore_locked) = {
-        let engine = state.engine.lock().map_err(|_| "engine lock poisoned")?;
-        let locked = engine
-            .block_lists()
-            .iter()
-            .any(|list| engine.is_block_list_protected(list.id));
-        let restore_locked = locked
-            || engine.has_any_active_protection()
-            || engine.locked_focus_session().is_some()
-            || engine.block_lists().iter().any(|list| {
-                list.intentional_override_protection
-                    .as_ref()
-                    .is_some_and(|scope| scope.is_active())
-            });
-        (locked, engine.has_service_protection(), restore_locked)
-    };
-    let startup = autostart::native_startup(state)?;
+pub(super) fn refresh(view: &WebsitesWindow, state: &Backend) -> Result<(), String> {
+    let SettingsStatus {
+        locked,
+        startup_locked,
+        restore_locked,
+        startup,
+        recovery,
+    } = state.call(Request::Settings)?;
     let CommandResult::Count(retention) = run(state, Command::GetStatsRetention)? else {
         return Err("Could not read statistics retention.".into());
     };
@@ -44,7 +39,7 @@ pub(super) fn refresh(view: &WebsitesWindow, state: &AppState) -> Result<(), Str
         startup_available: startup.is_some(),
         startup: startup.unwrap_or_default(),
         startup_locked,
-        startup_recovery: crate::platform::startup_recovery::summary().into(),
+        startup_recovery: recovery.into(),
         close_browsers: setting(state, keys::CLOSE, "true")? == "true",
         grace: grace.into(),
         spare_automation: setting(state, keys::SPARE, "false")? == "true",
@@ -94,9 +89,9 @@ mod keys {
     };
 }
 
-pub(super) fn save(state: &AppState, key: &str, value: &str) -> Result<(), String> {
+pub(super) fn save(state: &Backend, key: &str, value: &str) -> Result<(), String> {
     match key {
-        "startup" => return autostart::set_native_startup(state, value == "true"),
+        "startup" => return state.call(Request::SetStartup(value == "true")),
         "retention" => {
             return run(
                 state,
@@ -128,11 +123,17 @@ pub(super) fn save(state: &AppState, key: &str, value: &str) -> Result<(), Strin
 
 pub(super) fn action(
     view: &WebsitesWindow,
-    state: &AppState,
+    state: &Backend,
     action: &str,
 ) -> Result<&'static str, String> {
     match action {
-        "preview-sound" => sound::preview(state).map(|()| ""),
+        "preview-sound" => {
+            let file = setting(state, sound::FILE, "")?;
+            let volume = setting(state, sound::VOLUME, &sound::DEFAULT_VOLUME.to_string())?
+                .parse()
+                .unwrap_or(sound::DEFAULT_VOLUME);
+            sound::preview_selected(&file, volume).map(|()| "")
+        }
         "choose-sound" => {
             let Some(path) = Picker::Sound.pick(view)? else { return Ok(""); };
             let path = path.to_str().ok_or("This audio filename cannot be saved.")?;
@@ -187,7 +188,7 @@ pub(super) fn action(
     }
 }
 
-pub(super) fn browser_action(state: &AppState, index: i32) -> Result<(), String> {
+pub(super) fn browser_action(state: &Backend, index: i32) -> Result<(), String> {
     let browsers = browser_status(state)?;
     let browser = browsers.get(index as usize).ok_or("Unknown browser.")?;
     if browser.extension_connected && browser.incognito_allowed {
@@ -216,14 +217,14 @@ fn open(target: &str) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-fn browser_status(state: &AppState) -> Result<Vec<BrowserStatus>, String> {
+fn browser_status(state: &Backend) -> Result<Vec<BrowserStatus>, String> {
     match run(state, Command::GetBrowserStatus)? {
         CommandResult::BrowserStatus(browsers) => Ok(browsers),
         _ => Err("Could not read browser extension status.".into()),
     }
 }
 
-fn set_sound_file(state: &AppState, value: &str) -> Result<&'static str, String> {
+fn set_sound_file(state: &Backend, value: &str) -> Result<&'static str, String> {
     run(
         state,
         Command::SetSetting {
@@ -243,7 +244,7 @@ fn number(value: &str, min: u32, max: u32) -> Result<u32, String> {
         .ok_or_else(|| format!("Enter a whole number between {min} and {max}."))
 }
 
-fn setting(state: &AppState, key: &str, default: &str) -> Result<String, String> {
+fn setting(state: &Backend, key: &str, default: &str) -> Result<String, String> {
     match run(
         state,
         Command::GetSetting {
@@ -256,6 +257,6 @@ fn setting(state: &AppState, key: &str, default: &str) -> Result<String, String>
     }
 }
 
-fn run(state: &AppState, command: Command) -> Result<CommandResult, String> {
+fn run(state: &Backend, command: Command) -> Result<CommandResult, String> {
     execute(state, command).map_err(|error| error.to_string())
 }

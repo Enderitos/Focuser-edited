@@ -1,6 +1,7 @@
 //! Manual list protection. The command layer owns lock setup and verification.
 use super::{Page, WebsitesWindow, feedback, schedule};
-use focuser_app::{Command, CommandResult, command::LockSetup, execute};
+use crate::platform::slint_backend::execute;
+use focuser_app::{Command, CommandResult, command::LockSetup};
 use focuser_common::types::Lock;
 
 pub(super) fn lock_setup(

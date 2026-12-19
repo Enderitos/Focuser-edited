@@ -4,6 +4,12 @@ mod settings_files;
 #[cfg(feature = "native-slint")]
 mod slint_commands;
 #[cfg(feature = "native-slint")]
+mod slint_backend;
+#[cfg(feature = "native-slint")]
+mod slint_launch;
+#[cfg(feature = "native-slint")]
+pub(crate) mod slint_process;
+#[cfg(feature = "native-slint")]
 mod slint_websites;
 pub(crate) mod startup_recovery;
 pub mod tray;

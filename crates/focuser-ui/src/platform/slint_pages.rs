@@ -11,14 +11,12 @@ mod protection;
 mod schedule;
 #[path = "slint_pages/settings.rs"]
 mod settings;
-use super::{ClassicRequest, ListRow, RuleRow, WebsitesWindow};
-use crate::AppState;
+use super::{ListRow, RuleRow, WebsitesWindow};
 use crate::platform::{
     slint_commands::{self, EXCEPTION_KINDS, Starter, WEBSITE_KINDS},
-    tray,
-    website_settings::ClassicPage,
+    slint_backend::{Backend, Request, execute},
 };
-use focuser_app::{Command, CommandResult, command::ProtectionInfo, execute};
+use focuser_app::{Command, CommandResult, command::ProtectionInfo};
 use focuser_common::types::{
     BlockList, EntityId, ExceptionType, ScheduledLockState, WebsiteMatchType,
 };
@@ -26,17 +24,15 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{
     cell::RefCell,
     rc::Rc,
-    sync::{Arc, mpsc},
+    sync::Arc,
 };
 
 pub(super) fn bind(
     view: &WebsitesWindow,
-    state: Arc<AppState>,
-    classic: mpsc::Sender<ClassicRequest>,
+    state: Arc<Backend>,
 ) -> anyhow::Result<()> {
     let page = Rc::new(RefCell::new(Page {
         state,
-        classic,
         lists: Vec::new(),
         protection: Vec::new(),
         focus_lock: None,
@@ -604,13 +600,11 @@ pub(super) fn bind(
         view.on_open_classic(move |kind| {
             let Some(view) = weak.upgrade() else { return };
             let page = page.borrow();
-            let classic = match kind {
-                0 => ClassicPage::Schedule,
-                _ => return,
-            };
+            if kind != 0 {
+                return;
+            }
             if let Some(id) = page.selected {
-                if page.classic.send((id, classic)).is_ok() {
-                    tray::notify();
+                if page.state.call::<()>(Request::ClassicSchedule(id)).is_ok() {
                     feedback(
                         &view,
                         "Use Refresh here after saving in the classic editor.",
@@ -627,8 +621,7 @@ pub(super) fn bind(
 }
 
 struct Page {
-    state: Arc<AppState>,
-    classic: mpsc::Sender<ClassicRequest>,
+    state: Arc<Backend>,
     lists: Vec<BlockList>,
     protection: Vec<ProtectionInfo>,
     focus_lock: Option<EntityId>,
@@ -776,7 +769,6 @@ impl Page {
         let result = execute(&self.state, command);
         match result {
             Ok(result) => {
-                tray::notify_overrides_changed();
                 let status = match result {
                     CommandResult::BlockList(list) => {
                         self.selected = Some(list.id);
@@ -986,6 +978,10 @@ fn tile_tint(title: &str) -> slint::Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AppState;
+    use crate::platform::slint_backend::ClassicRequest;
+    use focuser_app::execute;
+    use std::sync::mpsc;
     use focuser_core::{BlockEngine, Database};
     use slint::{
         Model, PlatformError,
@@ -1016,8 +1012,8 @@ mod tests {
             panic!("expected a list")
         };
         let view = WebsitesWindow::new().unwrap();
-        let (sender, _receiver) = mpsc::channel();
-        bind(&view, Arc::clone(&state), sender).unwrap();
+        let (sender, _receiver) = mpsc::sync_channel(8);
+        bind(&view, Backend::local(state.clone(), sender)).unwrap();
         view.invoke_show_settings();
         assert_eq!(view.get_page(), 4);
         assert!(view.get_settings_values().ready);
@@ -1064,8 +1060,8 @@ mod tests {
                 .unwrap();
         }
         let view = WebsitesWindow::new().unwrap();
-        let (sender, _receiver) = mpsc::channel();
-        bind(&view, Arc::clone(&state), sender).unwrap();
+        let (sender, _receiver) = mpsc::sync_channel(8);
+        bind(&view, Backend::local(state.clone(), sender)).unwrap();
         view.set_page(3);
         view.invoke_dashboard_visibility_changed();
         assert_eq!(view.get_overview_stats().row_data(0).unwrap().value, "4");
@@ -1127,8 +1123,8 @@ mod tests {
             BlockEngine::new(Database::open_in_memory().unwrap()).unwrap(),
         ));
         let view = WebsitesWindow::new().unwrap();
-        let (sender, receiver) = mpsc::channel();
-        bind(&view, Arc::clone(&state), sender).unwrap();
+        let (sender, receiver) = mpsc::sync_channel(8);
+        bind(&view, Backend::local(state.clone(), sender)).unwrap();
         view.set_page(1);
         view.invoke_create_list("Focus".into());
         let id = view.get_block_lists().row_data(0).unwrap().id;
@@ -1229,8 +1225,8 @@ mod tests {
         db.create_block_list(&other).unwrap();
         let state = Arc::new(AppState::new_headless(BlockEngine::new(db).unwrap()));
         let view = WebsitesWindow::new().unwrap();
-        let (sender, receiver) = mpsc::channel();
-        bind(&view, Arc::clone(&state), sender).unwrap();
+        let (sender, receiver) = mpsc::sync_channel(8);
+        bind(&view, Backend::local(state.clone(), sender)).unwrap();
 
         view.set_page(1);
         view.set_block_lists_tab(1);
@@ -1361,8 +1357,8 @@ mod tests {
             BlockEngine::new(Database::open_in_memory().unwrap()).unwrap(),
         ));
         let view = WebsitesWindow::new().unwrap();
-        let (sender, receiver) = mpsc::channel();
-        bind(&view, Arc::clone(&state), sender).unwrap();
+        let (sender, receiver) = mpsc::sync_channel(8);
+        bind(&view, Backend::local(state.clone(), sender)).unwrap();
         view.show().unwrap();
         surface.set_size(PhysicalSize::new(1440, 960));
 
@@ -1395,7 +1391,7 @@ mod tests {
         assert!(!view.get_schedule_dirty());
         view.invoke_open_classic(0);
         assert!(
-            matches!(receiver.try_recv().unwrap(), (id, ClassicPage::Schedule) if id == second_id)
+            matches!(receiver.try_recv().unwrap(), ClassicRequest::Schedule(id) if id == second_id)
         );
 
         let start = NaiveTime::from_hms_opt(22, 15, 12).unwrap();
@@ -1531,8 +1527,8 @@ mod tests {
             BlockEngine::new(Database::open_in_memory().unwrap()).unwrap(),
         ));
         let view = WebsitesWindow::new().unwrap();
-        let (sender, receiver) = mpsc::channel();
-        bind(&view, Arc::clone(&state), sender).unwrap();
+        let (sender, receiver) = mpsc::sync_channel(8);
+        bind(&view, Backend::local(state.clone(), sender)).unwrap();
 
         view.invoke_create_list("Focus".into());
         let focus = view
@@ -1621,8 +1617,8 @@ mod tests {
         }
         let state = Arc::new(AppState::new_headless(BlockEngine::new(db).unwrap()));
         let view = WebsitesWindow::new().unwrap();
-        let (sender, _) = mpsc::channel();
-        bind(&view, Arc::clone(&state), sender).unwrap();
+        let (sender, _) = mpsc::sync_channel(8);
+        bind(&view, Backend::local(state.clone(), sender)).unwrap();
         view.set_page(1);
         view.invoke_refresh();
         let titles = || {
@@ -1652,8 +1648,8 @@ mod tests {
             BlockEngine::new(Database::open_in_memory().unwrap()).unwrap(),
         ));
         let view = WebsitesWindow::new().unwrap();
-        let (sender, receiver) = mpsc::channel();
-        bind(&view, Arc::clone(&state), sender).unwrap();
+        let (sender, receiver) = mpsc::sync_channel(8);
+        bind(&view, Backend::local(state.clone(), sender)).unwrap();
 
         view.invoke_create_list("First".into());
         view.invoke_create_list("Second".into());
@@ -1735,9 +1731,10 @@ mod tests {
         view.invoke_open_classic(1);
         assert!(receiver.try_recv().is_err());
         view.invoke_open_classic(0);
-        let (id, page) = receiver.try_recv().unwrap();
-        assert_eq!(id.to_string(), second.id.as_str());
-        assert!(matches!(page, ClassicPage::Schedule));
+        assert!(matches!(
+            receiver.try_recv().unwrap(),
+            ClassicRequest::Schedule(id) if id.to_string() == second.id.as_str()
+        ));
         view.invoke_toggle_list(second.id.clone());
         assert!(!view.get_block_lists().row_data(selected).unwrap().enabled);
         view.invoke_toggle_list(second.id.clone());

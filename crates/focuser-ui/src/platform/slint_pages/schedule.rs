@@ -303,7 +303,8 @@ fn clock(nanos: u64) -> String {
 
 use super::super::{ScheduleCell, ScheduleDay, ScheduleSpan, WebsitesWindow};
 use super::{Page, feedback, model, protection};
-use focuser_app::{Command, CommandResult, execute};
+use crate::platform::slint_backend::execute;
+use focuser_app::{Command, CommandResult};
 use focuser_common::types::{Lock, ScheduledLockState};
 use slint::{Model, VecModel};
 

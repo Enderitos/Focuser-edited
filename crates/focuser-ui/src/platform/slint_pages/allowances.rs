@@ -1,8 +1,9 @@
 use super::{Page, WebsitesWindow, monogram, schedule, tile_tint};
-use focuser_app::{Command, CommandResult, execute};
+use crate::platform::slint_backend::{Request, execute};
+use focuser_app::{Command, CommandResult};
 use focuser_common::{
     allowance::{AllowanceMatch, AllowanceStatus},
-    types::EntityId,
+    types::{BlockList, EntityId},
 };
 use slint::{Model, ModelRc, VecModel};
 use std::{collections::HashMap, rc::Rc};
@@ -83,20 +84,17 @@ impl Page {
     fn publish_allowances(&self, view: &WebsitesWindow) -> anyhow::Result<()> {
         let rows = self.daily_allowances()?;
         let (locked, mut shared, shared_sites, shared_apps) = {
-            // Match the command layer's guard for manual, scheduled, and Focus locks.
-            let engine = self
+            let lists: Vec<(BlockList, bool)> = self
                 .state
-                .engine
-                .lock()
-                .map_err(|_| anyhow::anyhow!("Could not read block list protection."))?;
+                .call(Request::AllowanceLists)
+                .map_err(anyhow::Error::msg)?;
             let mut locked = false;
             let mut websites = false;
             let mut applications = false;
-            let shared: Vec<_> = engine
-                .block_lists()
+            let shared: Vec<_> = lists
                 .iter()
-                .map(|list| {
-                    let protected = engine.is_block_list_protected(list.id);
+                .map(|(list, protected)| {
+                    let protected = *protected;
                     locked |= protected;
                     if list.shared_allowance.is_some() {
                         websites |= list.websites.iter().any(|rule| rule.enabled);

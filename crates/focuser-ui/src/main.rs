@@ -113,6 +113,15 @@ fn main() {
         )
         .init();
 
+    #[cfg(all(windows, not(feature = "desktop"), feature = "native-slint"))]
+    if std::env::args().nth(1).as_deref() == Some("--slint-child") {
+        if let Err(error) = platform::slint_process::child(elevated) {
+            warn!(%error, "Focuser window process failed");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some("--recovery-check") {
         #[cfg(not(feature = "desktop"))]

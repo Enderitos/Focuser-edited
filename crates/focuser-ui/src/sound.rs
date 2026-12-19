@@ -44,13 +44,20 @@ pub fn preview_sound(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     preview(&state)
 }
 
-#[cfg(any(feature = "desktop", all(windows, feature = "native-slint")))]
+#[cfg(feature = "desktop")]
 pub fn preview(state: &crate::AppState) -> Result<(), String> {
     let (file, volume) = {
         let engine = state.engine.lock().map_err(|_| "engine lock poisoned")?;
         settings(engine.db())
     };
     play(load(file.as_deref(), true)?, volume);
+    Ok(())
+}
+
+#[cfg(all(windows, not(feature = "desktop"), feature = "native-slint"))]
+pub fn preview_selected(file: &str, volume: u8) -> Result<(), String> {
+    let sound = load((!file.is_empty()).then_some(file), true)?;
+    play(sound, f32::from(volume.min(100)) / 100.0);
     Ok(())
 }
 

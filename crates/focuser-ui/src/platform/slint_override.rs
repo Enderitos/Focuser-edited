@@ -2,11 +2,10 @@
 use std::{cell::RefCell, sync::Arc};
 
 use focuser_common::types::EntityId;
-use focuser_core::intentional_override::{OverrideReply, OverrideRequest};
 use slint::{ComponentHandle, ModelRc, SharedString, StyledText, VecModel};
 
 use super::{OverrideDialog, OverrideStage};
-use crate::AppState;
+use crate::platform::slint_backend::{Backend, Override, OverrideResult, Request};
 
 #[derive(Default)]
 struct Challenge {
@@ -40,7 +39,7 @@ pub(super) fn set_sites(view: &OverrideDialog, sites: Vec<String>, preselect: bo
     view.set_recent_site_index(selected.map_or(-1, |index| index as i32));
 }
 
-pub(super) fn bind(view: &OverrideDialog, state: Arc<AppState>) {
+pub(super) fn bind(view: &OverrideDialog, state: Arc<Backend>) {
     let challenge = RefCell::new(Challenge::default());
     let weak = view.as_weak();
     view.on_submit(move || {
@@ -58,7 +57,7 @@ pub(super) fn bind(view: &OverrideDialog, state: Arc<AppState>) {
     });
 }
 
-fn submit(view: &OverrideDialog, state: &AppState, challenge: &mut Challenge) {
+fn submit(view: &OverrideDialog, state: &Backend, challenge: &mut Challenge) {
     let value = view.get_value().to_string();
     let request = match view.get_stage() {
         OverrideStage::Site => {
@@ -72,21 +71,30 @@ fn submit(view: &OverrideDialog, state: &AppState, challenge: &mut Challenge) {
             } else {
                 format!("https://{site}")
             };
-            OverrideRequest::question_with_status(challenge.url.clone())
+            Override::Question {
+                url: challenge.url.clone(),
+            }
         }
-        OverrideStage::Answer => {
-            OverrideRequest::answer(challenge.url.clone(), challenge.list_id, value)
-        }
+        OverrideStage::Answer => Override::Answer {
+            url: challenge.url.clone(),
+            list_id: challenge.list_id,
+            answer: value,
+        },
         OverrideStage::Duration => {
             let Some(ticket) = challenge.ticket else {
                 return;
             };
-            OverrideRequest::grant(challenge.url.clone(), challenge.list_id, ticket, value)
+            Override::Grant {
+                url: challenge.url.clone(),
+                list_id: challenge.list_id,
+                ticket,
+                minutes: value,
+            }
         }
         OverrideStage::Granted => return,
     };
-    match state.website_override(request) {
-        Ok(OverrideReply::Question {
+    match state.call(Request::Override(request)) {
+        Ok(OverrideResult::Question {
             list_id,
             list_name,
             question,
@@ -98,22 +106,21 @@ fn submit(view: &OverrideDialog, state: &AppState, challenge: &mut Challenge) {
             highlight(view, "");
             advance(view, OverrideStage::Answer);
         }
-        Ok(OverrideReply::Verified { ticket }) => {
+        Ok(OverrideResult::Verified { ticket }) => {
             challenge.ticket = Some(ticket);
             advance(view, OverrideStage::Duration);
             view.set_prompt(Default::default());
             view.set_prompt_label(Default::default());
         }
-        Ok(OverrideReply::Granted) => {
-            crate::platform::tray::notify_overrides_changed();
+        Ok(OverrideResult::Granted) => {
             challenge.ticket = None;
             advance(view, OverrideStage::Granted);
         }
-        Ok(OverrideReply::IncorrectAnswer) => view.set_error("That answer does not match.".into()),
-        Ok(OverrideReply::InvalidDuration) => {
+        Ok(OverrideResult::IncorrectAnswer) => view.set_error("That answer does not match.".into()),
+        Ok(OverrideResult::InvalidDuration) => {
             view.set_error("Enter a positive whole number of minutes.".into());
         }
-        Ok(OverrideReply::AlreadyActive {
+        Ok(OverrideResult::AlreadyActive {
             hostname,
             expires_at_ms,
             still_blocked,
@@ -136,7 +143,7 @@ fn submit(view: &OverrideDialog, state: &AppState, challenge: &mut Challenge) {
             };
             view.set_error(format!("{hostname} already has an active override. Time remaining: {remaining}.{overlap}").into());
         }
-        Ok(OverrideReply::Unavailable) => {
+        Ok(OverrideResult::Unavailable) => {
             advance(view, OverrideStage::Site);
             view.set_value(challenge.url.as_str().into());
             *challenge = Challenge::default();
@@ -203,6 +210,8 @@ fn prompt_markup(prompt: &str, typed: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AppState;
+    use focuser_core::intentional_override::{OverrideReply, OverrideRequest};
 
     use focuser_common::types::{BlockList, IntentionalOverride, WebsiteRule};
     use focuser_core::{BlockEngine, Database};
@@ -259,7 +268,10 @@ mod tests {
         assert_eq!(view.get_value(), "example.test");
         assert_eq!(view.get_stage(), OverrideStage::Site);
         assert_eq!(view.get_sites().row_data(0).unwrap(), "example.test");
-        bind(&view, state.clone());
+        bind(
+            &view,
+            Backend::local(state.clone(), std::sync::mpsc::sync_channel(8).0),
+        );
 
         view.set_value("example.test/watch".into());
         assert_eq!(view.get_stage(), OverrideStage::Site);

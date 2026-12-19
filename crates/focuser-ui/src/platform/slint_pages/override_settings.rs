@@ -1,6 +1,7 @@
 //! Per-list override configuration and its independent native protection.
 use super::{Page, WebsitesWindow, feedback, protection};
-use focuser_app::{Command, CommandResult, execute};
+use crate::platform::slint_backend::execute;
+use focuser_app::{Command, CommandResult};
 use focuser_common::types::Lock;
 
 impl Page {

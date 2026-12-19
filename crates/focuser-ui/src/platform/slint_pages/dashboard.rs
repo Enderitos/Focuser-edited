@@ -1,11 +1,11 @@
 //! Dashboard snapshots and adapters for the existing statistics and focus commands.
 use super::{labels, model};
-use crate::{
-    AppState,
-    platform::slint_websites::{ChartDay, ChartLine, DashboardRank, DashboardStat, WebsitesWindow},
+use crate::platform::{
+    slint_backend::{Backend, Request, execute},
+    slint_websites::{ChartDay, ChartLine, DashboardRank, DashboardStat, WebsitesWindow},
 };
 use chrono::{Days, Local, NaiveDate};
-use focuser_app::{Command, CommandResult, execute};
+use focuser_app::{Command, CommandResult};
 use focuser_common::{
     pomodoro::{PomodoroConfig, PomodoroPhase, presets},
     types::{BlockList, EntityId, UsageStat},
@@ -62,7 +62,7 @@ impl Dashboard {
     pub(super) fn overview(
         &mut self,
         view: &WebsitesWindow,
-        state: &AppState,
+        state: &Backend,
     ) -> anyhow::Result<()> {
         let CommandResult::BlockLists(lists) = execute(state, Command::ListBlockLists)? else {
             anyhow::bail!("Unexpected block list response.");
@@ -141,9 +141,9 @@ impl Dashboard {
         self.selected_list = self.focus_lists.get(index as usize).map(|(id, _)| *id);
     }
 
-    pub(super) fn live(view: &WebsitesWindow, state: &AppState) {
+    pub(super) fn live(view: &WebsitesWindow, state: &Backend) {
         let now = Local::now();
-        let grants = state.engine.lock().unwrap().active_website_overrides(now);
+        let grants: Result<Vec<(String, i64)>, _> = state.call(Request::OverrideGrants);
         let grants = match grants {
             Ok(grants) => grants,
             Err(error) => {
@@ -154,11 +154,11 @@ impl Dashboard {
         // Overlapping grants can cover the same hostname. Show its next expiry.
         let mut hosts = BTreeMap::<String, i64>::new();
         let now_ms = now.timestamp_millis();
-        for grant in grants {
-            let ms = grant.expires_at_ms.saturating_sub(now_ms);
+        for (hostname, expires_at_ms) in grants {
+            let ms = expires_at_ms.saturating_sub(now_ms);
             if ms > 0 {
                 hosts
-                    .entry(grant.hostname)
+                    .entry(hostname)
                     .and_modify(|expiry| *expiry = (*expiry).min(ms))
                     .or_insert(ms);
             }
@@ -239,7 +239,7 @@ impl Dashboard {
     pub(super) fn focus_command(
         &self,
         view: &WebsitesWindow,
-        state: &AppState,
+        state: &Backend,
         action: i32,
     ) -> anyhow::Result<()> {
         let command = match action {
@@ -308,7 +308,7 @@ impl Dashboard {
     pub(super) fn statistics(
         &mut self,
         view: &WebsitesWindow,
-        state: &AppState,
+        state: &Backend,
     ) -> anyhow::Result<()> {
         let to = Local::now().date_naive();
         let span = RANGE_DAYS[view.get_dashboard_range().clamp(0, 3) as usize];

@@ -151,7 +151,7 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
         let foreground_state = Arc::clone(&state);
         std::thread::spawn(move || foreground_watcher::run_foreground_watcher(foreground_state));
 
-        let result = message_loop(window, &mut icon, &mut countdown, &state);
+        let result = message_loop(window, &mut icon, &mut countdown, &state, elevated);
         stop.store(true, Ordering::Release);
         blocker.thread().unpark();
         let _ = blocker.join();
@@ -253,12 +253,19 @@ unsafe fn message_loop(
     icon: &mut NOTIFYICONDATAW,
     countdown: &mut TrayCountdown,
     state: &Arc<AppState>,
+    #[cfg_attr(not(feature = "native-slint"), allow(unused_variables))] elevated: bool,
 ) -> anyhow::Result<()> {
     #[cfg(not(feature = "native-slint"))]
     let mut dialog = None::<super::website_override::OverrideWindow>;
     let mut websites = None::<super::website_settings::WebsiteWindow>;
     #[cfg(feature = "native-slint")]
-    let mut preview = super::slint_websites::Preview::default();
+    use super::{
+        slint_backend::ClassicRequest,
+        slint_process::{Preview, ViewRequest},
+        website_settings::ClassicPage,
+    };
+    #[cfg(feature = "native-slint")]
+    let mut preview = Preview::new(elevated);
     let mut message = MSG::default();
     // SAFETY: The window, icon descriptor and message storage stay live on
     // the GUI thread for the loop. The override window owns its controls.
@@ -268,17 +275,21 @@ unsafe fn message_loop(
             // pending opens once the outer UI loop regains control.
             show_requested_windows(window, state, &mut websites, || {
                 #[cfg(feature = "native-slint")]
-                preview.open_override(state, true);
+                preview.open(
+                    state,
+                    ViewRequest::Override { from_extension: true },
+                );
                 #[cfg(not(feature = "native-slint"))]
                 open_override(window, &mut dialog, override_sites(state));
             });
             #[cfg(feature = "native-slint")]
             {
-                preview.poll(state);
-                for (list, page) in preview.classic_requests() {
+                for request in preview.classic_requests() {
                     open_websites(window, state, &mut websites);
-                    if let Some(classic) = &mut websites {
-                        classic.open_from_modern(state, list, page);
+                    if let ClassicRequest::Schedule(list) = request
+                        && let Some(classic) = &mut websites
+                    {
+                        classic.open_from_modern(state, list, ClassicPage::Schedule);
                     }
                 }
             }
@@ -304,10 +315,13 @@ unsafe fn message_loop(
                         #[cfg(not(feature = "native-slint"))]
                         OPEN => open_override(window, &mut dialog, override_sites(state)),
                         #[cfg(feature = "native-slint")]
-                        OPEN => preview.open_override(state, false),
+                        OPEN => preview.open(
+                            state,
+                            ViewRequest::Override { from_extension: false },
+                        ),
                         WEBSITES => open_websites(window, state, &mut websites),
                         #[cfg(feature = "native-slint")]
-                        WEBSITES_PREVIEW => preview.open(state),
+                        WEBSITES_PREVIEW => preview.open(state, ViewRequest::Websites),
                         QUIT => {
                             if let Some(reason) = crate::quit_blocked_by(state) {
                                 balloon(icon, "Focuser is locked", &reason);
@@ -380,7 +394,7 @@ unsafe fn message_loop(
                     {
                         #[cfg(feature = "native-slint")]
                         if let Some(list) = settings.take_override_settings_request() {
-                            preview.open_override_settings(state, list);
+                            preview.open(state, ViewRequest::OverrideSettings(list));
                         }
                         if !settings.is_open() {
                             websites = None;
