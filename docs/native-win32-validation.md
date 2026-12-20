@@ -75,6 +75,18 @@ passed personal Windows live validation.
 
 ## Stage 3 native uninstaller
 
+The user confirmed that application source
+[f7cb41d58cb99b0a82284d68871fc534d1d2404e](https://github.com/Enderitos/Focuser-edited/commit/f7cb41d58cb99b0a82284d68871fc534d1d2404e)
+passed personal Windows live validation. The in-place upgrade succeeded, the Focuser
+icon appeared in Windows Installed apps, and the modern uninstaller completed
+successfully. Application data remained intact with the removal option unchecked.
+
+Explicit application-data deletion passed [automated Windows testing](https://github.com/Enderitos/Focuser-edited/actions/runs/50643619429)
+and still awaits live validation. [Hosted Slint CI](https://github.com/Enderitos/Focuser-edited/actions/runs/50645195455)
+passed with strict scheduled-launch validation blocked by the elevated interactive shell.
+
+All three installer modernization stages are complete for personal daily use.
+
 The confirmation page keeps application data by default. Unattended removal uses
 `uninstall.exe /S`. To also remove application data for the installation account, use
 `uninstall.exe /S /REMOVEAPPDATA=1` in that account's interactive Windows session.
