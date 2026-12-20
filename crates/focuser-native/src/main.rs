@@ -49,6 +49,12 @@ enum Commands {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    #[cfg(windows)]
+    anyhow::ensure!(
+        !focuser_common::windows_paths::is_native_setup_image(&std::env::current_exe()?)?,
+        "Focuser setup payload is not installed"
+    );
+
     // Log to file instead of stdout (stdout is reserved for Native Messaging)
     let log_dir = directories::ProjectDirs::from("com", "focuser", "Focuser")
         .map(|d| d.data_dir().to_path_buf())

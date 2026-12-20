@@ -5,6 +5,7 @@ use std::{os::windows::process::CommandExt, process::Command};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[cfg(feature = "desktop")]
 pub(crate) fn run(operation: &str) -> Result<(), String> {
     let (operation, staged) = match operation {
         "--prepare-machine-install" => ("Prepare", true),
@@ -20,13 +21,8 @@ pub(crate) fn run(operation: &str) -> Result<(), String> {
     let system = focuser_common::windows_paths::system_directory().map_err(|e| e.to_string())?;
     // The operation is fixed and the PID comes from this process. No user-supplied path, shell
     // fragment, or task action reaches this invocation.
-    let recovery = if cfg!(feature = "desktop") {
-        ""
-    } else {
-        " -NativeRecovery"
-    };
     let script = format!(
-        "& {{ {} }} '{operation}' {}{recovery}",
+        "& {{ {} }} '{operation}' {}",
         include_str!("../nsis/machine-startup.ps1"),
         std::process::id()
     );
@@ -50,14 +46,115 @@ pub(crate) fn run(operation: &str) -> Result<(), String> {
             String::from_utf8_lossy(&result.stderr).trim()
         ));
     }
-    #[cfg(not(feature = "desktop"))]
-    if operation == "Register"
-        && let Err(error) = crate::platform::startup_recovery::start_after_install()
-    {
-        // Registration has already committed. Keep the installation valid if
-        // the scheduler cannot immediately start the desktop.
-        eprintln!("The protected startup task was registered but could not be started: {error:#}");
+    Ok(())
+}
+
+#[cfg(not(feature = "desktop"))]
+pub(crate) fn native_setup_entry() -> Option<anyhow::Result<()>> {
+    let image = match std::env::current_exe() {
+        Ok(image) => image,
+        Err(error) => return Some(Err(error.into())),
+    };
+    match focuser_common::windows_paths::is_native_setup_image(&image) {
+        Ok(false) => return None,
+        Ok(true) => {}
+        Err(error) => return Some(Err(error.into())),
     }
+    Some(run_native_setup(&image))
+}
+
+#[cfg(not(feature = "desktop"))]
+fn run_native_setup(image: &std::path::Path) -> anyhow::Result<()> {
+    use std::{io::Write, process::Stdio};
+
+    use anyhow::{Context, bail, ensure};
+
+    let workspace =
+        focuser_common::windows_paths::program_files(false)?.join("Focuser Machine Setup");
+    let stage = image.parent().context("missing Focuser setup directory")?;
+    ensure!(
+        image
+            .file_name()
+            .is_some_and(|name| name == "focuser-setup.exe")
+            && stage
+                .extension()
+                .is_some_and(|extension| extension == "tmp")
+            && stage.parent() == Some(workspace.as_path()),
+        "Focuser setup payload is not installed"
+    );
+    ensure!(
+        crate::elevation_status()?,
+        "Focuser setup requires administrator privileges"
+    );
+    focuser_common::windows_shell::verify_interactive_user()?;
+
+    let mut arguments = std::env::args().skip(1);
+    let operation = match arguments.next().as_deref() {
+        Some("--native-setup-install") => "Install",
+        Some("--native-setup-uninstall") => "Uninstall",
+        Some("--native-setup-enrolled") => {
+            let pid = arguments.next().context("missing resident PID")?.parse()?;
+            return crate::platform::startup_recovery::verify_setup_enrollment(pid);
+        }
+        Some("--native-setup-authorized-exit") => {
+            return crate::platform::startup_recovery::verify_setup_exit();
+        }
+        Some("--native-setup-ready") => {
+            return crate::platform::startup_recovery::verify_setup_resident();
+        }
+        Some("--native-setup-remove-hosts") => {
+            ensure!(
+                !machine_ui_path()?.try_exists()?,
+                "Focuser is still installed"
+            );
+            return crate::blocker::remove_hosts_blocks().map_err(anyhow::Error::msg);
+        }
+        _ => bail!("Unknown native setup operation"),
+    };
+    let digest = arguments
+        .next()
+        .context("Missing setup build identity digest")?;
+    ensure!(
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        "Invalid setup build identity digest"
+    );
+
+    // Send fixed source through stdin. A command-line script would exceed the
+    // Windows length limit. Setup never loads script code from the stage.
+    let script = format!(
+        "try {{ & {{\n{}\n{}\nInvoke-NativeSetup '{operation}' '{digest}'\n}} 'Register' {} -NativeRecovery -DefineOnly }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}\nexit 0",
+        include_str!("../nsis/machine-startup.ps1"),
+        include_str!("../nsis/native-upgrade.ps1"),
+        std::process::id(),
+    );
+    let system = focuser_common::windows_paths::system_directory()?;
+    let mut child = Command::new(system.join(r"WindowsPowerShell\v1.0\powershell.exe"))
+        .creation_flags(CREATE_NO_WINDOW)
+        .current_dir(&system)
+        .env("PATH", &system)
+        .env_remove("PSModulePath")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "& ([ScriptBlock]::Create([Console]::In.ReadToEnd()))",
+        ])
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let sent = child
+        .stdin
+        .take()
+        .context("missing setup script pipe")?
+        .write_all(script.as_bytes());
+    let status = child.wait()?;
+    sent?;
+    ensure!(
+        status.success(),
+        "Native setup failed ({status}). See details above."
+    );
     Ok(())
 }
 

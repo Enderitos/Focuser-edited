@@ -70,6 +70,28 @@ pub fn program_files(x86: bool) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+/// Staged native binaries are never application entry points. The installer
+/// uses a separate maintenance entry point that does not load the database.
+pub fn is_native_setup_image(image: &std::path::Path) -> io::Result<bool> {
+    let workspace = program_files(false)?.join("Focuser Machine Setup");
+    let contains = |image: &std::path::Path, workspace: &std::path::Path| {
+        image.ancestors().any(|path| {
+            path.to_string_lossy()
+                .eq_ignore_ascii_case(&workspace.to_string_lossy())
+        })
+    };
+    if contains(image, &workspace) {
+        return Ok(true);
+    }
+    // Recognize aliases such as DOS short paths. There is no stage before
+    // the installer has created this directory.
+    match workspace.canonicalize() {
+        Ok(workspace) => Ok(contains(&image.canonicalize()?, &workspace)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// Machine-only WebView2 runtime for a desktop that has elevated privileges.
 pub fn machine_webview_runtime() -> io::Result<PathBuf> {
     use winreg::{

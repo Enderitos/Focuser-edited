@@ -209,7 +209,21 @@ jobs:
           }
           $installer = Join-Path $stage $installerName
           $makensis = Join-Path $env:RUNNER_TEMP 'nsis-3.13/makensis.exe'
-          & $makensis "/DPAYLOAD=$payload" "/DOUTPUT=$installer" 'crates/focuser-ui/nsis/native-test.nsi'
+          $nsisOptions = @("/DPAYLOAD=$payload", "/DOUTPUT=$installer")
+          $identityPath = Join-Path $env:RUNNER_TEMP 'build-identity.json'
+          $identityDigest = $null
+          $appVersion = $null
+          if (Test-Path 'crates/focuser-ui/nsis/build-identity.ps1') {
+            . ./crates/focuser-ui/nsis/build-identity.ps1
+            $metadata = cargo metadata --format-version 1 --locked --no-deps | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $uiPackage = @($metadata.packages | Where-Object name -ceq 'focuser-ui')
+            if ($uiPackage.Count -ne 1) { throw 'Expected one focuser-ui package version' }
+            $appVersion = $uiPackage[0].version
+            $identityDigest = New-NativeBuildIdentity $payload $appVersion $env:SOURCE_SHA $identityPath
+            $nsisOptions += @("/DIDENTITY_FILE=$identityPath", "/DIDENTITY_SHA256=$identityDigest")
+          }
+          & $makensis @nsisOptions 'crates/focuser-ui/nsis/native-test.nsi'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # Inspect the archive without starting setup on the hosted runner.
@@ -219,11 +233,30 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $expected = [ordered]@{
             'focuser-ui.exe' = 'focuser-ui.exe'
-            'focuser-migration.exe' = 'focuser-ui.exe'
             'focuser-native.exe' = 'focuser-native.exe'
             'focuser-cli.exe' = 'focuser-cli.exe'
           }
+          if ($identityDigest) {
+            $expected['focuser-setup.exe'] = 'focuser-ui.exe'
+          } else {
+            $expected['focuser-migration.exe'] = 'focuser-ui.exe'
+          }
           $inventory = @(Get-ChildItem $unpacked -Recurse -File)
+          if ($identityDigest) {
+            $identityCopies = @($inventory | Where-Object Name -ceq 'build-identity.json')
+            if ($identityCopies.Count -ne 1 -or
+                (Get-FileHash -LiteralPath $identityCopies[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $identityDigest) {
+              throw 'The embedded native build identity differs from the generated identity.'
+            }
+            $embedded = Get-Content -LiteralPath $identityCopies[0].FullName -Raw | ConvertFrom-Json
+            if ($embedded.applicationVersion -cne $appVersion -or $embedded.sourceSha -cne $env:SOURCE_SHA) {
+              throw 'The embedded native build identity does not match the Cargo version and source checkout.'
+            }
+            foreach ($name in 'focuser-ui.exe', 'focuser-native.exe', 'focuser-cli.exe') {
+              $hash = (Get-FileHash -LiteralPath (Join-Path $payload $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($embedded.binaries.$name -cne $hash) { throw "Invalid embedded digest for $name" }
+            }
+          }
           if ($inventory.Name -match 'webview|\.html$|\.js$') { throw 'Unexpected web assets in setup' }
           $files = foreach ($entry in $expected.GetEnumerator()) {
             $copies = @($inventory | Where-Object Name -eq $entry.Key)
@@ -253,6 +286,8 @@ jobs:
           "$digest  $installerName" | Set-Content (Join-Path $stage "$installerName.sha256") -Encoding ascii
           [ordered]@{
             commit = (git rev-parse HEAD)
+            application_version = $appVersion
+            build_identity_sha256 = $identityDigest
             source_tree = (git rev-parse 'HEAD^{tree}')
             workflow_sha = $env:PACKAGING_WORKFLOW_SHA
             workflow_run = $env:GITHUB_RUN_ID

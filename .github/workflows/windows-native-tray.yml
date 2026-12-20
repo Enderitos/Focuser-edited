@@ -36,6 +36,9 @@ jobs:
       - name: Test Windows startup task settings
         shell: powershell
         run: ./crates/focuser-ui/nsis/machine-startup.test.ps1
+      - name: Test native NSIS upgrade safety
+        shell: powershell
+        run: ./crates/focuser-ui/nsis/native-upgrade.test.ps1
       - name: Run native Win32 regressions
         if: github.ref_name != 'native-win32-tray-milestone'
         shell: pwsh

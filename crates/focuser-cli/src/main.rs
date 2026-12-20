@@ -45,6 +45,16 @@ use crate::args::Cli;
 const EXIT_STARTUP_FAILURE: u8 = 1;
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    match std::env::current_exe()
+        .and_then(|path| focuser_common::windows_paths::is_native_setup_image(&path))
+    {
+        Ok(false) => {}
+        Ok(true) | Err(_) => {
+            eprintln!("Could not verify that the Focuser CLI is outside the setup directory");
+            return ExitCode::from(EXIT_STARTUP_FAILURE);
+        }
+    }
     let cli = Cli::parse();
 
     match run(cli) {

@@ -1,0 +1,231 @@
+$ErrorActionPreference = 'Stop'
+# Exercise transaction decisions and file moves with isolated fixtures. COM,
+# machine registration and the resident are represented by fixed test doubles.
+foreach ($source in 'machine-startup.ps1', 'native-upgrade.ps1') {
+    $tokens = $null
+    $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+        (Join-Path $PSScriptRoot $source), [ref] $tokens, [ref] $errors)
+    if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
+    foreach ($function in $ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst]
+    }, $false)) {
+        . ([ScriptBlock]::Create($function.Extent.Text))
+    }
+}
+. (Join-Path $PSScriptRoot 'build-identity.ps1')
+
+function Assert-Rejected([scriptblock] $Operation, [string] $Reason) {
+    try { & $Operation } catch {
+        if ($_.Exception.Message -notlike "*$Reason*") { throw }
+        return
+    }
+    throw "Expected rejection: $Reason"
+}
+
+$sid = 'S-1-5-21-100-200-300-1001'
+$trusted = @($sid, 'S-1-5-18', 'S-1-5-32-544')
+$uninstallName = 'Focuser Machine (Native Prototype)'
+$taskName = 'Focuser'
+$recoveryTaskName = 'Focuser Recovery'
+$identityFile = 'build-identity.json'
+$instanceFile = 'install-instance'
+$setupOwners = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+$binaries = @('focuser-ui.exe', 'focuser-native.exe', 'focuser-cli.exe')
+$payloadFiles = $binaries + @('uninstall.exe', $identityFile, $instanceFile)
+$fixture = Join-Path ([IO.Path]::GetTempPath()) ('Focuser-stage1-' + [guid]::NewGuid().ToString('N'))
+$directory = Join-Path $fixture 'installed'
+$previous = Join-Path $fixture 'previous'
+$journalFile = Join-Path $fixture 'transaction.json'
+$installed = Join-Path $directory 'focuser-ui.exe'
+$payload = Join-Path $fixture 'staged'
+$chromeManifest = Join-Path $directory 'native-messaging/com.focuser.native.json'
+$firefoxManifest = Join-Path $directory 'native-messaging/com.focuser.native.firefox.json'
+
+function New-Entry([string] $Source, [string] $Owner = $sid) {
+    $entry = [ordered]@{
+        DisplayName = $uninstallName; InstallLocation = $directory
+        UninstallString = '"' + $directory + '\uninstall.exe"'; NoModify = 1; NoRepair = 1
+    }
+    if ($Source) {
+        $entry.DisplayVersion = '0.11.5'
+        $entry.SourceSHA = $Source
+        $entry.OwnerSid = $Owner
+    }
+    [pscustomobject] $entry
+}
+
+function New-Build([string] $Path, [string] $Source, [string] $Marker, [string] $Content) {
+    $null = [IO.Directory]::CreateDirectory($Path)
+    foreach ($name in $binaries + 'uninstall.exe') {
+        [IO.File]::WriteAllText((Join-Path $Path $name), "$name $Content")
+    }
+    Write-NativeHostManifests $Path
+    if ($Source) {
+        $null = New-NativeBuildIdentity $Path '0.11.5' $Source (Join-Path $Path $identityFile)
+        [IO.File]::WriteAllText((Join-Path $Path $instanceFile), $Marker)
+    }
+}
+
+# Keep the real type and reparse checks. Fixture ownership and DACLs are not
+# Program Files ACLs, so model the OS-read boundary for regular fixture files.
+$checkRealAcl = (Get-Command Get-SafeItem -CommandType Function).ScriptBlock
+function Get-SafeItem([string] $Path) {
+    try { $item = Get-Item -LiteralPath $Path -Force }
+    catch [System.Management.Automation.ItemNotFoundException] { return }
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Reparse point: $Path" }
+    $item
+}
+
+$oldSource = 'a' * 40
+$newSource = 'b' * 40
+$oldMarker = '1' * 32
+$newMarker = '2' * 32
+try {
+    $null = [IO.Directory]::CreateDirectory($fixture)
+    New-Build $directory '' '' 'baseline'
+    Assert-NativeEntry (New-Entry '') $null
+    $baselineFiles = Get-Inventory $directory -Baseline
+    if ($baselineFiles.Count -ne 6) { throw 'Wrong baseline file inventory.' }
+    $badEntry = New-Entry ''
+    $badEntry.InstallLocation = Join-Path $fixture 'unknown'
+    Assert-Rejected { Assert-NativeEntry $badEntry $null } 'does not identify'
+    [IO.File]::WriteAllText((Join-Path $directory 'unknown.txt'), 'unknown')
+    Assert-Rejected { Get-Inventory $directory -Baseline } 'Unknown native installation item'
+    Remove-Item -LiteralPath (Join-Path $directory 'unknown.txt')
+    if ($env:OS -eq 'Windows_NT') {
+        $unsafeAcl = New-Item -ItemType Directory -Path (Join-Path $fixture 'writable')
+        $acl = $unsafeAcl.GetAccessControl()
+        $everyone = [Security.Principal.SecurityIdentifier]::new('S-1-1-0')
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($everyone, 'Modify', 'Allow'))
+        $unsafeAcl.SetAccessControl($acl)
+        Assert-Rejected { & $checkRealAcl $unsafeAcl.FullName } 'Unsafe'
+        $unsafe = Join-Path $fixture 'junction'
+        $null = New-Item -ItemType Junction -Path $unsafe -Target $directory
+        Assert-Rejected { Get-ProtectedDirectory $unsafe } 'Reparse point'
+        [IO.Directory]::Delete($unsafe)
+    }
+    Remove-SetupTree $directory
+
+    New-Build $directory $oldSource $oldMarker 'old'
+    New-Build $payload $newSource $newMarker 'new'
+    $oldIdentity = Get-BuildIdentity (Join-Path $directory $identityFile)
+    $newIdentity = Get-BuildIdentity (Join-Path $payload $identityFile)
+    Assert-NativeEntry (New-Entry $oldSource) $oldIdentity
+    Assert-Rejected { Assert-NativeEntry (New-Entry $oldSource 'S-1-5-21-100-200-300-1002') $oldIdentity } 'account does not match'
+    if ($oldIdentity.applicationVersion -cne $newIdentity.applicationVersion -or
+        $oldIdentity.sourceSha -ceq $newIdentity.sourceSha) { throw 'Version and source SHA were conflated.' }
+    $hostPath = Join-Path $payload 'focuser-native.exe'
+    [IO.File]::AppendAllText($hostPath, 'tampered')
+    Assert-Rejected { Get-BuildIdentity (Join-Path $payload $identityFile) } 'checksum mismatch'
+    [IO.File]::WriteAllText($hostPath, 'focuser-native.exe new')
+
+    $foreignTask = [pscustomobject] @{
+        Definition = @{ Principal = @{ UserId = 'S-1-5-21-100-200-300-1002'; LogonType = 3; RunLevel = 1 } }
+    }
+    $foreignTask | Add-Member ScriptMethod GetSecurityDescriptor { param($flags) 'O:BA' }
+    if ($env:OS -eq 'Windows_NT') {
+        Assert-Rejected { Get-VerifiedTask $foreignTask } 'unexpected Focuser task'
+    }
+
+    $state = @{
+        Trace = [Collections.Generic.List[string]]::new(); InFlight = $true
+        Entry = New-Entry $oldSource; FailEntry = $false; FailRestore = $false
+        ResidentStarted = $false
+    }
+    $saved = @(
+        [pscustomobject] @{ Name = $recoveryTaskName; Enabled = $false; Definition = 'recovery' }
+        [pscustomobject] @{ Name = $taskName; Enabled = $true; Definition = 'startup' }
+    )
+    $taskModel = @{
+        $recoveryTaskName = [pscustomobject] @{ Enabled = $false; State = 1; Name = $recoveryTaskName }
+        $taskName = [pscustomobject] @{ Enabled = $true; State = 3; Name = $taskName }
+    }
+    foreach ($task in $taskModel.Values) {
+        $task | Add-Member ScriptMethod GetInstances {
+            param($Flags)
+            @{ Count = [int] ($this.Name -eq $recoveryTaskName -and $state.InFlight) }
+        }
+    }
+    function Get-VerifiedTransactionTask($Task) { $taskModel[$Task.Name] }
+    function Wait-Bounded($Seconds, $Ready, $Failure) {
+        $state.Trace.Add($Failure)
+        if (!(& $Ready)) { throw $Failure }
+    }
+    Assert-Rejected { Suspend-NativeTasks $saved } 'recovery task is still queued'
+    if (!$taskModel[$taskName].Enabled) { throw 'Startup was touched before recovery drained.' }
+    $state.InFlight = $false
+    Suspend-NativeTasks $saved
+    Assert-TasksQuiesced $saved
+    Restore-TaskStates $saved
+    if ($taskModel[$recoveryTaskName].Enabled -or !$taskModel[$taskName].Enabled) {
+        throw 'Task preferences were not restored.'
+    }
+
+    function Read-Entry { $state.Entry }
+    function Write-Entry($Values) {
+        $state.Entry = $Values
+        if ($state.FailEntry) {
+            $state.FailEntry = $false
+            throw 'Injected failure after writing the entry'
+        }
+    }
+    function Assert-RegisteredHosts {}
+    function Get-NativeProcesses {}
+    function Invoke-SetupCheck { $true }
+    function Restore-Resident([bool] $ShouldRun) {
+        if ($state.FailRestore) { throw 'Injected finalization failure' }
+        $state.ResidentStarted = $ShouldRun
+    }
+
+    $record = [pscustomobject] @{
+        Schema = 1; Sid = $sid; Id = $newMarker; Operation = 'Install'
+        Clean = $false; Baseline = $false; WasRunning = $true
+        Tasks = $saved; PriorEntry = New-Entry $oldSource; NextEntry = New-Entry $newSource
+        Prior = [pscustomobject] (Get-Inventory $directory)
+        Next = [pscustomobject] (Get-Inventory $payload)
+        UninstallCommitted = $false
+    }
+
+    Save-SetupJournal $record
+    $state.FailEntry = $true
+    Assert-Rejected { Invoke-NativeReplacement $record $payload } 'Injected failure'
+    if ($state.ResidentStarted -or (Test-Path -LiteralPath $directory)) { throw 'The replacement crossed commit before rollback.' }
+    $null = Repair-PendingSetup
+    Assert-Inventory $directory $record.Prior
+    Assert-Entry $record.PriorEntry
+    if (!$state.ResidentStarted -or (Test-Path -LiteralPath $journalFile) -or (Test-Path -LiteralPath $previous) -or
+        !$taskModel[$taskName].Enabled -or $taskModel[$recoveryTaskName].Enabled) {
+        throw 'Rollback did not restore the prior running and task state.'
+    }
+
+    $state.ResidentStarted = $false
+    Save-SetupJournal $record
+    Invoke-NativeReplacement $record $payload
+    $state.FailRestore = $true
+    Assert-Rejected { Complete-Setup $record } 'Injected finalization failure'
+    Assert-Inventory $directory $record.Next
+    if (!(Test-Path -LiteralPath $journalFile)) { throw 'Failed finalization lost the journal.' }
+    $state.FailRestore = $false
+    $null = Repair-PendingSetup
+    Assert-Entry $record.NextEntry
+    Assert-Inventory $directory $record.Next
+
+    # A repair of the same build is still a separate transaction. The
+    # existing installed marker must never be mistaken for this repair.
+    $record.Id = '3' * 32
+    $record.Prior = $record.Next
+    $record.PriorEntry = $record.NextEntry
+    New-Build $payload $newSource $record.Id 'new'
+    $record.Next = [pscustomobject] (Get-Inventory $payload)
+    Save-SetupJournal $record
+    if ((Get-SetupDisposition $record) -cne 'Rollback') { throw 'Unpublished same-SHA repair was treated as committed.' }
+    Invoke-NativeReplacement $record $payload
+    if ((Get-SetupDisposition $record) -cne 'Committed') { throw 'Published same-SHA repair was treated as uncommitted.' }
+    $null = Repair-PendingSetup
+    Assert-Inventory $directory $record.Next
+    Write-Output 'Native NSIS recognition, build identity, task races, rollback, and commit recovery checks passed.'
+} finally {
+    if ([IO.Directory]::Exists($fixture)) { [IO.Directory]::Delete($fixture, $true) }
+}

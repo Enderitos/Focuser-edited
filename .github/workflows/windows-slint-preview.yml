@@ -60,6 +60,9 @@ jobs:
         if: ${{ !cancelled() }}
         shell: powershell
         run: ./crates/focuser-ui/nsis/machine-startup.test.ps1 -ExerciseRecovery
+      - name: Test native NSIS upgrade safety
+        shell: powershell
+        run: ./crates/focuser-ui/nsis/native-upgrade.test.ps1
       - name: Check scheduled Slint runtime validation and report hosted shell limits
         shell: powershell
         run: ./crates/focuser-ui/nsis/slint-scheduled.test.ps1 -ReportHostedShellLimitation

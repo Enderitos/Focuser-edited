@@ -86,6 +86,17 @@ impl focuser_app::SystemSync for HostsSync {
 const EXTENSION_SEEN_SECS: u64 = 120;
 
 fn main() {
+    #[cfg(all(windows, not(feature = "desktop")))]
+    if let Some(result) = machine_install::native_setup_entry() {
+        std::process::exit(match result {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("{error:#}");
+                1
+            }
+        });
+    }
+
     // Regenerate frontend TypeScript bindings and exit. Handled before any
     // logging, database access, or window creation so it works in CI and in a
     // checkout where another Focuser instance already holds the database.
@@ -142,6 +153,12 @@ fn main() {
             "--prepare-machine-install" | "--retire-startup-task" | "--register-machine-startup"
         )
     {
+        #[cfg(not(feature = "desktop"))]
+        {
+            eprintln!("Use the current native NSIS installer or installed uninstaller.");
+            std::process::exit(1);
+        }
+        #[cfg(feature = "desktop")]
         std::process::exit(match machine_install::run(&operation) {
             Ok(()) => 0,
             Err(error) => {
@@ -156,17 +173,22 @@ fn main() {
     // gone (#54). Before the database and the single-instance lock: nothing
     // else of the app may start.
     if std::env::args().any(|a| a == "--remove-hosts-blocks") {
-        #[cfg(windows)]
-        if !elevated || machine_install::require_machine_binary(false).is_err() {
-            std::process::exit(1);
-        }
-        std::process::exit(match blocker::remove_hosts_blocks() {
-            Ok(()) => 0,
-            Err(e) => {
-                warn!(error = %e, "Could not take Focuser's block out of the hosts file");
-                1
+        #[cfg(all(windows, not(feature = "desktop")))]
+        std::process::exit(1);
+        #[cfg(any(not(windows), feature = "desktop"))]
+        {
+            #[cfg(windows)]
+            if !elevated || machine_install::require_machine_binary(false).is_err() {
+                std::process::exit(1);
             }
-        });
+            std::process::exit(match blocker::remove_hosts_blocks() {
+                Ok(()) => 0,
+                Err(e) => {
+                    warn!(error = %e, "Could not take Focuser's block out of the hosts file");
+                    1
+                }
+            });
+        }
     }
 
     #[cfg(all(windows, not(feature = "desktop")))]

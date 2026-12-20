@@ -1,7 +1,8 @@
 param(
     [ValidateSet('Prepare', 'Retire', 'Register')] [string] $Operation,
     [Parameter(Mandatory)] [ValidateRange(1, 4294967295)] [uint32] $MaintenancePid,
-    [switch] $NativeRecovery
+    [switch] $NativeRecovery,
+    [switch] $DefineOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -216,16 +217,17 @@ function Set-MachineHostRegistrations([string] $Mode) {
     if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
 }
 
-function Write-NativeHostManifests {
+function Write-NativeHostManifests([string] $Destination = $directory) {
     $native = [IO.Path]::Combine($directory, 'focuser-native.exe')
-    if (-not [IO.File]::Exists($native)) { throw 'The Focuser native messaging host is missing.' }
-    [void] [IO.Directory]::CreateDirectory($manifestDirectory)
+    if (-not [IO.File]::Exists([IO.Path]::Combine($Destination, 'focuser-native.exe'))) { throw 'The Focuser native messaging host is missing.' }
+    $destinationManifests = [IO.Path]::Combine($Destination, 'native-messaging')
+    [void] [IO.Directory]::CreateDirectory($destinationManifests)
     $path = $native.Replace('\', '/')
     $manifest = '{"name":"com.focuser.native","description":"Focuser Native Messaging Host","path":"' +
         $path + '","type":"stdio",'
-    [IO.File]::WriteAllText($chromeManifest,
+    [IO.File]::WriteAllText([IO.Path]::Combine($destinationManifests, 'com.focuser.native.json'),
         $manifest + '"allowed_origins":["chrome-extension://kdkmjbjegdcjdlbciifigfkifookbppg/"]}')
-    [IO.File]::WriteAllText($firefoxManifest,
+    [IO.File]::WriteAllText([IO.Path]::Combine($destinationManifests, 'com.focuser.native.firefox.json'),
         $manifest + '"allowed_extensions":["focuser@focuser-app"]}')
 }
 
@@ -277,6 +279,7 @@ function Suspend-FocuserTasks($Tasks, $Journal, [uint32] $MaintenancePid, [strin
     }
 }
 
+function Invoke-MachineStartup([switch] $PrepareDisabledTasks) {
 # The restart preference survives an interrupted upgrade. This key lives in
 # the installer-owned native HKLM view, not in the legacy profile.
 $journalPath = 'SOFTWARE\FocuserMachine\Startup'
@@ -315,10 +318,10 @@ try {
         Set-MachineHostRegistrations Remove
     } elseif ($Operation -eq 'Register') {
         if ($null -ne $task -or $null -ne $recovery) { throw 'Refusing to overwrite an existing Focuser task.' }
-        if (-not [IO.File]::Exists($installed)) { throw 'Focuser has not been installed.' }
+        if (!$PrepareDisabledTasks -and -not [IO.File]::Exists($installed)) { throw 'Focuser has not been installed.' }
 
         Set-MachineHostRegistrations Check
-        Write-NativeHostManifests
+        if (!$PrepareDisabledTasks) { Write-NativeHostManifests }
         $enableStartup = $journal.GetValue($sid, 1) -eq 1
         $enableRecovery = $journal.GetValue($recoveryPreference, 1) -eq 1
         # Task owner and writers are privileged. The interactive account may
@@ -361,7 +364,7 @@ try {
 
             Set-MachineHostRegistrations Publish
             foreach ($entry in $created) {
-                $enabled = if ($entry.Recovery) { $enableRecovery } else { $enableStartup }
+                $enabled = !$PrepareDisabledTasks -and $(if ($entry.Recovery) { $enableRecovery } else { $enableStartup })
                 if ($enabled) { $entry.Task.Enabled = $true }
                 $descriptor = $entry.Task.GetSecurityDescriptor(5)
                 Assert-ProtectedTaskAcl $sddl $descriptor
@@ -431,3 +434,6 @@ try {
     $journal.Dispose()
     $hklm.Dispose()
 }
+}
+
+if (!$DefineOnly) { Invoke-MachineStartup }

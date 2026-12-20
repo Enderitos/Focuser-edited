@@ -488,13 +488,54 @@ fn enabled_startup_task(scheduler: &Scheduler) -> Result<Option<IRegisteredTask>
     Ok(Some(startup))
 }
 
-/// Called by the authorized machine registration command after both task
-/// definitions and their verification metadata have been published.
-pub(crate) fn start_after_install() -> Result<()> {
-    let scheduler = Scheduler::connect()?;
-    if let Some(startup) = enabled_startup_task(&scheduler)? {
-        request_start(&startup, current_session()?)?;
-    }
+fn setup_recovery_state() -> Result<RecoveryState> {
+    let config = Key::open(HKEY_LOCAL_MACHINE, CONFIG_KEY, false)?
+        .context("Missing recovery configuration")?;
+    let key = Key::open(config.0, STATE_KEY, false)?.context("Missing recovery session")?;
+    key.state(logon_id()?)
+}
+
+fn setup_enrollment() -> Result<Enrollment> {
+    let state = setup_recovery_state()?;
+    ensure!(!state.authorized_exit, "Focuser already authorized Quit");
+    let enrollment = state
+        .enrolled
+        .context("Missing active resident enrollment")?;
+    ensure!(
+        enrollment.session == current_session()?,
+        "Focuser is running in another session"
+    );
+    let process = enrollment
+        .open_process()?
+        .context("The enrolled resident has exited")?;
+    ensure!(process.image()? == crate::machine_install::machine_ui_path()?);
+    ensure!(crate::windows_process_is_elevated(process.0)?);
+    Ok(enrollment)
+}
+
+pub(crate) fn verify_setup_enrollment(pid: u32) -> Result<()> {
+    ensure!(
+        setup_enrollment()?.pid == pid,
+        "Unexpected Focuser resident PID"
+    );
+    Ok(())
+}
+
+pub(crate) fn verify_setup_exit() -> Result<()> {
+    let state = setup_recovery_state()?;
+    ensure!(
+        state.authorized_exit && state.enrolled.is_none(),
+        "Use the resident's lock-aware tray Quit"
+    );
+    Ok(())
+}
+
+pub(crate) fn verify_setup_resident() -> Result<()> {
+    let endpoint = SocketAddrV4::new(Ipv4Addr::LOCALHOST, crate::api::API_PORT);
+    ensure!(
+        status_responds(setup_enrollment()?.pid, endpoint),
+        "The enrolled Focuser resident is not ready"
+    );
     Ok(())
 }
 
