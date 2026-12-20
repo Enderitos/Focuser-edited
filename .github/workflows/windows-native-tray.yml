@@ -10,7 +10,6 @@ permissions:
 
 jobs:
   compile:
-    if: github.ref_name != 'native-win32-watchdog'
     runs-on: windows-2025
     timeout-minutes: 25
     steps:
@@ -47,6 +46,10 @@ jobs:
           cargo test --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-tray --bin focuser-ui platform::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-tray --bin focuser-ui machine_install::tests::
+      - name: Test shared Mindful Unlock protection
+        if: github.ref_name == 'native-win32-watchdog'
+        shell: pwsh
+        run: cargo test --locked --target x86_64-pc-windows-msvc -p focuser-app --lib mindful_unlock
   uninstall:
     if: github.ref_name == 'native-win32-watchdog'
     runs-on: windows-2025
