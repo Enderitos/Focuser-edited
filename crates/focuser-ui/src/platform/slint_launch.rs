@@ -350,20 +350,20 @@ fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
     value.as_ref().encode_wide().chain([0]).collect()
 }
 
-pub(crate) fn run_setup_shortcut_child(exe: &Path, arguments: &str) -> Result<()> {
+pub(crate) fn run_setup_user_child(exe: &Path, arguments: &str) -> Result<()> {
     let child = spawn(exe, arguments, true)?;
     let mut code = 0;
     // SAFETY: The child keeps the process handle live through the wait and exit check.
     unsafe {
         ensure!(
             WaitForSingleObject(child.process.0, 15_000) == WAIT_OBJECT_0,
-            "Timed out updating Focuser shortcuts"
+            "Timed out updating this Windows account"
         );
         GetExitCodeProcess(child.process.0, &mut code)?;
     }
     ensure!(
         code == 0,
-        "Could not update the Focuser shortcuts for this account"
+        "Focuser account maintenance failed (exit {code})"
     );
     Ok(())
 }

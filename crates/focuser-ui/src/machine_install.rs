@@ -3,6 +3,10 @@
 
 use std::{os::windows::process::CommandExt, process::Command};
 
+#[cfg(not(feature = "desktop"))]
+#[path = "uninstall_data.rs"]
+mod uninstall_data;
+
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[cfg(feature = "desktop")]
@@ -75,12 +79,22 @@ fn run_native_setup(image: &std::path::Path) -> anyhow::Result<()> {
     );
     let mut arguments = std::env::args().skip(1);
     let command = arguments.next();
-    if command.as_deref() == Some("--native-user-shortcuts") {
+    if matches!(
+        command.as_deref(),
+        Some("--native-user-shortcuts" | "--native-user-remove-data")
+    ) {
         ensure!(
             !crate::elevation_status()?,
-            "Shortcut setup must run unelevated"
+            "Focuser account maintenance must run unelevated"
         );
         focuser_common::windows_shell::verify_interactive_user()?;
+        if command.as_deref() == Some("--native-user-remove-data") {
+            ensure!(
+                !machine_ui_path()?.try_exists()?,
+                "Focuser is still installed"
+            );
+            return uninstall_data::remove();
+        }
         return run_shortcuts(arguments.next().as_deref());
     }
     ensure!(
@@ -93,6 +107,18 @@ fn run_native_setup(image: &std::path::Path) -> anyhow::Result<()> {
         Some("--native-setup-install") => "Install",
         Some("--native-setup-uninstall") => "Uninstall",
         Some("--native-setup-open") => "Open",
+        Some("--native-setup-clean-user") => {
+            ensure!(
+                !machine_ui_path()?.try_exists()?,
+                "Focuser is still installed"
+            );
+            let action = match arguments.next().as_deref() {
+                Some("shortcuts") => "--native-user-shortcuts remove",
+                Some("data") => "--native-user-remove-data",
+                _ => bail!("Unknown Focuser account cleanup option"),
+            };
+            return crate::platform::slint_launch::run_setup_user_child(image, action);
+        }
         Some("--native-setup-activate") => {
             let allow_cold_start = match arguments.next().as_deref() {
                 Some("resident") => false,
@@ -121,7 +147,7 @@ fn run_native_setup(image: &std::path::Path) -> anyhow::Result<()> {
                 machine_ui_path()?.try_exists()? == (action != "remove"),
                 "The installation changed before shortcuts could be updated"
             );
-            return crate::platform::slint_launch::run_setup_shortcut_child(
+            return crate::platform::slint_launch::run_setup_user_child(
                 image,
                 &format!("--native-user-shortcuts {action}"),
             );
@@ -159,11 +185,17 @@ fn run_native_setup(image: &std::path::Path) -> anyhow::Result<()> {
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
         "Invalid setup build identity digest"
     );
+    let remove_data = match (operation, arguments.next().as_deref()) {
+        ("Uninstall", Some("1")) => "$true",
+        ("Uninstall", Some("0") | None) | ("Install" | "Open", None) => "$false",
+        _ => bail!("Invalid application-data removal option"),
+    };
+    ensure!(arguments.next().is_none(), "Unexpected native setup option");
 
     // Send fixed source through stdin. A command-line script would exceed the
     // Windows length limit. Setup never loads script code from the stage.
     let script = format!(
-        "try {{ & {{\n{}\n{}\nInvoke-NativeSetup '{operation}' '{digest}'\n}} 'Register' {} -NativeRecovery -DefineOnly }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}\nexit 0",
+        "try {{ & {{\n{}\n{}\nInvoke-NativeSetup '{operation}' '{digest}' {remove_data}\n}} 'Register' {} -NativeRecovery -DefineOnly }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}\nexit 0",
         include_str!("../nsis/machine-startup.ps1"),
         include_str!("../nsis/native-upgrade.ps1"),
         std::process::id(),

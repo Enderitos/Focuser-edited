@@ -4,12 +4,18 @@ on:
   push:
     branches: [native-win32-tray-milestone, native-win32-website-management, codex/slint-websites-ci]
   workflow_dispatch:
+    inputs:
+      uninstall_only:
+        description: Run only the native uninstallation regressions
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   compile:
+    if: ${{ !inputs.uninstall_only }}
     runs-on: windows-2025
     timeout-minutes: 25
     steps:
@@ -46,3 +52,24 @@ jobs:
           cargo test --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-tray --bin focuser-ui platform::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-tray --bin focuser-ui machine_install::tests::
+  uninstall:
+    if: ${{ inputs.uninstall_only }}
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: 1.100.1
+          targets: x86_64-pc-windows-msvc
+      - name: Test native removal and account cleanup decisions
+        shell: powershell
+        run: ./crates/focuser-ui/nsis/native-uninstall.test.ps1
+      - name: Test safe application data deletion
+        shell: pwsh
+        run: cargo test --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-tray --bin focuser-ui machine_install::uninstall_data::tests::
+      - name: Test preservation of unrelated hosts entries
+        shell: pwsh
+        run: cargo test --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-tray --bin focuser-ui blocker::tests::uninstall_preserves_unrelated_hosts_entries -- --exact

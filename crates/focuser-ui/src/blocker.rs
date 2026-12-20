@@ -255,7 +255,10 @@ pub fn remove_hosts_blocks() -> Result<(), String> {
     let path = hosts_path().map_err(|err| err.to_string())?;
     let content = std::fs::read_to_string(&path)
         .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
-    let new_content = replace_section(&content, &[]);
+    let new_content = remove_hosts_section(&content)?;
+    if new_content == content {
+        return Ok(());
+    }
     std::fs::write(&path, &new_content).map_err(|e| {
         format!(
             "Cannot write {}: {e}. Run as administrator.",
@@ -671,6 +674,26 @@ fn hosts_path() -> std::io::Result<std::path::PathBuf> {
     }
 }
 
+fn remove_hosts_section(content: &str) -> Result<String, String> {
+    let mut result = String::with_capacity(content.len());
+    let mut in_section = false;
+    for line in content.split_inclusive('\n') {
+        match line.trim() {
+            HOSTS_BEGIN if !in_section => in_section = true,
+            HOSTS_END if in_section => in_section = false,
+            HOSTS_BEGIN | HOSTS_END => {
+                return Err("Focuser's hosts-file markers are mismatched.".into());
+            }
+            _ if !in_section => result.push_str(line),
+            _ => {}
+        }
+    }
+    if in_section {
+        return Err("Focuser's hosts-file block is missing its end marker.".into());
+    }
+    Ok(result)
+}
+
 fn replace_section(content: &str, domains: &[String]) -> String {
     let mut result = String::with_capacity(content.len() + domains.len() * 30);
     let mut in_section = false;
@@ -980,5 +1003,17 @@ mod tests {
         let found = uninstall_attempts(&procs, &mut cleared, |_| Some(line.to_string()));
         assert!(found.is_empty());
         assert!(cleared.contains(&(7, "bash".to_string())));
+    }
+
+    #[test]
+    fn uninstall_preserves_unrelated_hosts_entries() {
+        let hosts = format!(
+            "127.0.0.1 localhost\r\n{HOSTS_BEGIN}\r\n127.0.0.1 blocked.example\r\n{HOSTS_END}\r\n127.0.0.1 local.test"
+        );
+        assert_eq!(
+            remove_hosts_section(&hosts).unwrap(),
+            "127.0.0.1 localhost\r\n127.0.0.1 local.test"
+        );
+        assert!(remove_hosts_section(&format!("{HOSTS_BEGIN}\n127.0.0.1 local.test")).is_err());
     }
 }

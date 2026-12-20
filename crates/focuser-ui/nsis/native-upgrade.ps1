@@ -393,9 +393,10 @@ function Complete-Setup($Record) {
         Remove-CleanTasks
         Set-MachineHostRegistrations Remove
         Assert-NoMachineHosts
+        $hosts = Invoke-SetupProbe '--native-setup-remove-hosts'
+        if (!$hosts.Success) { throw "Could not clear Focuser hosts-file blocks. $($hosts.Reason)" }
         Write-Entry $null
         Assert-Entry $null
-        if (!(Invoke-SetupCheck '--native-setup-remove-hosts')) { throw 'Could not clear Focuser hosts-file blocks.' }
     } else {
         Assert-Inventory $directory $Record.Next
         Assert-Entry $Record.NextEntry
@@ -536,8 +537,8 @@ function Assert-NoMachineHosts {
 }
 
 function Stop-NativeForReplacement($Record) {
-    $manual = $Record.Operation -eq 'Uninstall'
-    if (!$manual -and $Record.WasRunning) {
+    $manual = $false
+    if ($Record.WasRunning) {
         $reply = Invoke-SetupProbe '--native-setup-shutdown' $Record.ResidentPid 25000
         if (!$reply.Success) {
             if ($reply.Reason -cne 'Installed Focuser does not support automatic upgrade shutdown.') {
@@ -559,6 +560,24 @@ function Stop-NativeForReplacement($Record) {
     # A refusal leaves both tasks untouched. The durable authorized exit
     # suppresses crash recovery until both verified tasks can be suspended.
     Suspend-NativeTasks $Record.Tasks
+}
+
+function Complete-NativeUserRemoval([bool] $RemoveData) {
+    if ((Get-SafeItem $directory) -or (Get-SafeItem $journalFile) -or (Get-SafeItem $previous)) {
+        throw 'Machine removal is incomplete. Account cleanup was skipped. See the maintenance details before retrying.'
+    }
+    Write-Output 'Removing Focuser shortcuts for your Windows account.'
+    $shortcuts = Invoke-SetupProbe '--native-setup-clean-user' 'shortcuts' 20000
+    if (!$shortcuts.Success) {
+        throw "Focuser was removed from Windows, but shortcut cleanup failed. Check the Focuser shortcuts in your Start Menu and Desktop and remove any that still target the removed program. Requested data removal was skipped. $($shortcuts.Reason)"
+    }
+    if ($RemoveData) {
+        Write-Output 'Removing Focuser application data for your Windows account.'
+        $data = Invoke-SetupProbe '--native-setup-clean-user' 'data' 20000
+        if (!$data.Success) {
+            throw "Focuser was removed from Windows, but some application data may remain. Close programs using the data and check your Focuser data folder (%APPDATA%\focuser\Focuser\data) for redirected, linked, or inaccessible items. $($data.Reason)"
+        }
+    }
 }
 
 function Invoke-NativeReplacement($Record, [string] $Payload) {
@@ -614,7 +633,7 @@ function Open-InstalledFocuser([string] $IdentityDigest) {
     if (!$reply.Success) { throw "Focuser could not activate its window. $($reply.Reason)" }
 }
 
-function Invoke-NativeSetup([string] $Mode, [string] $IdentityDigest) {
+function Invoke-NativeSetup([string] $Mode, [string] $IdentityDigest, [bool] $RemoveData = $false) {
     $programFiles = [IO.DirectoryInfo] [Environment]::GetFolderPath('ProgramFiles')
     for ($ancestor = $programFiles.Parent; $null -ne $ancestor; $ancestor = $ancestor.Parent) {
         $null = Get-SafeItem $ancestor.FullName 0x500C0040
@@ -646,10 +665,16 @@ function Invoke-NativeSetup([string] $Mode, [string] $IdentityDigest) {
             try { $recovery = Repair-PendingSetup }
             catch { throw "Pending native setup recovery could not be verified. $($_.Exception.Message) $manual" }
             if ($recovery -eq 'RolledBack') { throw 'The prior installation state was restored. Run setup again to retry the requested operation.' }
-            if ($recovery -eq 'Committed') { return }
+            if ($recovery -eq 'Committed') {
+                if ($Mode -eq 'Uninstall') { Complete-NativeUserRemoval $RemoveData }
+                return
+            }
 
             $payload = [IO.Path]::Combine($stage, 'payload')
             $record = New-SetupRecord $Mode
+            if ($Mode -eq 'Uninstall' -and (Get-Digest ([IO.Path]::Combine($directory, $identityFile))) -cne $IdentityDigest) {
+                throw 'The installed Focuser build changed. Start removal again from Windows Settings.'
+            }
             if ($Mode -eq 'Install') {
                 $null = Get-ProtectedDirectory $payload
                 $identityPath = [IO.Path]::Combine($payload, $identityFile)
@@ -678,9 +703,11 @@ function Invoke-NativeSetup([string] $Mode, [string] $IdentityDigest) {
                 $failure = $_.Exception.Message
                 try { $recovery = Repair-PendingSetup }
                 catch { throw "Setup stopped: $failure Recovery could not be verified: $($_.Exception.Message) $manual" }
-                if ($recovery -eq 'Committed') { return }
-                throw "Setup stopped: $failure The prior installation state was restored and verified."
+                if ($recovery -ne 'Committed') {
+                    throw "Setup stopped: $failure The prior installation state was restored and verified."
+                }
             }
+            if ($Mode -eq 'Uninstall') { Complete-NativeUserRemoval $RemoveData }
         } finally { $machineRegistry.Dispose() }
     } finally { $lock.Dispose() }
 }

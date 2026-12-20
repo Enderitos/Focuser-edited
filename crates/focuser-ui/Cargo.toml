@@ -18,6 +18,7 @@ native-tray = [
     "windows/Win32_System_JobObjects",
     "windows/Win32_System_TaskScheduler",
     "windows/Win32_System_Pipes",
+    "windows/Win32_Storage_FileSystem",
 ]
 
 native-slint = [

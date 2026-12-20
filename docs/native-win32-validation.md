@@ -61,6 +61,7 @@ Pending manual Windows testing will substitute for the strict automated schedule
 Mandatory personal Windows live validation passed for application source
 [cd8c7e794ae2a1ed952ded1ce65d3096651ce20f](https://github.com/Enderitos/Focuser-edited/commit/cd8c7e794ae2a1ed952ded1ce65d3096651ce20f).
 The user confirmed that in-place upgrades and automatic authorized maintenance shutdown passed.
+
 ## Stage 2 native installer
 
 The user reported that source [62ced117](https://github.com/Enderitos/Focuser-edited/commit/62ced117469b50c6fc5ba61f2a64fd75f84ae2ab)
@@ -68,7 +69,17 @@ installed successfully on Windows, but **Open Focuser** showed the finish-page l
 The Start Menu shortcut opened Focuser, the tray opened the modern Slint UI, and website blocking worked.
 The finish page discarded its helper's diagnostic when it closed the progress page, so the exact Windows error from this run is unavailable.
 The revised completion path uses the Start Menu launch's verified resident activation request and displays helper errors.
-The revised finish-page behavior awaits live Windows verification.
+The user confirmed that Stage 2 application source
+[0548de954402493bd46efb468099109255d904ff](https://github.com/Enderitos/Focuser-edited/commit/0548de954402493bd46efb468099109255d904ff)
+passed personal Windows live validation.
+
+## Stage 3 native uninstaller
+
+The confirmation page keeps application data by default. Unattended removal uses
+`uninstall.exe /S`. To also remove application data for the installation account, use
+`uninstall.exe /S /REMOVEAPPDATA=1` in that account's interactive Windows session.
+The command requires administrator privileges and returns a nonzero exit code if
+removal cannot complete.
 
 ## Distribution hold
 

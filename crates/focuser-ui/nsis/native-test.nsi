@@ -9,11 +9,13 @@ ShowUninstDetails show
 CRCCheck force
 
 !include "LogicLib.nsh"
+!include "FileFunc.nsh"
 !include "x64.nsh"
 !include "MUI2.nsh"
 !include "nsDialogs.nsh"
 !define NATIVE_UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\FocuserNativePrototype"
 !define MUI_ICON "..\icons\icon.ico"
+!define MUI_UNICON "${MUI_ICON}"
 !define MAINBINARYSRCPATH "${PAYLOAD}\focuser-ui.exe"
 
 Var SetupRoot
@@ -22,6 +24,10 @@ Var SetupTitle
 Var VersionSummary
 Var DesktopChoice
 Var DesktopCheckbox
+Var RemoveDataChoice
+Var RemoveDataCheckbox
+Var RemovalSucceeded
+Var RemovalSummary
 
 ; Check Program Files before creating anything, then check the setup tree
 ; before extracting elevated code. Never invoke anything from user temp.
@@ -33,9 +39,8 @@ Var DesktopCheckbox
   nsExec::ExecToLog `"$1" -NoP -NonI -C "$$ErrorActionPreference='Stop';$$t=@('S-1-5-18','S-1-5-32-544','S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464');$$s=[Security.Principal.SecurityIdentifier];function v($$f,$$m){if($$f.Attributes-band 1024){throw 'Reparse point'};$$a=$$f.GetAccessControl();if($$a.GetOwner($$s).Value-notin $$t){throw 'Unsafe owner'};foreach($$r in $$a.GetAccessRules(1,1,$$s)){if($$r.AccessControlType-eq 0-and !($$r.PropagationFlags-band 2)-and ($$r.FileSystemRights-band $$m)-and $$r.IdentityReference.Value-notin $$t){throw 'Unsafe ACL'}}};function walk($$d){v $$d 0x500D0156;if($$d-is [IO.DirectoryInfo]){foreach($$f in $$d.GetFileSystemInfos()){walk $$f}}};$$p=[IO.DirectoryInfo][Environment]::GetFolderPath('ProgramFiles');for($$a=$$p.Parent;$$null-ne $$a;$$a=$$a.Parent){v $$a 0x500C0040};v $$p 0x500D0156;if(${IncludeWorkspace}){walk ([IO.DirectoryInfo]::new($$p.FullName+'\Focuser Machine Setup'))}"`
   Pop $0
   ${If} $0 != 0
-    MessageBox MB_ICONSTOP "Focuser could not verify the protected Program Files setup directory. See setup details."
-    SetErrorLevel 1
-    Abort
+    DetailPrint "Could not verify the protected Program Files setup directory."
+    Goto failed
   ${EndIf}
 !macroend
 
@@ -72,12 +77,6 @@ Var DesktopCheckbox
   ${EndIf}
 !macroend
 
-!macro AskForQuit
-  IfSilent +3
-  MessageBox MB_OKCANCEL|MB_ICONINFORMATION "If Focuser is running, select OK and then use Quit from its tray menu. If a browser or Focuser CLI command holds the installation, close it. Setup will wait up to 90 seconds." IDOK +2
-  Abort
-!macroend
-
 Page custom SetupOptions SetupOptionsLeave
 !define MUI_PAGE_HEADER_TEXT "$SetupTitle"
 !define MUI_PAGE_HEADER_SUBTEXT "Verify, install and configure Focuser."
@@ -89,8 +88,15 @@ Page custom SetupOptions SetupOptionsLeave
 !define MUI_FINISHPAGE_RUN_TEXT "Open Focuser"
 !define MUI_FINISHPAGE_RUN_FUNCTION OpenFocuser
 !insertmacro MUI_PAGE_FINISH
-UninstPage uninstConfirm
-UninstPage instfiles
+UninstPage custom un.RemoveOptions un.RemoveOptionsLeave
+!define MUI_PAGE_HEADER_TEXT "Removing Focuser"
+!define MUI_PAGE_HEADER_SUBTEXT "Remove Focuser and its Windows integration."
+!insertmacro MUI_UNPAGE_INSTFILES
+!define MUI_UNWELCOMEFINISHPAGE_BITMAP "setup-brand.bmp"
+!define MUI_FINISHPAGE_TITLE "Focuser removal complete"
+!define MUI_FINISHPAGE_TEXT "$RemovalSummary$\r$\n$\r$\nYour browser extensions are still installed. You can remove them from your browser's extensions page."
+!define MUI_PAGE_CUSTOMFUNCTION_PRE un.ShowRemovalCompletion
+!insertmacro MUI_UNPAGE_FINISH
 !insertmacro MUI_LANGUAGE "English"
 
 Function SetupOptions
@@ -168,6 +174,47 @@ FunctionEnd
 Function un.onInit
   ${IfNot} ${RunningX64}
   ${OrIf} $INSTDIR != "$PROGRAMFILES64\Focuser Machine"
+    MessageBox MB_ICONSTOP "Open Focuser from Settings > Apps > Installed apps to uninstall it from the protected Program Files location." /SD IDOK
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+  StrCpy $RemoveDataChoice ${BST_UNCHECKED}
+  IfSilent 0 done
+  ${un.GetParameters} $0
+  ; Match an entire, unquoted option. Only an explicit silent opt-in erases data.
+  ${un.GetOptionsS} " $0 " " /REMOVEAPPDATA=1 " $1
+  IfErrors done
+  StrCpy $RemoveDataChoice ${BST_CHECKED}
+  done:
+FunctionEnd
+
+Function un.RemoveOptions
+  !insertmacro MUI_HEADER_TEXT "Uninstall Focuser" "Choose whether to keep your application data."
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    MessageBox MB_ICONSTOP "Focuser could not show removal options. Close the uninstaller and try again."
+    SetErrorLevel 1
+    Quit
+  ${EndIf}
+  ${NSD_CreateLabel} 0 0 100% 27u "Focuser and its Windows integration will be removed. Your browser extensions will stay installed."
+  Pop $0
+  ${NSD_CreateLabel} 0 29u 100% 28u "If Focuser is protected by an active lock, wait for the lock to end or unlock Focuser before uninstalling."
+  Pop $0
+  ${NSD_CreateCheckbox} 0 62u 100% 13u "Also remove my application &data"
+  Pop $RemoveDataCheckbox
+  ${NSD_SetState} $RemoveDataCheckbox $RemoveDataChoice
+  ${NSD_CreateLabel} 0 80u 100% 41u "This permanently removes saved block lists, schedules, allowances, Intentional Override settings, statistics, and preferences for this Windows account. Leave the box unchecked to keep your data."
+  Pop $0
+  nsDialogs::Show
+FunctionEnd
+
+Function un.RemoveOptionsLeave
+  ${NSD_GetState} $RemoveDataCheckbox $RemoveDataChoice
+FunctionEnd
+
+Function un.ShowRemovalCompletion
+  ${If} $RemovalSucceeded != 1
     Abort
   ${EndIf}
 FunctionEnd
@@ -208,24 +255,27 @@ Section "Focuser"
 SectionEnd
 
 Section "Uninstall"
-  !insertmacro AskForQuit
+  DetailPrint "Verifying the protected setup workspace"
   !insertmacro CreateSetupStage
-  !insertmacro RunSetup "uninstall"
-  IfFileExists "$INSTDIR\focuser-ui.exe" skip_shortcuts
-  nsExec::ExecToLog '"$SetupStage\focuser-setup.exe" --native-setup-shortcuts remove'
+  SetOutPath "$WINDIR\System32"
+  nsExec::ExecToLog '"$SetupStage\focuser-setup.exe" --native-setup-uninstall "${IDENTITY_SHA256}" $RemoveDataChoice'
   Pop $0
   ${If} $0 != 0
-    DetailPrint "Could not remove Focuser shortcuts from your Windows account."
+    Goto failed
   ${EndIf}
-  skip_shortcuts:
   RMDir /r "$SetupStage"
+  StrCpy $RemovalSucceeded 1
+  StrCpy $RemovalSummary "Focuser was removed. Your application data was kept."
+  ${If} $RemoveDataChoice == ${BST_CHECKED}
+    StrCpy $RemovalSummary "Focuser and your application data were removed."
+  ${EndIf}
   Goto done
   failed:
     ${If} $SetupStage != ""
       SetOutPath "$WINDIR\System32"
       RMDir /r "$SetupStage"
     ${EndIf}
-    MessageBox MB_ICONSTOP "Focuser uninstall stopped. See setup details for the cause and any recovery instructions."
+    MessageBox MB_ICONSTOP "Focuser could not finish removal. Open Show details for the cause and recovery instructions." /SD IDOK
     SetErrorLevel 1
     Abort
   done:
