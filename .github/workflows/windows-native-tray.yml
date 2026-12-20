@@ -2,7 +2,7 @@ name: Windows native tray milestone
 
 on:
   push:
-    branches: [native-win32-tray-milestone, native-win32-website-management, codex/slint-websites-ci]
+    branches: [native-win32-tray-milestone, native-win32-website-management, codex/slint-websites-ci, native-win32-watchdog]
   workflow_dispatch:
 
 permissions:
