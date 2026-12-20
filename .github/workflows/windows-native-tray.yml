@@ -64,7 +64,8 @@ jobs:
         run: ./crates/focuser-ui/nsis/native-uninstall.test.ps1
       - name: Test safe application data deletion
         shell: pwsh
-        run: cargo test --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-tray --bin focuser-ui machine_install::uninstall_data::tests::
+        run: |
+          cargo test --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-tray --bin focuser-ui machine_install::uninstall_data::tests::
       - name: Test preservation of unrelated hosts entries
         shell: pwsh
         run: cargo test --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-tray --bin focuser-ui blocker::tests::uninstall_preserves_unrelated_hosts_entries -- --exact
