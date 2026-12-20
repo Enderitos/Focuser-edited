@@ -269,7 +269,8 @@ if ($ExerciseRecovery) {
         @{ Mode = 'nonzero'; Expected = '00000025'; Launches = 2 },
         @{ Mode = 'abort'; Expected = 'C0000409'; Launches = 2 },
         @{ Mode = 'end-task'; Launches = 2 },
-        @{ Mode = 'absent'; Expected = '00041303'; Launches = 0 }
+        @{ Mode = 'absent'; Expected = '00041303'; Launches = 0 },
+        @{ Mode = 'install'; Expected = '00041303'; Launches = 1 }
     )
     $names = @()
     try {
@@ -280,17 +281,22 @@ if ($ExerciseRecovery) {
             $probe = $scheduler.NewTask(0)
             $probe.Principal.UserId = $sid
             $probe.Principal.LogonType = 3
-            $probe.Principal.RunLevel = 0
+            $probe.Principal.RunLevel = if ($case.Mode -eq 'install') { 1 } else { 0 }
             $probe.Settings.MultipleInstances = 2
             Set-StartupBatterySettings $probe.Settings
-            $trigger = $probe.Triggers.Create(1)
-            $boundary = if ($case.Mode -eq 'absent') { $start.AddHours(1) } else { $start }
-            $trigger.StartBoundary = $boundary.ToString("yyyy-MM-dd'T'HH:mm:ss")
+            if ($case.Mode -eq 'install') {
+                $trigger = $probe.Triggers.Create(9)
+                $trigger.UserId = $sid
+            } else {
+                $trigger = $probe.Triggers.Create(1)
+                $boundary = if ($case.Mode -eq 'absent') { $start.AddHours(1) } else { $start }
+                $trigger.StartBoundary = $boundary.ToString("yyyy-MM-dd'T'HH:mm:ss")
+            }
             $case.Name = "$prefix-$($case.Mode)"
             $case.Marker = Join-Path $directory "$($case.Mode).log"
             $action = $probe.Actions.Create(0)
             $action.Path = $executable
-            $mode = if ($case.Mode -eq 'absent') { 'clean' } else { $case.Mode }
+            $mode = if ($case.Mode -in 'absent', 'install') { 'clean' } else { $case.Mode }
             $action.Arguments = '{0} "{1}"' -f $mode, $case.Marker
             $null = $root.RegisterTaskDefinition($case.Name, $probe, 2, $sid, $null, 3, $null)
             $names += $case.Name
@@ -306,7 +312,7 @@ if ($ExerciseRecovery) {
                     $launches = $records.Count
                     if ($launches -eq 1) { $case.Session = ($records[0] -split ' ')[1] }
                 }
-                $initialLaunches = if ($case.Mode -eq 'absent') { 0 } else { 1 }
+                $initialLaunches = if ($case.Mode -in 'absent', 'install') { 0 } else { 1 }
                 if ($case.Mode -eq 'end-task' -and $launches -eq 1) {
                     $identity = $records[0] -split ' '
                     if (!$case.Terminated) {
@@ -335,7 +341,7 @@ if ($ExerciseRecovery) {
 
         # Exercise the production process identity, recovery policy and RunEx.
         # Scoped fixture names only exist in the test build.
-        $sessions = @($cases | Where-Object { $_.Mode -ne 'absent' } | ForEach-Object { $_.Session } | Sort-Object -Unique)
+        $sessions = @($cases | Where-Object { $_.Mode -notin 'absent', 'install' } | ForEach-Object { $_.Session } | Sort-Object -Unique)
         if ($sessions.Count -ne 1 -or $sessions[0] -notmatch '^[1-9][0-9]*$') {
             throw 'Recovery probes did not start in the same interactive Windows session.'
         }

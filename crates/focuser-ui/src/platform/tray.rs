@@ -85,6 +85,13 @@ fn post_worker_message(message: u32) {
 }
 
 pub fn run(elevated: bool) -> anyhow::Result<()> {
+    use super::startup_recovery;
+    if std::env::args().nth(1).as_deref() == Some(startup_recovery::CONSENT_ARG) {
+        anyhow::ensure!(elevated, "Focuser recovery requires administrator consent");
+        // UAC can accept credentials for another account. Recovery and the
+        // resident's profile data must stay with the signed-in desktop user.
+        focuser_common::windows_shell::verify_interactive_user()?;
+    }
     if elevated {
         machine_install::require_machine_binary(false)?;
     }
@@ -95,11 +102,17 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let Some(listener) = super::instance::bind_api(login, elevated)? else {
+    let listener = super::instance::bind_api(login, elevated)?;
+    let Some(listener) = finish_direct_start(
+        listener,
+        || Ok(!login && !elevated && startup_recovery::direct_launch_needs_consent()?),
+        startup_recovery::request_direct_launch_consent,
+    )?
+    else {
         return Ok(());
     };
     if elevated {
-        super::startup_recovery::note_start(login);
+        startup_recovery::note_start(login);
     }
     let state = crate::open_app_state()?;
     if elevated {
@@ -173,6 +186,25 @@ pub(super) fn window_icon(instance: HINSTANCE) -> windows::core::Result<HICON> {
     // SAFETY: Resource 1 is embedded in this executable. LR_SHARED makes the
     // handle system-owned and available for each class throughout its lifetime.
     unsafe { LoadIconW(instance, windows::core::PCWSTR(1usize as *const u16)) }
+}
+
+fn finish_direct_start(
+    listener: Option<std::net::TcpListener>,
+    needs_consent: impl FnOnce() -> anyhow::Result<bool>,
+    request_consent: impl FnOnce() -> anyhow::Result<()>,
+) -> anyhow::Result<Option<std::net::TcpListener>> {
+    let Some(listener) = listener else {
+        // The existing instance already acknowledged startup or activation.
+        return Ok(None);
+    };
+    if needs_consent()? {
+        // The new resident must acquire the same single-instance listener.
+        // If consent is declined, leave the desktop stopped.
+        drop(listener);
+        request_consent()?;
+        return Ok(None);
+    }
+    Ok(Some(listener))
 }
 
 fn create_tray_window(instance: HINSTANCE) -> anyhow::Result<HWND> {
@@ -821,6 +853,40 @@ mod tests {
             tray.apply(&mut icon, None),
             (NOTIFY_ICON_DATA_FLAGS::default(), None)
         );
+    }
+
+    #[test]
+    fn only_a_cold_start_that_needs_consent_releases_the_listener_for_handoff() -> anyhow::Result<()>
+    {
+        use std::net::TcpListener;
+
+        assert!(
+            finish_direct_start(
+                None,
+                || panic!("existing instance"),
+                || panic!("unexpected prompt")
+            )?
+            .is_none()
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let listener =
+            finish_direct_start(Some(listener), || Ok(false), || panic!("unexpected prompt"))?
+                .expect("keep the ordinary listener when consent is unnecessary");
+        assert_eq!(listener.local_addr()?, address);
+        assert!(
+            finish_direct_start(
+                Some(listener),
+                || Ok(true),
+                || {
+                    let _replacement = TcpListener::bind(address)?;
+                    Ok(())
+                }
+            )?
+            .is_none()
+        );
+        Ok(())
     }
 
     fn verify_window(hwnd: HWND, owner: HWND, branded: HICON) {

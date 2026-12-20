@@ -461,6 +461,99 @@ impl Scheduler {
     }
 }
 
+/// Consult only the machine-owned task definitions. An administrator can
+/// disable either task to pause recovery, including at install time.
+fn enabled_startup_task(scheduler: &Scheduler) -> Result<Option<IRegisteredTask>> {
+    let Some(config) = Key::open(HKEY_LOCAL_MACHINE, CONFIG_KEY, false)? else {
+        return Ok(None);
+    };
+    let Some(startup) =
+        scheduler.verified_task(&config, STARTUP, w!("RecoveryStartupAcl"), "--autostart")?
+    else {
+        return Ok(None);
+    };
+    let Some(recovery) = scheduler.verified_task(
+        &config,
+        RECOVERY,
+        w!("RecoveryCheckAcl"),
+        "--recovery-check",
+    )?
+    else {
+        return Ok(None);
+    };
+    // SAFETY: Both tasks belong to the connected COM apartment.
+    if !unsafe { startup.Enabled()? }.as_bool() || !unsafe { recovery.Enabled()? }.as_bool() {
+        return Ok(None);
+    }
+    Ok(Some(startup))
+}
+
+/// Called by the authorized machine registration command after both task
+/// definitions and their verification metadata have been published.
+pub(crate) fn start_after_install() -> Result<()> {
+    let scheduler = Scheduler::connect()?;
+    if let Some(startup) = enabled_startup_task(&scheduler)? {
+        request_start(&startup, current_session()?)?;
+    }
+    Ok(())
+}
+
+pub(super) const CONSENT_ARG: &str = "--recovery-consent";
+
+pub(super) fn direct_launch_needs_consent() -> Result<bool> {
+    if std::env::current_exe()? != crate::machine_install::machine_ui_path()? {
+        return Ok(false);
+    }
+    let scheduler = Scheduler::connect()?;
+    Ok(enabled_startup_task(&scheduler)?.is_some())
+}
+
+pub(super) fn request_direct_launch_consent() -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::{
+        Foundation::ERROR_CANCELLED,
+        UI::{
+            Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW},
+            WindowsAndMessaging::SW_SHOWNORMAL,
+        },
+    };
+
+    // ShellExecuteEx can use COM shell extensions. Balance initialization on
+    // this thread and use an absolute, machine-owned path with one fixed option.
+    let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    if init != RPC_E_CHANGED_MODE {
+        init.ok()?;
+    }
+    let _apartment = ComApartment(init.is_ok());
+    crate::machine_install::require_machine_binary(false)?;
+    let installed = crate::machine_install::machine_ui_path()?;
+    let wide = |value: &std::ffi::OsStr| value.encode_wide().chain([0]).collect::<Vec<_>>();
+    let image = wide(installed.as_os_str());
+    let directory = wide(
+        installed
+            .parent()
+            .context("missing Focuser installation directory")?
+            .as_os_str(),
+    );
+    let argument = wide(CONSENT_ARG.as_ref());
+    let mut request = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(image.as_ptr()),
+        lpParameters: PCWSTR(argument.as_ptr()),
+        lpDirectory: PCWSTR(directory.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: All strings and the request live through the synchronous call.
+    match unsafe { ShellExecuteExW(&mut request) } {
+        Ok(()) => Ok(()),
+        Err(error) if error.code() == ERROR_CANCELLED.to_hresult() => Ok(()),
+        Err(error) => Err(error).context("Could not request administrator consent for Focuser"),
+    }
+}
+
 fn mark_start(scheduled: bool) -> Result<()> {
     let Some(config) = Key::open(HKEY_LOCAL_MACHINE, CONFIG_KEY, true)? else {
         return Ok(());
@@ -810,13 +903,18 @@ mod tests {
         let session = std::env::var("FOCUSER_CI_RECOVERY_SESSION_ID")?.parse()?;
         let directory = std::env::temp_dir().join(&prefix);
         let scheduler = Scheduler::connect()?;
-        for mode in ["nonzero", "abort", "end-task", "clean", "absent"] {
+        for mode in ["nonzero", "abort", "end-task", "clean", "absent", "install"] {
             let task = scheduler
                 .task(&format!("{prefix}-{mode}"))?
                 .context("missing recovery fixture")?;
             let marker = directory.join(format!("{mode}.log"));
-            if mode == "absent" {
+            if matches!(mode, "absent" | "install") {
                 assert!(!marker.exists());
+                if mode == "install" {
+                    // The installer requests the same verified task action
+                    // before any logon trigger or recovery enrollment exists.
+                    request_start(&task, session)?;
+                }
                 continue;
             }
             let text = std::fs::read_to_string(marker)?;

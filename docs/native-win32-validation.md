@@ -40,6 +40,12 @@ Before approving a watchdog Slint build for packaging, record a passing strict r
 
 The scheduled test must authenticate the unelevated child, show its Websites window, and observe a normal close. Keep the source SHA and the test output as approval evidence.
 
+### Initial recovery enrollment
+
+Machine setup requests the verified startup task immediately when both startup and recovery are enabled. A cold launch of the installed executable from Explorer requests Administrator consent under the same condition. Accept consent using the signed-in user's account to start the resident. Existing-instance activation remains prompt-free. The Slint window process still runs unelevated.
+
+Check enrollment before testing recovery. The scheduled task's successful last result confirms that its checker ran. The recovery panel's status and the listener PID help confirm which resident is enrolled.
+
 ### Identify the resident when checking recovery
 
 With Slint open, the resident and the window child both use `focuser-ui.exe`. Task Manager's Processes tab can act on the visible window. To test recovery from an unexpected resident exit on an isolated test machine, record the PID that owns the `127.0.0.1:17549` listener and use that PID in Task Manager's Details tab. Verify that a new resident PID owns the listener after the watchdog runs. Closing or ending just the child should leave the original resident PID listening.

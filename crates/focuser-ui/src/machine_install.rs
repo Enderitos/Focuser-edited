@@ -50,6 +50,14 @@ pub(crate) fn run(operation: &str) -> Result<(), String> {
             String::from_utf8_lossy(&result.stderr).trim()
         ));
     }
+    #[cfg(not(feature = "desktop"))]
+    if operation == "Register"
+        && let Err(error) = crate::platform::startup_recovery::start_after_install()
+    {
+        // Registration has already committed. Keep the installation valid if
+        // the scheduler cannot immediately start the desktop.
+        eprintln!("The protected startup task was registered but could not be started: {error:#}");
+    }
     Ok(())
 }
 
