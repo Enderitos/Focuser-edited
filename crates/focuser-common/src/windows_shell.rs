@@ -1,4 +1,4 @@
-//! Delegate browser launches to the existing interactive shell.
+//! Delegate application launches to the existing interactive shell.
 
 use std::ffi::c_void;
 use std::io;
@@ -179,7 +179,7 @@ pub fn open_as_interactive_user(executable: &str, argument: &str) -> io::Result<
     let (dispatch, hwnd) = shell().map_err(io::Error::other)?;
     verify_shell(hwnd)?;
     // SAFETY: this automation object belongs to the verified interactive
-    // shell. Callers supply a validated browser and a single fixed URL.
+    // shell. The BSTR and VARIANT values remain live through the call.
     unsafe {
         dispatch.ShellExecute(
             &BSTR::from(executable),

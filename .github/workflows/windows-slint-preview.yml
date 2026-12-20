@@ -63,6 +63,9 @@ jobs:
       - name: Test native NSIS upgrade safety
         shell: powershell
         run: ./crates/focuser-ui/nsis/native-upgrade.test.ps1
+      - name: Test installer shortcuts and completion
+        shell: powershell
+        run: ./crates/focuser-ui/nsis/native-setup-experience.test.ps1
       - name: Check scheduled Slint runtime validation and report hosted shell limits
         shell: powershell
         run: ./crates/focuser-ui/nsis/slint-scheduled.test.ps1 -ReportHostedShellLimitation

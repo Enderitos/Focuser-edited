@@ -26,7 +26,8 @@ function Assert-Rejected([scriptblock] $Operation, [string] $Reason) {
 
 $sid = 'S-1-5-21-100-200-300-1001'
 $trusted = @($sid, 'S-1-5-18', 'S-1-5-32-544')
-$uninstallName = 'Focuser Machine (Native Prototype)'
+$uninstallName = 'Focuser'
+$legacyUninstallName = 'Focuser Machine (Native Prototype)'
 $taskName = 'Focuser'
 $recoveryTaskName = 'Focuser Recovery'
 $identityFile = 'build-identity.json'
@@ -86,6 +87,9 @@ try {
     $null = [IO.Directory]::CreateDirectory($fixture)
     New-Build $directory '' '' 'baseline'
     Assert-NativeEntry (New-Entry '') $null
+    $legacyEntry = New-Entry ''
+    $legacyEntry.DisplayName = $legacyUninstallName
+    Assert-NativeEntry $legacyEntry $null
     $baselineFiles = Get-Inventory $directory -Baseline
     if ($baselineFiles.Count -ne 6) { throw 'Wrong baseline file inventory.' }
     $badEntry = New-Entry ''

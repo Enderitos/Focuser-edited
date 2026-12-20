@@ -73,16 +73,59 @@ fn run_native_setup(image: &std::path::Path) -> anyhow::Result<()> {
         is_setup_helper(image)?,
         "Focuser setup payload is not installed"
     );
+    let mut arguments = std::env::args().skip(1);
+    let command = arguments.next();
+    if command.as_deref() == Some("--native-user-shortcuts") {
+        ensure!(
+            !crate::elevation_status()?,
+            "Shortcut setup must run unelevated"
+        );
+        focuser_common::windows_shell::verify_interactive_user()?;
+        return run_shortcuts(arguments.next().as_deref());
+    }
     ensure!(
         crate::elevation_status()?,
         "Focuser setup requires administrator privileges"
     );
     focuser_common::windows_shell::verify_interactive_user()?;
 
-    let mut arguments = std::env::args().skip(1);
-    let operation = match arguments.next().as_deref() {
+    let operation = match command.as_deref() {
         Some("--native-setup-install") => "Install",
         Some("--native-setup-uninstall") => "Uninstall",
+        Some("--native-setup-open") => "Open",
+        Some("--native-setup-open-shell") => {
+            let installed = machine_ui_path()?;
+            let application = installed
+                .to_str()
+                .context("Invalid Focuser application path")?;
+            return focuser_common::windows_shell::open_as_interactive_user(application, "")
+                .context("Could not open Focuser through the interactive Windows shell");
+        }
+        Some("--native-setup-shortcuts") => {
+            use std::os::windows::fs::OpenOptionsExt;
+
+            let action = arguments.next();
+            let action = shortcut_action(action.as_deref())?;
+            let workspace = image
+                .parent()
+                .and_then(std::path::Path::parent)
+                .context("Missing Focuser setup workspace")?;
+            // Setup already created this lock. Keep replacement and uninstall from
+            // racing the shortcut change while the unelevated child is running.
+            let _lock = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(workspace.join("operation.lock"))
+                .context("Another Focuser setup operation may be in progress")?;
+            ensure!(
+                machine_ui_path()?.try_exists()? == (action != "remove"),
+                "The installation changed before shortcuts could be updated"
+            );
+            return crate::platform::slint_launch::run_setup_shortcut_child(
+                image,
+                &format!("--native-user-shortcuts {action}"),
+            );
+        }
         Some("--native-setup-enrolled") => {
             let pid = arguments.next().context("missing resident PID")?.parse()?;
             return crate::platform::startup_recovery::verify_setup_enrollment(pid);
@@ -150,6 +193,33 @@ fn run_native_setup(image: &std::path::Path) -> anyhow::Result<()> {
         status.success(),
         "Native setup failed ({status}). See details above."
     );
+    Ok(())
+}
+
+#[cfg(not(feature = "desktop"))]
+fn shortcut_action(argument: Option<&str>) -> anyhow::Result<&'static str> {
+    match argument {
+        Some("0") => Ok("0"),
+        Some("1") => Ok("1"),
+        Some("remove") => Ok("remove"),
+        _ => anyhow::bail!("Unknown setup shortcut option"),
+    }
+}
+
+#[cfg(not(feature = "desktop"))]
+fn run_shortcuts(argument: Option<&str>) -> anyhow::Result<()> {
+    let action = shortcut_action(argument)?;
+    let system = focuser_common::windows_paths::system_directory()?;
+    let script = format!(
+        "& {{ {}\n}} '{action}'",
+        include_str!("../nsis/native-shortcuts.ps1")
+    );
+    let status = Command::new(system.join(r"WindowsPowerShell\v1.0\powershell.exe"))
+        .creation_flags(CREATE_NO_WINDOW)
+        .current_dir(&system)
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .status()?;
+    anyhow::ensure!(status.success(), "Focuser shortcut setup failed");
     Ok(())
 }
 

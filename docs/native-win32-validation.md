@@ -56,6 +56,13 @@ Experimental packaging of `d2e79f8e4075701cc4c1500fb05135f18706d5d2` is approved
 
 Pending manual Windows testing will substitute for the strict automated scheduled-launch test at this milestone. Record the result for this exact source on isolated Windows with Defender enabled and an unelevated interactive shell. Check that the scheduled owner opens modern Websites in an unelevated child and that the window closes normally. This exception applies only to this source and personal validation.
 
+## Stage 1 native installer
+
+Mandatory personal Windows live validation passed for application source
+[cd8c7e794ae2a1ed952ded1ce65d3096651ce20f](https://github.com/Enderitos/Focuser-edited/commit/cd8c7e794ae2a1ed952ded1ce65d3096651ce20f).
+The user confirmed that in-place upgrades and automatic authorized maintenance shutdown passed.
+Stage 2 installer experience and completion launch require their own Windows validation.
+
 ## Distribution hold
 
 Zen Browser blocked the GitHub Actions ZIP from commit `c8e5494` twice with a malware download warning. Windows Defender showed no new detection in the reported test. The browser's underlying reason and any specific flagged payload remain unresolved. The investigation is paused and that artifact remains on hold.

@@ -1,7 +1,8 @@
 # Loaded as fixed source by the native NSIS maintenance entry point. All
 # installation state lives in the 64-bit machine registry or Program Files.
 $uninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\FocuserNativePrototype'
-$uninstallName = 'Focuser Machine (Native Prototype)'
+$uninstallName = 'Focuser'
+$legacyUninstallName = 'Focuser Machine (Native Prototype)'
 $identityFile = 'build-identity.json'
 $instanceFile = 'install-instance'
 $binaries = @('focuser-ui.exe', 'focuser-native.exe', 'focuser-cli.exe')
@@ -158,7 +159,7 @@ function Assert-Entry($Expected) {
 }
 
 function Assert-NativeEntry($Entry, $Identity) {
-    if ($null -eq $Entry -or $Entry.DisplayName -cne $uninstallName -or
+    if ($null -eq $Entry -or $Entry.DisplayName -cnotin $uninstallName, $legacyUninstallName -or
         $Entry.InstallLocation -ine $directory -or $Entry.UninstallString -ine ('"' + $directory + '\uninstall.exe"') -or
         $Entry.NoModify -ne 1 -or $Entry.NoRepair -ne 1) {
         throw 'The Apps & Features entry does not identify the expected native Focuser installation.'
@@ -562,8 +563,10 @@ function Stop-NativeForReplacement($Record) {
 
 function Invoke-NativeReplacement($Record, [string] $Payload) {
     if ($Record.Clean) {
+        Write-Output 'Preparing machine-wide browser integration and account startup.'
         Invoke-MachineStartup -PrepareDisabledTasks
     } else {
+        Write-Output 'Waiting for authorized Focuser maintenance shutdown.'
         Stop-NativeForReplacement $Record
         Assert-TasksQuiesced $Record.Tasks
         Assert-Entry $Record.PriorEntry
@@ -580,6 +583,7 @@ function Invoke-NativeReplacement($Record, [string] $Payload) {
         $Record.UninstallCommitted = $true
         Save-SetupJournal $Record
     } else {
+        Write-Output 'Installing and verifying program files.'
         Write-Entry $Record.NextEntry
         Assert-Entry $Record.NextEntry
         Assert-RegisteredHosts
@@ -589,6 +593,21 @@ function Invoke-NativeReplacement($Record, [string] $Payload) {
         # once the journal's unique marker is at the live path.
         [IO.Directory]::Move($Payload, $directory)
     }
+}
+
+function Open-InstalledFocuser([string] $IdentityDigest) {
+    if ((Get-Digest ([IO.Path]::Combine($directory, $identityFile))) -cne $IdentityDigest) {
+        throw 'The installed Focuser build changed before completion.'
+    }
+    $identity = Get-BuildIdentity ([IO.Path]::Combine($directory, $identityFile))
+    Assert-NativeEntry (Read-Entry) $identity
+    # Use the existing setup start when a cold launch would need consent.
+    # Explorer opens the UI or activates the resident using normal startup.
+    $task = Get-NativeTask $taskName
+    if ($null -eq $task) { throw 'The protected Focuser startup task is missing.' }
+    if ($task.Enabled) { Restore-Resident $true }
+    $reply = Invoke-SetupProbe '--native-setup-open-shell'
+    if (!$reply.Success) { throw "Windows could not open Focuser. $($reply.Reason)" }
 }
 
 function Invoke-NativeSetup([string] $Mode, [string] $IdentityDigest) {
@@ -613,6 +632,12 @@ function Invoke-NativeSetup([string] $Mode, [string] $IdentityDigest) {
     try {
         $machineRegistry = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
         try {
+            if ($Mode -ceq 'Open') {
+                if (Get-SafeItem $journalFile) { throw 'Focuser maintenance is still pending.' }
+                $null = Get-ProtectedDirectory $directory
+                Open-InstalledFocuser $IdentityDigest
+                return
+            }
             $manual = "Sign in to the original Windows desktop account, use tray Quit if available, close the browsers and Focuser CLI, then rerun the same native installer as administrator. Keep $journalFile and $previous intact. If recovery still fails, save the setup details and the journal for support before launching Focuser or editing its tasks, registry, or data."
             try { $recovery = Repair-PendingSetup }
             catch { throw "Pending native setup recovery could not be verified. $($_.Exception.Message) $manual" }
@@ -643,6 +668,7 @@ function Invoke-NativeSetup([string] $Mode, [string] $IdentityDigest) {
             Save-SetupJournal $record
             try {
                 Invoke-NativeReplacement $record $payload
+                Write-Output 'Verifying registration and restoring normal operation.'
                 Complete-Setup $record
             } catch {
                 $failure = $_.Exception.Message

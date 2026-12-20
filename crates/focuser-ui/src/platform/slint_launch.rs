@@ -1,4 +1,4 @@
-//! Start the window process at the interactive user's privilege level.
+//! Start Focuser child processes at the interactive user's privilege level.
 use anyhow::{Context, Result, ensure};
 use std::{
     ffi::{OsStr, c_void},
@@ -6,16 +6,12 @@ use std::{
     path::Path,
     ptr::null_mut,
 };
-use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0},
+        Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
         Security::{
-            Authorization::{
-                ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-            },
-            EqualSid, GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
-            TOKEN_ACCESS_MASK, TOKEN_DUPLICATE, TOKEN_QUERY, TOKEN_USER, TokenUser,
+            EqualSid, GetTokenInformation, TOKEN_ACCESS_MASK, TOKEN_DUPLICATE, TOKEN_QUERY,
+            TOKEN_USER, TokenUser,
         },
         System::{
             Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock},
@@ -27,11 +23,11 @@ use windows::{
             Threading::{
                 CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
                 DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
-                InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
-                OpenProcessToken, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_CREATE_PROCESS,
-                PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, ResumeThread,
-                STARTUPINFOEXW, STARTUPINFOW, TerminateProcess, UpdateProcThreadAttribute,
-                WaitForSingleObject,
+                GetExitCodeProcess, InitializeProcThreadAttributeList,
+                LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, OpenProcessToken,
+                PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_CREATE_PROCESS, PROCESS_INFORMATION,
+                PROCESS_QUERY_LIMITED_INFORMATION, ResumeThread, STARTUPINFOEXW, STARTUPINFOW,
+                TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
             },
         },
         UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId},
@@ -45,15 +41,6 @@ impl Drop for Handle {
     fn drop(&mut self) {
         // SAFETY: only owned handles returned by Win32 are wrapped.
         let _ = unsafe { CloseHandle(self.0) };
-    }
-}
-
-struct LocalAllocation(HLOCAL);
-
-impl Drop for LocalAllocation {
-    fn drop(&mut self) {
-        // SAFETY: Win32 allocated this SID string or security descriptor with LocalAlloc.
-        let _ = unsafe { LocalFree(self.0) };
     }
 }
 
@@ -100,6 +87,7 @@ pub(super) struct Child {
 }
 
 impl Child {
+    #[cfg(feature = "native-slint")]
     pub(super) fn exited(&self) -> bool {
         // SAFETY: the child retains the process handle.
         unsafe { WaitForSingleObject(self.process.0, 0) == WAIT_OBJECT_0 }
@@ -291,7 +279,28 @@ fn spawn_from_desktop(
     }
 }
 
-pub(super) fn server(name: &str) -> Result<NamedPipeServer> {
+#[cfg(feature = "native-slint")]
+pub(super) fn server(name: &str) -> Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+    use tokio::net::windows::named_pipe::ServerOptions;
+    use windows::Win32::{
+        Foundation::{HLOCAL, LocalFree},
+        Security::{
+            Authorization::{
+                ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            },
+            PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+        },
+    };
+
+    struct LocalAllocation(HLOCAL);
+
+    impl Drop for LocalAllocation {
+        fn drop(&mut self) {
+            // SAFETY: Win32 allocated this SID string or descriptor with LocalAlloc.
+            let _ = unsafe { LocalFree(self.0) };
+        }
+    }
+
     let sid = with_user_sid(&current_token()?, |sid| {
         let mut string = PWSTR::null();
         // SAFETY: the input SID is valid and Windows owns the new string until LocalFree.
@@ -335,6 +344,24 @@ pub(super) fn server(name: &str) -> Result<NamedPipeServer> {
 
 fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
     value.as_ref().encode_wide().chain([0]).collect()
+}
+
+pub(crate) fn run_setup_shortcut_child(exe: &Path, arguments: &str) -> Result<()> {
+    let child = spawn(exe, arguments, true)?;
+    let mut code = 0;
+    // SAFETY: The child keeps the process handle live through the wait and exit check.
+    unsafe {
+        ensure!(
+            WaitForSingleObject(child.process.0, 15_000) == WAIT_OBJECT_0,
+            "Timed out updating Focuser shortcuts"
+        );
+        GetExitCodeProcess(child.process.0, &mut code)?;
+    }
+    ensure!(
+        code == 0,
+        "Could not update the Focuser shortcuts for this account"
+    );
+    Ok(())
 }
 
 pub(super) fn spawn(exe: &Path, arguments: &str, elevated: bool) -> Result<Child> {

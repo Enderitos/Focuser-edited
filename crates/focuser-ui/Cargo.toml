@@ -14,6 +14,8 @@ native-tray = [
     "windows/Win32_Networking_WinSock",
     "windows/Win32_System_RemoteDesktop",
     "windows/Win32_System_Com",
+    "windows/Win32_System_Environment",
+    "windows/Win32_System_JobObjects",
     "windows/Win32_System_TaskScheduler",
     "windows/Win32_System_Pipes",
 ]
@@ -21,8 +23,6 @@ native-tray = [
 native-slint = [
     "native-tray", "dep:slint", "dep:slint-build",
     "windows/Win32_Security_Authorization",
-    "windows/Win32_System_Environment",
-    "windows/Win32_System_JobObjects",
     "windows/Win32_System_Variant",
     "windows/Win32_UI_Controls_Dialogs",
 ]

@@ -1,6 +1,7 @@
 Unicode True
 RequestExecutionLevel admin
-Name "Focuser Machine (Native Prototype)"
+Name "Focuser"
+BrandingText "Focuser"
 OutFile "${OUTPUT}"
 InstallDir "$PROGRAMFILES64\Focuser Machine"
 ShowInstDetails show
@@ -9,10 +10,18 @@ CRCCheck force
 
 !include "LogicLib.nsh"
 !include "x64.nsh"
+!include "MUI2.nsh"
+!include "nsDialogs.nsh"
+!define NATIVE_UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\FocuserNativePrototype"
+!define MUI_ICON "..\icons\icon.ico"
 !define MAINBINARYSRCPATH "${PAYLOAD}\focuser-ui.exe"
 
 Var SetupRoot
 Var SetupStage
+Var SetupTitle
+Var VersionSummary
+Var DesktopChoice
+Var DesktopCheckbox
 
 ; Check Program Files before creating anything, then check the setup tree
 ; before extracting elevated code. Never invoke anything from user temp.
@@ -38,12 +47,15 @@ Var SetupStage
   IfErrors failed
   !insertmacro VerifySetupPath "$$true"
   ClearErrors
-  GetTempFileName $SetupStage "$SetupRoot"
+  GetTempFileName $2 "$SetupRoot"
   IfErrors failed
-  Delete "$SetupStage"
-  CreateDirectory "$SetupStage\payload"
+  Delete "$2"
+  IfErrors failed
+  CreateDirectory "$2\payload"
   IfErrors failed
   !insertmacro VerifySetupPath "$$true"
+  ; Cleanup owns only a stage whose protected layout passed verification.
+  StrCpy $SetupStage $2
   SetOutPath "$SetupStage"
   ClearErrors
   File /oname=focuser-setup.exe "${MAINBINARYSRCPATH}"
@@ -55,9 +67,6 @@ Var SetupStage
   SetOutPath "$WINDIR\System32"
   nsExec::ExecToLog '"$SetupStage\focuser-setup.exe" --native-setup-${Operation} "${IDENTITY_SHA256}"'
   Pop $0
-  ; Clean up only our own extraction. The helper owns the durable journal
-  ; and prior build, which remain available after interruption or failure.
-  RMDir /r "$SetupStage"
   ${If} $0 != 0
     Goto failed
   ${EndIf}
@@ -69,15 +78,90 @@ Var SetupStage
   Abort
 !macroend
 
-Page instfiles
+Page custom SetupOptions SetupOptionsLeave
+!define MUI_PAGE_HEADER_TEXT "$SetupTitle"
+!define MUI_PAGE_HEADER_SUBTEXT "Verify, install and configure Focuser."
+!insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_TITLE "Focuser setup complete"
+!define MUI_FINISHPAGE_TEXT "Focuser ${APP_VERSION} is installed."
+!define MUI_WELCOMEFINISHPAGE_BITMAP "setup-brand.bmp"
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "Open Focuser"
+!define MUI_FINISHPAGE_RUN_FUNCTION OpenFocuser
+!insertmacro MUI_PAGE_FINISH
 UninstPage uninstConfirm
 UninstPage instfiles
+!insertmacro MUI_LANGUAGE "English"
+
+Function SetupOptions
+  !insertmacro MUI_HEADER_TEXT "$SetupTitle" "Install to the protected Program Files location."
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    MessageBox MB_ICONSTOP "Focuser could not show setup options. Close setup and try again."
+    Quit
+  ${EndIf}
+  ${NSD_CreateLabel} 0 0 100% 25u "$VersionSummary"
+  Pop $0
+  ${NSD_CreateLabel} 0 33u 100% 25u "Focuser program files and Chrome and Firefox integration are installed for this computer."
+  Pop $0
+  ${NSD_CreateLabel} 0 61u 100% 25u "Application data, settings, and automatic startup belong to your Windows account."
+  Pop $0
+  ${NSD_CreateCheckbox} 0 96u 100% 13u "Create a &desktop shortcut"
+  Pop $DesktopCheckbox
+  ${NSD_SetState} $DesktopCheckbox $DesktopChoice
+  nsDialogs::Show
+FunctionEnd
+
+Function SetupOptionsLeave
+  ${NSD_GetState} $DesktopCheckbox $DesktopChoice
+FunctionEnd
+
+Function OpenFocuser
+  nsExec::ExecToLog '"$SetupStage\focuser-setup.exe" --native-setup-open "${IDENTITY_SHA256}"'
+  Pop $0
+  ${If} $0 != 0
+    MessageBox MB_ICONEXCLAMATION "Focuser is installed. Setup could not open it. Open Focuser from the Start menu or notification area."
+  ${EndIf}
+FunctionEnd
+
+Function .onGUIEnd
+  ${If} $SetupStage != ""
+    SetOutPath "$WINDIR\System32"
+    RMDir /r "$SetupStage"
+    StrCpy $SetupStage ""
+  ${EndIf}
+FunctionEnd
 
 Function .onInit
   ${IfNot} ${RunningX64}
     Abort
   ${EndIf}
   StrCpy $INSTDIR "$PROGRAMFILES64\Focuser Machine"
+  SetRegView 64
+  SetShellVarContext current
+  StrCpy $VersionSummary "Incoming version: ${APP_VERSION}"
+  StrCpy $DesktopChoice ${BST_UNCHECKED}
+  IfFileExists "$DESKTOP\Focuser.lnk" 0 +2
+    StrCpy $DesktopChoice ${BST_CHECKED}
+
+  ClearErrors
+  ReadRegStr $0 HKLM "${NATIVE_UNINSTALL_KEY}" "InstallLocation"
+  ${If} ${Errors}
+    StrCpy $SetupTitle "Install Focuser"
+  ${Else}
+    ReadRegStr $0 HKLM "${NATIVE_UNINSTALL_KEY}" "DisplayVersion"
+    ${If} $0 == ""
+      StrCpy $0 "Unavailable"
+    ${EndIf}
+    StrCpy $VersionSummary "Installed version: $0$\r$\n$VersionSummary"
+    ReadRegStr $0 HKLM "${NATIVE_UNINSTALL_KEY}" "SourceSHA"
+    ${If} $0 == "${SOURCE_SHA}"
+      StrCpy $SetupTitle "Repair Focuser"
+    ${Else}
+      StrCpy $SetupTitle "Upgrade Focuser"
+    ${EndIf}
+  ${EndIf}
 FunctionEnd
 
 Function un.onInit
@@ -87,8 +171,10 @@ Function un.onInit
   ${EndIf}
 FunctionEnd
 
-Section "Native prototype"
+Section "Focuser"
+  DetailPrint "Verifying the protected setup workspace"
   !insertmacro CreateSetupStage
+  DetailPrint "Preparing Focuser ${APP_VERSION}"
   SetOutPath "$SetupStage\payload"
   ClearErrors
   File "${MAINBINARYSRCPATH}"
@@ -98,9 +184,23 @@ Section "Native prototype"
   WriteUninstaller "$SetupStage\payload\uninstall.exe"
   IfErrors failed
   !insertmacro RunSetup "install"
+  ReadRegStr $0 HKLM "${NATIVE_UNINSTALL_KEY}" "SourceSHA"
+  ${If} $0 != "${SOURCE_SHA}"
+    DetailPrint "A pending transaction was completed. Run this installer again to install the requested build."
+    Goto failed
+  ${EndIf}
+  DetailPrint "Updating shortcuts for your Windows account"
+  nsExec::ExecToLog '"$SetupStage\focuser-setup.exe" --native-setup-shortcuts $DesktopChoice'
+  Pop $0
+  ${If} $0 != 0
+    MessageBox MB_ICONEXCLAMATION "Focuser is installed. Setup could not update its shortcuts. Check for a conflicting Focuser shortcut or unavailable Desktop and Start Menu folders, then rerun setup to retry." /SD IDOK
+  ${EndIf}
+  IfSilent 0 done
+    Call .onGUIEnd
   Goto done
   failed:
-    MessageBox MB_ICONSTOP "Focuser setup stopped. See setup details for the cause and any recovery instructions."
+    Call .onGUIEnd
+    MessageBox MB_ICONSTOP "Focuser setup stopped. Open Show details for the cause and recovery steps before retrying." /SD IDOK
     SetErrorLevel 1
     Abort
   done:
@@ -110,8 +210,20 @@ Section "Uninstall"
   !insertmacro AskForQuit
   !insertmacro CreateSetupStage
   !insertmacro RunSetup "uninstall"
+  IfFileExists "$INSTDIR\focuser-ui.exe" skip_shortcuts
+  nsExec::ExecToLog '"$SetupStage\focuser-setup.exe" --native-setup-shortcuts remove'
+  Pop $0
+  ${If} $0 != 0
+    DetailPrint "Could not remove Focuser shortcuts from your Windows account."
+  ${EndIf}
+  skip_shortcuts:
+  RMDir /r "$SetupStage"
   Goto done
   failed:
+    ${If} $SetupStage != ""
+      SetOutPath "$WINDIR\System32"
+      RMDir /r "$SetupStage"
+    ${EndIf}
     MessageBox MB_ICONSTOP "Focuser uninstall stopped. See setup details for the cause and any recovery instructions."
     SetErrorLevel 1
     Abort

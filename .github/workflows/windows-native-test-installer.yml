@@ -227,6 +227,7 @@ jobs:
             $appVersion = $uiPackage[0].version
             $identityDigest = New-NativeBuildIdentity $payload $appVersion $env:SOURCE_SHA $identityPath
             $nsisOptions += @("/DIDENTITY_FILE=$identityPath", "/DIDENTITY_SHA256=$identityDigest")
+            $nsisOptions += @("/DAPP_VERSION=$appVersion", "/DSOURCE_SHA=$env:SOURCE_SHA")
           }
           & $makensis @nsisOptions 'crates/focuser-ui/nsis/native-test.nsi'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
