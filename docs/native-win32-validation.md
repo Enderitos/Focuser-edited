@@ -46,7 +46,7 @@ With Slint open, the resident and the window child both use `focuser-ui.exe`. Ta
 
 ### Personal-validation exception
 
-Experimental packaging of `aa5df541c362681ca85a51d9d69ec23e4d973214` is approved for personal Windows testing only. [Hosted Slint CI](https://github.com/Enderitos/Focuser-edited/actions/runs/50542949973) reported scheduled-launch runtime validation as **BLOCKED** because its interactive shell was elevated. [Hosted native tray CI](https://github.com/Enderitos/Focuser-edited/actions/runs/50542950036) passed.
+Experimental packaging of `fd165bc361ea654052f185828e881517bdf9a2be` is approved for personal Windows testing only. [Hosted Slint CI](https://github.com/Enderitos/Focuser-edited/actions/runs/50548523138) reported scheduled-launch runtime validation as **BLOCKED** because its interactive shell was elevated. [Hosted native tray CI](https://github.com/Enderitos/Focuser-edited/actions/runs/50548523307) passed.
 
 Pending manual Windows testing will substitute for the strict automated scheduled-launch test at this milestone. Record the result for this exact source on isolated Windows with Defender enabled and an unelevated interactive shell. Check that the scheduled owner opens modern Websites in an unelevated child and that the window closes normally. This exception applies only to this source and personal validation.
 
