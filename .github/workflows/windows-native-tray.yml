@@ -62,6 +62,9 @@ jobs:
       - name: Test native removal and account cleanup decisions
         shell: powershell
         run: ./crates/focuser-ui/nsis/native-uninstall.test.ps1
+      - name: Test native NSIS journal replacement and Installed apps registration
+        shell: powershell
+        run: ./crates/focuser-ui/nsis/native-upgrade.test.ps1
       - name: Test safe application data deletion
         shell: pwsh
         run: |

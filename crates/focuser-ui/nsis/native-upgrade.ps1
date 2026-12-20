@@ -7,7 +7,7 @@ $identityFile = 'build-identity.json'
 $instanceFile = 'install-instance'
 $binaries = @('focuser-ui.exe', 'focuser-native.exe', 'focuser-cli.exe')
 $payloadFiles = $binaries + @('uninstall.exe', $identityFile, $instanceFile)
-$registeredValues = @('DisplayName', 'UninstallString', 'InstallLocation', 'NoModify', 'NoRepair',
+$registeredValues = @('DisplayName', 'DisplayIcon', 'UninstallString', 'InstallLocation', 'NoModify', 'NoRepair',
     'DisplayVersion', 'SourceSHA', 'OwnerSid')
 $setupOwners = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
 $nativeSddl = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;$sid)"
@@ -170,6 +170,18 @@ function Assert-NativeEntry($Entry, $Identity) {
         $Entry.SourceSHA -cne $Identity.sourceSha) {
         throw 'The installed build identity or installation account does not match.'
     }
+    if ($null -ne $Entry.PSObject.Properties['DisplayIcon'] -and $Entry.DisplayIcon -ine ('"' + $installed + '",0')) {
+        throw 'The Apps & Features icon does not identify the protected Focuser executable.'
+    }
+}
+
+function New-NativeEntry($Identity) {
+    [pscustomobject] @{
+        DisplayName = $uninstallName; InstallLocation = $directory
+        DisplayIcon = '"' + $installed + '",0'
+        UninstallString = '"' + $directory + '\uninstall.exe"'; NoModify = 1; NoRepair = 1
+        DisplayVersion = $Identity.applicationVersion; SourceSHA = $Identity.sourceSha; OwnerSid = $sid
+    }
 }
 
 function Get-NativeTask([string] $Name) {
@@ -317,7 +329,8 @@ function Save-SetupJournal($Record) {
         $stream.Write($bytes, 0, $bytes.Length)
         $stream.Flush($true)
     } finally { $stream.Dispose() }
-    if (Get-SafeItem $journalFile) { [IO.File]::Replace($draft, $journalFile, $null) }
+    # Windows PowerShell binds $null to an empty path for a string parameter.
+    if (Get-SafeItem $journalFile) { [IO.File]::Replace($draft, $journalFile, [NullString]::Value) }
     else { [IO.File]::Move($draft, $journalFile) }
 }
 
@@ -686,11 +699,7 @@ function Invoke-NativeSetup([string] $Mode, [string] $IdentityDigest, [bool] $Re
                 Write-NativeHostManifests $payload
                 [IO.File]::WriteAllText([IO.Path]::Combine($payload, $instanceFile), $record.Id)
                 $record.Next = [pscustomobject] (Get-Inventory $payload)
-                $record.NextEntry = [pscustomobject] @{
-                    DisplayName = $uninstallName; InstallLocation = $directory
-                    UninstallString = '"' + $directory + '\uninstall.exe"'; NoModify = 1; NoRepair = 1
-                    DisplayVersion = $identity.applicationVersion; SourceSHA = $identity.sourceSha; OwnerSid = $sid
-                }
+                $record.NextEntry = New-NativeEntry $identity
                 $action = if ($record.Clean) { 'Installing' } elseif ($record.PriorEntry.SourceSHA -ceq $identity.sourceSha) { 'Repairing' } else { 'Upgrading to' }
                 Write-Output "$action Focuser $($identity.applicationVersion) ($($identity.sourceSha))."
             }

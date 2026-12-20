@@ -7,6 +7,14 @@ foreach ($source in 'machine-startup.ps1', 'native-upgrade.ps1') {
     $ast = [System.Management.Automation.Language.Parser]::ParseFile(
         (Join-Path $PSScriptRoot $source), [ref] $tokens, [ref] $errors)
     if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
+    if ($source -eq 'native-upgrade.ps1') {
+        $registryValues = $ast.Find({
+            param($node)
+            $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+                $node.Left.Extent.Text -ceq '$registeredValues'
+        }, $false)
+        . ([ScriptBlock]::Create($registryValues.Extent.Text))
+    }
     foreach ($function in $ast.FindAll({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst]
@@ -117,6 +125,30 @@ try {
     $oldIdentity = Get-BuildIdentity (Join-Path $directory $identityFile)
     $newIdentity = Get-BuildIdentity (Join-Path $payload $identityFile)
     Assert-NativeEntry (New-Entry $oldSource) $oldIdentity
+    $iconEntry = New-NativeEntry $oldIdentity
+    if ($iconEntry.DisplayIcon -cne ('"' + $installed + '",0')) { throw 'Wrong Installed apps icon location.' }
+    Assert-NativeEntry $iconEntry $oldIdentity
+    $badIcon = New-NativeEntry $oldIdentity
+    $badIcon.DisplayIcon = Join-Path $fixture 'unrelated.exe'
+    Assert-Rejected { Assert-NativeEntry $badIcon $oldIdentity } 'does not identify the protected Focuser executable'
+    if ($env:OS -eq 'Windows_NT') {
+        $machineRegistry = [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser', 'Registry64')
+        $uninstallKey = 'Software\Focuser-entry-test-' + [guid]::NewGuid().ToString('N')
+        try {
+            Write-Entry (New-Entry $oldSource)
+            Assert-Entry (New-Entry $oldSource)
+            Write-Entry $iconEntry
+            Assert-Entry $iconEntry
+            Write-Entry (New-Entry $oldSource)
+            Assert-Entry (New-Entry $oldSource)
+            Write-Entry $iconEntry
+            Write-Entry $null
+            Assert-Entry $null
+        } finally {
+            $machineRegistry.DeleteSubKeyTree($uninstallKey, $false)
+            $machineRegistry.Dispose()
+        }
+    }
     Assert-Rejected { Assert-NativeEntry (New-Entry $oldSource 'S-1-5-21-100-200-300-1002') $oldIdentity } 'account does not match'
     if ($oldIdentity.applicationVersion -cne $newIdentity.applicationVersion -or
         $oldIdentity.sourceSha -ceq $newIdentity.sourceSha) { throw 'Version and source SHA were conflated.' }
@@ -135,7 +167,7 @@ try {
 
     $state = @{
         Trace = [Collections.Generic.List[string]]::new(); InFlight = $true
-        Entry = New-Entry $oldSource; FailEntry = $false; FailRestore = $false
+        Entry = $iconEntry; FailEntry = $false; FailRestore = $false
         ResidentStarted = $false; RefuseShutdown = $false; ShutdownRequests = 0
     }
     $saved = @(
@@ -179,6 +211,7 @@ try {
     function Get-NativeProcesses {}
     function Invoke-SetupCheck { $true }
     function Invoke-SetupProbe($Action, $Argument, $TimeoutMs) {
+        if ($Action -ceq '--native-setup-remove-hosts') { return @{ Success = $true } }
         if ($Action -cne '--native-setup-shutdown' -or $Argument -ne 123 -or
             !$taskModel[$taskName].Enabled -or $taskModel[$recoveryTaskName].Enabled) {
             throw 'Setup did not request shutdown with the original task settings.'
@@ -197,7 +230,7 @@ try {
     $record = [pscustomobject] @{
         Schema = 1; Sid = $sid; Id = $newMarker; Operation = 'Install'
         Clean = $false; Baseline = $false; WasRunning = $true; ResidentPid = 123
-        Tasks = $saved; PriorEntry = New-Entry $oldSource; NextEntry = New-Entry $newSource
+        Tasks = $saved; PriorEntry = $iconEntry; NextEntry = New-NativeEntry $newIdentity
         Prior = [pscustomobject] (Get-Inventory $directory)
         Next = [pscustomobject] (Get-Inventory $payload)
         UninstallCommitted = $false
@@ -252,7 +285,30 @@ try {
     if ((Get-SetupDisposition $record) -cne 'Committed') { throw 'Published same-SHA repair was treated as uncommitted.' }
     $null = Repair-PendingSetup
     Assert-Inventory $directory $record.Next
-    Write-Output 'Native NSIS recognition, build identity, task races, rollback, and commit recovery checks passed.'
+    Assert-Entry $record.NextEntry
+
+    # Uninstall rewrites an existing journal after retiring the live directory.
+    # Exercise the real three-argument File.Replace under Windows PowerShell.
+    function Remove-CleanTasks {}
+    function Set-MachineHostRegistrations($Mode) {
+        if ($Mode -cne 'Remove') { throw 'Unexpected browser integration change.' }
+    }
+    function Assert-NoMachineHosts {}
+    $record.Operation = 'Uninstall'
+    $record.Prior = $record.Next
+    $record.PriorEntry = $record.NextEntry
+    Save-SetupJournal $record
+    Invoke-NativeReplacement $record $payload
+    $persisted = [IO.File]::ReadAllText($journalFile) | ConvertFrom-Json
+    if (!$persisted.UninstallCommitted -or (Test-Path -LiteralPath "$journalFile.new")) {
+        throw 'The uninstall commit was not persisted through atomic replacement.'
+    }
+    if ((Repair-PendingSetup) -cne 'Committed') { throw 'Uninstall recovered as a rollback.' }
+    Assert-Entry $null
+    if ((Test-Path -LiteralPath $directory) -or (Test-Path -LiteralPath $previous) -or (Test-Path -LiteralPath $journalFile)) {
+        throw 'Committed uninstall left transaction files behind.'
+    }
+    Write-Output 'Native NSIS recognition, build identity, task races, rollback, and uninstall commit checks passed.'
 } finally {
     if ([IO.Directory]::Exists($fixture)) { [IO.Directory]::Delete($fixture, $true) }
 }
