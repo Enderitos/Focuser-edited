@@ -47,7 +47,7 @@ jobs:
           if ($watchdog) {
             if ($env:GITHUB_REPOSITORY -cne 'Enderitos/Focuser-edited' -or
                 $env:NATIVE_VARIANT -cne 'native-slint' -or
-                $env:SOURCE_SHA -cne '0548de954402493bd46efb468099109255d904ff') {
+                $env:SOURCE_SHA -cne '3707b2b4db800958cf9a7478245e592dd76f9998') {
               throw 'Watchdog packaging is approved only for the reviewed Slint source in Enderitos/Focuser-edited'
             }
             $env:SOURCE_BRANCH = 'native-win32-watchdog'
@@ -99,15 +99,21 @@ jobs:
           $previewSteps = @('Check startup task settings')
           $previewRunId = $null
           $trayRunId = $null
+          $trayJob = 'compile'
           if ($watchdog) {
             $previewSteps = @(
               'Test startup settings, maintenance guards, and exit recovery',
               'Test native NSIS upgrade safety',
               'Check scheduled Slint runtime validation and report hosted shell limits'
             )
-            $traySteps += @('Inspect and compile the native desktop and messaging host', 'Test native NSIS upgrade safety')
-            $previewRunId = 50632914849
-            $trayRunId = 50632914759
+            $trayJob = 'uninstall'
+            $traySteps = @(
+              'Test native removal and account cleanup decisions',
+              'Test safe application data deletion',
+              'Test preservation of unrelated hosts entries'
+            )
+            $previewRunId = 50639263704
+            $trayRunId = 50638762126
           }
           if ($env:PREVIEW_BUILD -eq 'true') {
             $requiredPreview = @(
@@ -120,12 +126,14 @@ jobs:
             "PREVIEW_CI=$($preview.id)" >> $env:GITHUB_ENV
           }
 
-          $tray = Find-ValidatedRun 'windows-native-tray.yml' 'compile' $traySteps $env:SOURCE_SHA $trayRunId
+          $tray = Find-ValidatedRun 'windows-native-tray.yml' $trayJob $traySteps $env:SOURCE_SHA $trayRunId
           if ($tray) {
             if ($watchdog) {
               Write-Output 'Approved for personal Windows validation only. Hosted scheduled Slint runtime validation was BLOCKED by an elevated shell. Manual Windows validation is pending for this source.'
+              "UNINSTALL_CI=$($tray.id)" >> $env:GITHUB_ENV
+            } else {
+              "ORDINARY_CI=$($tray.id)" >> $env:GITHUB_ENV
             }
-            "ORDINARY_CI=$($tray.id)" >> $env:GITHUB_ENV
             return
           }
           if ($env:PREVIEW_BUILD -eq 'true' -and -not $watchdog) {
@@ -300,6 +308,7 @@ jobs:
             feature = $feature
             preview_ci = if ($preview) { $env:PREVIEW_CI } else { $null }
             ordinary_tray_ci = $env:ORDINARY_CI
+            uninstall_ci = $env:UNINSTALL_CI
             target = $target
             rust = (rustc -Vv | Out-String).Trim()
             cargo_lock_sha256 = (Get-FileHash Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant()
