@@ -84,6 +84,7 @@ pub(super) struct Child {
     pub(super) pid: u32,
     process: Handle,
     job: Option<WindowJob>,
+    terminate_on_drop: bool,
 }
 
 impl Child {
@@ -96,6 +97,9 @@ impl Child {
 
 impl Drop for Child {
     fn drop(&mut self) {
+        if !self.terminate_on_drop {
+            return;
+        }
         // Closing the private job also terminates a hung or suspended UI.
         drop(self.job.take());
         // SAFETY: the process handle stays valid until after the wait.
@@ -365,6 +369,15 @@ pub(crate) fn run_setup_shortcut_child(exe: &Path, arguments: &str) -> Result<()
 }
 
 pub(super) fn spawn(exe: &Path, arguments: &str, elevated: bool) -> Result<Child> {
+    spawn_inner(exe, arguments, elevated, true)
+}
+
+pub(super) fn start_installed_from_desktop(exe: &Path) -> Result<()> {
+    spawn_inner(exe, "", true, false)?;
+    Ok(())
+}
+
+fn spawn_inner(exe: &Path, arguments: &str, elevated: bool, managed: bool) -> Result<Child> {
     let program = wide(exe);
     let mut command = Vec::from([b'"' as u16]);
     command.extend(exe.as_os_str().encode_wide());
@@ -378,7 +391,7 @@ pub(super) fn spawn(exe: &Path, arguments: &str, elevated: bool) -> Result<Child
         ..Default::default()
     };
     let mut info = PROCESS_INFORMATION::default();
-    let job = WindowJob::new()?;
+    let job = managed.then(WindowJob::new).transpose()?;
 
     // Start suspended so UI code cannot run before verifying its token and
     // assigning the private job.
@@ -405,10 +418,11 @@ pub(super) fn spawn(exe: &Path, arguments: &str, elevated: bool) -> Result<Child
         }
         .context("Could not create the window process for the direct launch")?;
     }
-    let child = Child {
+    let mut child = Child {
         pid: info.dwProcessId,
         process: Handle(info.hProcess),
-        job: Some(job),
+        job,
+        terminate_on_drop: true,
     };
     let thread = Handle(info.hThread);
     ensure!(
@@ -428,7 +442,9 @@ pub(super) fn spawn(exe: &Path, arguments: &str, elevated: bool) -> Result<Child
             .context("Could not open the suspended child's token")?,
     )
     .context("Could not verify the suspended child's user")?;
-    child.job.as_ref().unwrap().assign(child.process.0)?;
+    if let Some(job) = &child.job {
+        job.assign(child.process.0)?;
+    }
     // SAFETY: the handle belongs to the newly created initial thread.
     unsafe {
         if ResumeThread(thread.0) == u32::MAX {
@@ -436,5 +452,6 @@ pub(super) fn spawn(exe: &Path, arguments: &str, elevated: bool) -> Result<Child
                 .context("Could not resume the Focuser window process");
         }
     }
+    child.terminate_on_drop = managed;
     Ok(child)
 }

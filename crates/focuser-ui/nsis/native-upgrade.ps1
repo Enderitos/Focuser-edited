@@ -602,12 +602,16 @@ function Open-InstalledFocuser([string] $IdentityDigest) {
     $identity = Get-BuildIdentity ([IO.Path]::Combine($directory, $identityFile))
     Assert-NativeEntry (Read-Entry) $identity
     # Use the existing setup start when a cold launch would need consent.
-    # Explorer opens the UI or activates the resident using normal startup.
-    $task = Get-NativeTask $taskName
-    if ($null -eq $task) { throw 'The protected Focuser startup task is missing.' }
-    if ($task.Enabled) { Restore-Resident $true }
-    $reply = Invoke-SetupProbe '--native-setup-open-shell'
-    if (!$reply.Success) { throw "Windows could not open Focuser. $($reply.Reason)" }
+    # Activate through the same resident request as a Start Menu launch.
+    $activation = 'resident'
+    if (!(Invoke-SetupCheck '--native-setup-ready')) {
+        $task = Get-NativeTask $taskName
+        if ($null -eq $task) { throw 'The protected Focuser startup task is missing.' }
+        if ($task.Enabled) { Restore-Resident $true }
+        else { $activation = 'desktop' }
+    }
+    $reply = Invoke-SetupProbe '--native-setup-activate' $activation 25000
+    if (!$reply.Success) { throw "Focuser could not activate its window. $($reply.Reason)" }
 }
 
 function Invoke-NativeSetup([string] $Mode, [string] $IdentityDigest) {

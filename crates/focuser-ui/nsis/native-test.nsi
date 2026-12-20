@@ -118,10 +118,11 @@ Function SetupOptionsLeave
 FunctionEnd
 
 Function OpenFocuser
-  nsExec::ExecToLog '"$SetupStage\focuser-setup.exe" --native-setup-open "${IDENTITY_SHA256}"'
+  nsExec::ExecToStack '"$SetupStage\focuser-setup.exe" --native-setup-open "${IDENTITY_SHA256}"'
   Pop $0
+  Pop $1
   ${If} $0 != 0
-    MessageBox MB_ICONEXCLAMATION "Focuser is installed. Setup could not open it. Open Focuser from the Start menu or notification area."
+    MessageBox MB_ICONEXCLAMATION "Focuser is installed. Setup could not open it. Open Focuser from the Start menu or notification area.$\r$\n$\r$\n$1"
   ${EndIf}
 FunctionEnd
 

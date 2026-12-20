@@ -93,13 +93,13 @@ fn run_native_setup(image: &std::path::Path) -> anyhow::Result<()> {
         Some("--native-setup-install") => "Install",
         Some("--native-setup-uninstall") => "Uninstall",
         Some("--native-setup-open") => "Open",
-        Some("--native-setup-open-shell") => {
-            let installed = machine_ui_path()?;
-            let application = installed
-                .to_str()
-                .context("Invalid Focuser application path")?;
-            return focuser_common::windows_shell::open_as_interactive_user(application, "")
-                .context("Could not open Focuser through the interactive Windows shell");
+        Some("--native-setup-activate") => {
+            let allow_cold_start = match arguments.next().as_deref() {
+                Some("resident") => false,
+                Some("desktop") => true,
+                _ => bail!("Unknown setup activation mode"),
+            };
+            return crate::platform::instance::open_from_setup(allow_cold_start);
         }
         Some("--native-setup-shortcuts") => {
             use std::os::windows::fs::OpenOptionsExt;

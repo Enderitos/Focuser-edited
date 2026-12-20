@@ -62,7 +62,65 @@ fn verify_duplicate(
     expected_image: &Path,
     require_elevated: bool,
 ) -> anyhow::Result<()> {
-    let mut stream = TcpStream::connect_timeout(&endpoint.into(), TIMEOUT)?;
+    let stream = TcpStream::connect_timeout(&endpoint.into(), TIMEOUT)?;
+    verify_connection(
+        stream,
+        endpoint,
+        login,
+        expected_image,
+        require_elevated,
+        false,
+    )
+}
+
+pub(crate) fn open_from_setup(allow_cold_start: bool) -> anyhow::Result<()> {
+    let endpoint = SocketAddrV4::new(Ipv4Addr::LOCALHOST, crate::api::API_PORT);
+    let installed = crate::machine_install::machine_ui_path()?;
+    activate_for_setup(endpoint, &installed, allow_cold_start, || {
+        super::slint_launch::start_installed_from_desktop(&installed)
+    })
+}
+
+fn activate_for_setup(
+    endpoint: SocketAddrV4,
+    installed: &Path,
+    allow_cold_start: bool,
+    start: impl FnOnce() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let connect = || TcpStream::connect_timeout(&endpoint.into(), TIMEOUT);
+    let stream = match connect() {
+        Ok(stream) => stream,
+        Err(error) if allow_cold_start && error.kind() == io::ErrorKind::ConnectionRefused => {
+            start()?;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                match connect() {
+                    Ok(stream) => break stream,
+                    Err(error)
+                        if error.kind() == io::ErrorKind::ConnectionRefused
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    Err(error) => return Err(error).context("Focuser did not start"),
+                }
+            }
+        }
+        Err(error) => return Err(error).context("Could not reach the Focuser resident"),
+    };
+    // This is the same authenticated request sent by a Start Menu launch.
+    stream.set_read_timeout(Some(Duration::from_secs(8)))?;
+    verify_connection(stream, endpoint, false, installed, !allow_cold_start, true)
+}
+
+fn verify_connection(
+    mut stream: TcpStream,
+    endpoint: SocketAddrV4,
+    login: bool,
+    expected_image: &Path,
+    require_elevated: bool,
+    verify_account: bool,
+) -> anyhow::Result<()> {
     let SocketAddr::V4(client) = stream.local_addr()? else {
         anyhow::bail!("expected an IPv4 loopback connection");
     };
@@ -89,6 +147,10 @@ fn verify_duplicate(
         process.image()? == expected_image,
         "API owner did not start from the protected Focuser installation"
     );
+    ensure!(
+        !verify_account || focuser_common::windows_shell::is_current_process_user(process.0)?,
+        "API owner belongs to a different Windows account"
+    );
     if require_elevated {
         ensure!(
             crate::windows_process_is_elevated(process.0)?,
@@ -103,7 +165,9 @@ fn verify_duplicate(
     // Login duplicates must not pop up a window. Require an acknowledgement
     // over this same connection so an unfinished startup cannot count as success.
     stream.set_write_timeout(Some(TIMEOUT))?;
-    stream.set_read_timeout(Some(TIMEOUT))?;
+    if stream.read_timeout()?.is_none() {
+        stream.set_read_timeout(Some(TIMEOUT))?;
+    }
     let request: &[u8] = if login {
         b"GET /api/status HTTP/1.0\r\n\r\n"
     } else {
@@ -273,6 +337,42 @@ mod tests {
         let installed = crate::machine_install::machine_ui_path().unwrap();
         let error = bind_or_verify(endpoint, false, &installed, false).unwrap_err();
         assert!(format!("{error:#}").contains("owner did not start from the protected"));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn setup_does_not_launch_over_an_unrelated_listener() {
+        let (listener, endpoint) = listen();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+            assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+        });
+        let installed = crate::machine_install::machine_ui_path().unwrap();
+        let error = activate_for_setup(endpoint, &installed, true, || {
+            panic!("setup must not start another process on an occupied endpoint")
+        })
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("owner did not start from the protected"));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn setup_activates_an_existing_resident_without_launching_a_process() {
+        let (listener, endpoint) = listen();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+            let mut request = [0; b"GET /api/show HTTP/1.0\r\n\r\n".len()];
+            stream.read_exact(&mut request).unwrap();
+            assert_eq!(&request, b"GET /api/show HTTP/1.0\r\n\r\n");
+            stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+        });
+        let image = std::env::current_exe().unwrap();
+        activate_for_setup(endpoint, &image, true, || {
+            panic!("setup must activate an existing instance without launching")
+        })
+        .unwrap();
         server.join().unwrap();
     }
 

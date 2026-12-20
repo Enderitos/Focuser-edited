@@ -67,24 +67,35 @@ function Assert-NativeEntry($Entry, $Identity) {
     $events.Add('Verified')
 }
 function Get-NativeTask { @{ Enabled = $startupEnabled } }
+function Invoke-SetupCheck([string] $Action) {
+    if ($Action -cne '--native-setup-ready') { throw 'Expected the resident readiness check' }
+    $residentReady
+}
 function Restore-Resident([bool] $ShouldRun) {
     if (!$ShouldRun) { throw 'Expected the normal protected start' }
     $events.Add('Resident')
 }
-function Invoke-SetupProbe([string] $Action) {
-    if ($Action -cne '--native-setup-open-shell') { throw 'Expected the verified shell launch' }
-    $events.Add('Shell')
+function Invoke-SetupProbe([string] $Action, [string] $Mode, [int] $TimeoutMs) {
+    if ($Action -cne '--native-setup-activate' -or $TimeoutMs -ne 25000) {
+        throw 'Expected the bounded resident activation probe'
+    }
+    $events.Add($Mode)
     @{ Success = $launchSucceeds; Reason = 'test failure' }
 }
 
 $startupEnabled = $true
 $launchSucceeds = $true
+$residentReady = $true
 Open-InstalledFocuser 'installed-digest'
-if (($events -join ',') -cne 'Verified,Resident,Shell') { throw 'Wrong protected launch order.' }
+if (($events -join ',') -cne 'Verified,resident') { throw 'Setup must activate a ready resident directly.' }
+$events.Clear()
+$residentReady = $false
+Open-InstalledFocuser 'installed-digest'
+if (($events -join ',') -cne 'Verified,Resident,resident') { throw 'Wrong protected launch order.' }
 $events.Clear()
 $startupEnabled = $false
 Open-InstalledFocuser 'installed-digest'
-if (($events -join ',') -cne 'Verified,Shell') { throw 'Launch changed the disabled startup preference.' }
+if (($events -join ',') -cne 'Verified,desktop') { throw 'Launch changed the disabled startup preference.' }
 $events.Clear()
 try {
     Open-InstalledFocuser 'superseded-digest'
@@ -97,7 +108,7 @@ try {
     Open-InstalledFocuser 'installed-digest'
     throw 'The wizard should be able to report a launch failure'
 } catch {
-    if ($_.Exception.Message -notlike '*could not open Focuser*') { throw }
+    if ($_.Exception.Message -notlike '*could not activate its window*test failure*') { throw }
 }
 
 $wizard = Get-Content -Raw (Join-Path $PSScriptRoot 'native-test.nsi')
@@ -114,7 +125,8 @@ if ($wizard -notmatch '(?m)^!define MUI_FINISHPAGE_RUN\r?$' -or
     throw 'Open Focuser must be opt-out and the desktop shortcut opt-in.'
 }
 $open = [regex]::Match($wizard, '(?ms)^Function OpenFocuser\r?\n(.*?)^FunctionEnd').Groups[1].Value
-if ($open -notmatch '--native-setup-open' -or $open -notmatch 'MessageBox MB_ICONEXCLAMATION' -or
+if ($open -notmatch 'nsExec::ExecToStack.*--native-setup-open' -or
+    $open -notmatch 'MessageBox MB_ICONEXCLAMATION[^\r\n]+\$1' -or
     $open -match '\b(Abort|Quit|SetErrorLevel)\b') {
     throw 'A completion launch failure must leave the successful installation intact.'
 }
