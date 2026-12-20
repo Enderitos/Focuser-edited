@@ -47,7 +47,7 @@ jobs:
           if ($watchdog) {
             if ($env:GITHUB_REPOSITORY -cne 'Enderitos/Focuser-edited' -or
                 $env:NATIVE_VARIANT -cne 'native-slint' -or
-                $env:SOURCE_SHA -cne '62ced117469b50c6fc5ba61f2a64fd75f84ae2ab') {
+                $env:SOURCE_SHA -cne '0548de954402493bd46efb468099109255d904ff') {
               throw 'Watchdog packaging is approved only for the reviewed Slint source in Enderitos/Focuser-edited'
             }
             $env:SOURCE_BRANCH = 'native-win32-watchdog'
@@ -106,8 +106,8 @@ jobs:
               'Check scheduled Slint runtime validation and report hosted shell limits'
             )
             $traySteps += @('Inspect and compile the native desktop and messaging host', 'Test native NSIS upgrade safety')
-            $previewRunId = 50628715759
-            $trayRunId = 50628715902
+            $previewRunId = 50632914849
+            $trayRunId = 50632914759
           }
           if ($env:PREVIEW_BUILD -eq 'true') {
             $requiredPreview = @(
