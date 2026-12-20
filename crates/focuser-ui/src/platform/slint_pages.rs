@@ -25,13 +25,23 @@ use std::{
     cell::RefCell,
     rc::Rc,
     sync::Arc,
+    time::Instant,
 };
 
 pub(super) fn bind(
     view: &WebsitesWindow,
     state: Arc<Backend>,
 ) -> anyhow::Result<()> {
+    bind_with_clock(view, state, Instant::now)
+}
+
+fn bind_with_clock(
+    view: &WebsitesWindow,
+    state: Arc<Backend>,
+    now: impl Fn() -> Instant + 'static,
+) -> anyhow::Result<()> {
     let page = Rc::new(RefCell::new(Page {
+        mindful: None,
         state,
         lists: Vec::new(),
         protection: Vec::new(),
@@ -184,6 +194,12 @@ pub(super) fn bind(
     on!(on_type_protection_challenge, |page, view, key| {
         page.type_protection_challenge(&view, &key);
     });
+    on!(on_mindful_action, |page, view, action, value| {
+        page.mindful_action(&view, &action, value, now());
+    });
+    on!(on_confirm_unlock, |page, view, minutes, permanent| {
+        page.confirm_unlock(&view, &minutes, permanent);
+    });
     on!(on_unlock_protection, |page, view, response| {
         page.unlock_protection(&view, &response);
     });
@@ -194,7 +210,16 @@ pub(super) fn bind(
         page.block_lists_tab_changed(&view);
     });
     on!(on_refresh_list_status, |page, view| {
-        if page.load_list_status(&view) {
+        if view.get_page() == 2 {
+            // A visible schedule countdown uses the cached deadline. Reload only
+            // when protection resumes, leaving in-progress grid edits alone.
+            let remaining = page.selected_list().map(protection::remaining).unwrap_or_default();
+            if remaining.is_empty() {
+                page.refresh(&view);
+            } else {
+                view.set_schedule_remaining(remaining.into());
+            }
+        } else if page.load_list_status(&view) {
             page.publish_list_rows(&view);
         }
     });
@@ -360,32 +385,19 @@ pub(super) fn bind(
         }
     );
     on!(on_schedule_unlock, |page, view| {
-        page.prepare_schedule_unlock(&view);
-    });
-    on!(on_schedule_submit_unlock, |page, view, response| {
-        if let Some(list_id) = page.selected
-            && (view.get_schedule_challenge().is_empty()
-                || response == view.get_schedule_challenge())
-        {
-            page.apply_schedule_dialog(
-                &view,
-                Command::UnlockProtection {
-                    list_id,
-                    response: response.into(),
-                },
-            );
+        if view.get_page() == 2 && page.load_list_status(&view) {
+            page.start_mindful(&view);
         }
     });
-    on!(on_schedule_type_challenge, |page, view, key| {
-        page.type_schedule_challenge(&view, &key);
-    });
     on!(on_schedule_relock, |page, view| {
-        if let Some(list_id) = page.selected {
-            page.apply(
-                &view,
-                Command::RelockScheduledProtection { list_id },
-                "Scheduled protection locked again.",
-            );
+        if let Some(list) = page.selected_list() {
+            let list_id = list.id;
+            let command = if list.temporary_unlock_until().is_some() {
+                Command::RelockProtection { list_id }
+            } else {
+                Command::RelockScheduledProtection { list_id }
+            };
+            page.apply(&view, command, "Protection locked again.");
         }
     });
     on!(on_open_override_settings, |page, view, id| {
@@ -621,6 +633,7 @@ pub(super) fn bind(
 }
 
 struct Page {
+    mindful: Option<protection::Session>,
     state: Arc<Backend>,
     lists: Vec<BlockList>,
     protection: Vec<ProtectionInfo>,
@@ -889,14 +902,26 @@ impl Page {
                     String::new()
                 };
                 let protected = list.has_active_protection() || scheduled || focus;
-                let (lock_action, can_change_lock) = if !protected {
+                let remaining = protection::remaining(list);
+                let temporary = !remaining.is_empty();
+                let protection = match (temporary, protection.is_empty()) {
+                    (true, false) => format!("{remaining} · {protection}"),
+                    (true, true) => remaining,
+                    _ => protection,
+                };
+                let (lock_action, can_change_lock) = if temporary {
+                    ("Relock now", true)
+                } else if !protected {
                     ("Lock", true)
-                } else if list.manual_protection().is_none() {
-                    ("Protected", false)
-                } else if list.effective_lock().is_some() {
+                } else if list.has_active_protection() && list.effective_lock().is_some() {
                     ("Unlock", true)
                 } else {
-                    ("Locked until expiry", false)
+                    let label = if list.manual_protection().is_some() {
+                        "Locked until expiry"
+                    } else {
+                        "Protected"
+                    };
+                    (label, false)
                 };
                 ListRow {
                     id: list.id.to_string().into(),
@@ -904,10 +929,11 @@ impl Page {
                     enabled: list.enabled,
                     active: list.is_effectively_active(),
                     protection: protection.into(),
-                    restricted: lock.is_some() || scheduled || focus,
+                    restricted: temporary || lock.is_some() || scheduled || focus,
                     protected,
-                    can_toggle: (!list.enabled && !scheduled)
-                        || !(lock.is_some() || scheduled || focus),
+                    can_toggle: !temporary && ((!list.enabled && !scheduled)
+                        || !(lock.is_some() || scheduled || focus)),
+                    temporary,
                     lock_action: lock_action.into(),
                     can_change_lock,
                     counts: format!(
@@ -1117,14 +1143,36 @@ mod tests {
     }
 
     #[test]
-    fn block_list_protection_uses_native_lock_methods_and_guards() {
+    fn mindful_unlock_requires_both_timers_authorization_and_confirmation() {
         slint::platform::set_platform(Box::new(Offscreen)).unwrap();
         let state = Arc::new(AppState::new_headless(
             BlockEngine::new(Database::open_in_memory().unwrap()).unwrap(),
         ));
         let view = WebsitesWindow::new().unwrap();
         let (sender, receiver) = mpsc::sync_channel(8);
-        bind(&view, Backend::local(state.clone(), sender)).unwrap();
+        let clock = Rc::new(std::cell::Cell::new(Instant::now()));
+        let time = clock.clone();
+        bind_with_clock(&view, Backend::local(state.clone(), sender), move || time.get()).unwrap();
+        let advance = |seconds| {
+            clock.set(clock.get() + std::time::Duration::from_secs(seconds));
+            view.invoke_mindful_action("tick".into(), 0);
+        };
+        let complete_break = |activity: &str| {
+            assert_eq!(view.get_mindful_step(), "before");
+            view.invoke_mindful_action("rate".into(), 10);
+            advance(19);
+            view.invoke_mindful_action(activity.into(), 0);
+            assert_eq!(view.get_mindful_step(), "reflect");
+            advance(1);
+            view.invoke_mindful_action(activity.into(), 0);
+            advance(179);
+            view.invoke_mindful_action("rate".into(), 0);
+            assert_eq!(view.get_mindful_step(), activity);
+            advance(1);
+            view.invoke_mindful_action("rate".into(), 0);
+            assert_eq!(view.get_mindful_step(), "results");
+            assert_eq!((view.get_mindful_before(), view.get_mindful_after()), (10, 0));
+        };
         view.set_page(1);
         view.invoke_create_list("Focus".into());
         let id = view.get_block_lists().row_data(0).unwrap().id;
@@ -1161,16 +1209,33 @@ mod tests {
         assert_eq!(locks[0].remaining_seconds, None);
 
         view.invoke_open_protection(id.clone());
+        view.invoke_unlock_protection("secret".into());
+        assert_eq!(view.get_mindful_step(), "before");
+        complete_break("move");
+        view.invoke_close_protection();
+        assert!(view.get_block_lists().row_data(0).unwrap().protected);
+        view.invoke_open_protection(id.clone());
+        complete_break("puzzle");
+        view.invoke_mindful_action("continue".into(), 0);
         view.invoke_unlock_protection("wrong".into());
         assert_eq!(view.get_protection_dialog(), 2);
         assert!(!view.get_protection_notice().is_empty());
+        assert_eq!(view.get_mindful_step(), "verify");
+        view.invoke_unlock_protection("secret".into());
+        assert_eq!(view.get_mindful_step(), "duration");
         view.set_block_lists_tab(1);
         view.invoke_block_lists_tab_changed();
         assert!(view.get_allowances_locked());
         assert_eq!(view.get_protection_dialog(), 0);
         view.set_block_lists_tab(0);
         view.invoke_open_protection(id.clone());
+        complete_break("move");
+        view.invoke_mindful_action("continue".into(), 0);
         view.invoke_unlock_protection("secret".into());
+        view.invoke_confirm_unlock("".into(), true);
+        assert_eq!(view.get_mindful_step(), "duration");
+        view.invoke_mindful_action("permanent".into(), 0);
+        view.invoke_confirm_unlock("".into(), true);
         assert_eq!(
             view.get_block_lists().row_data(0).unwrap().lock_action,
             "Lock"
@@ -1179,6 +1244,10 @@ mod tests {
         view.invoke_open_protection(id.clone());
         view.invoke_save_protection(0, "60".into(), "8".into(), "".into(), true, true, true);
         view.invoke_open_protection(id.clone());
+        assert!(view.get_protection_challenge().is_empty());
+        complete_break("puzzle");
+        assert!(view.get_mindful_history().contains("-10.0"));
+        view.invoke_mindful_action("continue".into(), 0);
         let challenge = view.get_protection_challenge();
         assert_eq!(challenge.len(), 8);
         view.invoke_type_protection_challenge(challenge.clone());
@@ -1187,6 +1256,19 @@ mod tests {
             view.invoke_type_protection_challenge(key.to_string().into());
         }
         view.invoke_unlock_protection(view.get_protection_response());
+        view.invoke_confirm_unlock("15".into(), false);
+        assert_eq!(view.get_block_lists().row_data(0).unwrap().lock_action, "Relock now");
+        view.invoke_open_protection(id.clone());
+        assert!(view.get_block_lists().row_data(0).unwrap().protected);
+        view.invoke_open_protection(id.clone());
+        complete_break("move");
+        view.invoke_mindful_action("continue".into(), 0);
+        for key in view.get_protection_challenge().chars() {
+            view.invoke_type_protection_challenge(key.to_string().into());
+        }
+        view.invoke_unlock_protection(view.get_protection_response());
+        view.invoke_mindful_action("permanent".into(), 0);
+        view.invoke_confirm_unlock("".into(), true);
         assert_eq!(
             view.get_block_lists().row_data(0).unwrap().lock_action,
             "Lock"

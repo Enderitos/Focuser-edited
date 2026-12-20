@@ -227,6 +227,28 @@ pub enum Command {
         response: String,
     },
 
+    AuthorizeProtectionUnlock {
+        list_id: EntityId,
+        scheduled: bool,
+        started_at: chrono::DateTime<chrono::Utc>,
+        response: String,
+    },
+    ConfirmProtectionUnlock {
+        ticket: EntityId,
+        minutes: Option<u32>,
+        permanent: bool,
+    },
+    CancelProtectionUnlock {
+        ticket: EntityId,
+    },
+    RelockProtection {
+        list_id: EntityId,
+    },
+    RecordMindfulRatings {
+        before: u8,
+        after: u8,
+    },
+
     // ─── Settings ─────────────────────────────────────────────────
     GetSetting {
         key: String,

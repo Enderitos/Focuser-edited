@@ -19,6 +19,8 @@ use crate::command::{
 };
 #[path = "configuration.rs"]
 mod configuration;
+#[path = "mindful.rs"]
+pub(crate) mod mindful;
 
 use crate::context::{AppContext, PomodoroEvent};
 use crate::error::{CommandError, CommandOutcome};
@@ -60,6 +62,11 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
             // list it just fetched with `protection: null` and walk straight
             // out of a commitment it made moments earlier.
             let stored = engine.db().get_block_list(list.id)?;
+            if stored.temporary_unlock_until().is_some() && !list.enabled {
+                return Err(CommandError::Protected);
+            }
+            list.manual_edit_until = stored.manual_edit_until;
+            list.scheduled_edit_until = stored.scheduled_edit_until;
             list.protection = stored.protection;
             list.lock = stored.lock;
             list.scheduled_protection = stored.scheduled_protection;
@@ -78,10 +85,11 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
         Command::DeleteBlockList { id } => {
             ensure_unprotected(&engine, id)?;
             let list = engine.db().get_block_list(id)?;
-            if list
-                .intentional_override_protection
-                .as_ref()
-                .is_some_and(|p| p.is_active())
+            if list.temporary_unlock_until().is_some()
+                || list
+                    .intentional_override_protection
+                    .as_ref()
+                    .is_some_and(|p| p.is_active())
             {
                 return Err(CommandError::Protected);
             }
@@ -109,6 +117,9 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
             }
 
             let mut list = engine.db().get_block_list(id)?;
+            if !enabled && list.temporary_unlock_until().is_some() {
+                return Err(CommandError::Protected);
+            }
             list.enabled = enabled;
             list.updated_at = chrono::Utc::now();
             engine.db().update_block_list(&list)?;
@@ -393,13 +404,14 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
             let lock = prepare_lock(lock)?;
 
             let mut list = engine.db().get_block_list(list_id)?;
-            if list.is_modification_protected() {
+            if list.is_modification_protected() || list.temporary_unlock_until().is_some() {
                 // Re-arming would let a user extend or shorten a commitment they
                 // already made, which defeats the point of protection.
                 return Err(CommandError::Protected);
             }
 
             let now = chrono::Utc::now();
+            list.manual_edit_until = None;
             list.protection = Some(Protection {
                 prevent_uninstall,
                 prevent_service_stop,
@@ -431,6 +443,10 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
             ensure_unprotected(&engine, list_id)?;
             let lock = prepare_lock(lock)?;
             let mut list = engine.db().get_block_list(list_id)?;
+            if list.temporary_unlock_until().is_some() {
+                return Err(CommandError::Protected);
+            }
+            list.scheduled_edit_until = None;
             if enabled {
                 ensure_schedule_ends(&list)?;
             }
@@ -469,9 +485,14 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
             }
             Ok(CommandResult::SharedAllowanceStatus(statuses))
         }
-        Command::RelockScheduledProtection { list_id } => {
+        Command::RelockScheduledProtection { list_id } | Command::RelockProtection { list_id } => {
             let mut list = engine.db().get_block_list(list_id)?;
-            list.schedule_unlocked_until = None;
+            if matches!(cmd, Command::RelockProtection { .. }) {
+                list.manual_edit_until = None;
+            } else {
+                list.schedule_unlocked_until = None;
+            }
+            list.scheduled_edit_until = None;
             list.updated_at = chrono::Utc::now();
             engine.db().take_unlock_challenge(list_id)?;
             engine.db().update_block_list(&list)?;
@@ -576,6 +597,20 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
             }
             request_native_challenge(engine.db(), list_id, list.effective_lock())
         }
+
+        Command::AuthorizeProtectionUnlock {
+            list_id,
+            scheduled,
+            started_at,
+            response,
+        } => mindful::authorize(ctx, &engine, list_id, scheduled, started_at, &response),
+        Command::ConfirmProtectionUnlock {
+            ticket,
+            minutes,
+            permanent,
+        } => mindful::confirm(ctx, &mut engine, ticket, minutes, permanent),
+        Command::CancelProtectionUnlock { ticket } => mindful::cancel(ctx, ticket),
+        Command::RecordMindfulRatings { before, after } => mindful::record(&engine, before, after),
 
         Command::UnlockProtection { list_id, response } => {
             let mut list = engine.db().get_block_list(list_id)?;
@@ -2261,6 +2296,249 @@ mod tests {
         assert_eq!(infos.len(), 1);
         assert_eq!(infos[0].block_list_id, list.id);
         assert!(infos[0].remaining_seconds.is_some_and(|s| s > 0));
+    }
+
+    fn authorize(ctx: &AppContext, response: &str) -> CommandOutcome<EntityId> {
+        let list = &lists(ctx)[0];
+        let scheduled = list.manual_protection().is_none();
+        let started_at = list.effective_protection().unwrap().started_at;
+        let CommandResult::Text(ticket) = execute(
+            ctx,
+            Command::AuthorizeProtectionUnlock {
+                list_id: list.id,
+                scheduled,
+                started_at,
+                response: response.into(),
+            },
+        )?
+        else {
+            panic!("expected authorization")
+        };
+        Ok(ticket.parse().unwrap())
+    }
+
+    fn confirm_unlock(ticket: EntityId, minutes: Option<u32>) -> Command {
+        Command::ConfirmProtectionUnlock {
+            ticket,
+            minutes,
+            permanent: minutes.is_none(),
+        }
+    }
+
+    #[test]
+    fn mindful_unlock_cancel_and_permanent_require_live_authorization() {
+        let ctx = ctx();
+        let id = create(&ctx, "Focus").id;
+        protect_with_lock(
+            &ctx,
+            id,
+            Some(LockSetup::Password {
+                password: "secret".into(),
+            }),
+        )
+        .unwrap();
+        assert!(authorize(&ctx, "wrong").is_err());
+        let ticket = authorize(&ctx, "secret").unwrap();
+        assert!(lists(&ctx)[0].has_active_protection());
+        execute(&ctx, Command::CancelProtectionUnlock { ticket }).unwrap();
+        assert!(execute(&ctx, confirm_unlock(ticket, None)).is_err());
+        assert!(lists(&ctx)[0].has_active_protection());
+        let ticket = authorize(&ctx, "secret").unwrap();
+        assert!(
+            execute(
+                &ctx,
+                Command::ConfirmProtectionUnlock {
+                    ticket,
+                    minutes: None,
+                    permanent: false
+                }
+            )
+            .is_err()
+        );
+        assert!(execute(&ctx, confirm_unlock(ticket, Some(0))).is_err());
+        assert!(lists(&ctx)[0].has_active_protection());
+        execute(&ctx, confirm_unlock(ticket, None)).unwrap();
+        let list = &lists(&ctx)[0];
+        assert!(list.enabled && list.protection.is_none() && list.lock.is_none());
+        assert!(execute(&ctx, confirm_unlock(ticket, None)).is_err());
+    }
+
+    #[test]
+    fn mindful_unlock_restarts_expires_and_relocks_with_original_guards() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || {
+            AppContext::new_headless(
+                BlockEngine::new(Database::open(dir.path().join("focus.db")).unwrap()).unwrap(),
+            )
+        };
+        let ctx = open();
+        let id = create(&ctx, "Focus").id;
+        execute(
+            &ctx,
+            Command::AddWebsiteRule {
+                list_id: id,
+                rule: WebsiteMatchType::Domain("example.org".into()),
+            },
+        )
+        .unwrap();
+        execute(
+            &ctx,
+            Command::SetIntentionalOverride {
+                list_id: id,
+                enabled: true,
+                question: "Reason?".into(),
+                answer: Some("work".into()),
+            },
+        )
+        .unwrap();
+        protect_with_lock(&ctx, id, Some(LockSetup::RandomText { length: 8 })).unwrap();
+        let original = lists(&ctx).remove(0);
+        let challenge = |ctx: &AppContext| {
+            let CommandResult::Text(text) =
+                execute(ctx, Command::RequestUnlockChallenge { list_id: id }).unwrap()
+            else {
+                panic!()
+            };
+            text
+        };
+        let ticket = authorize(&ctx, &challenge(&ctx)).unwrap();
+        drop(ctx);
+        let ctx = open();
+        assert!(execute(&ctx, confirm_unlock(ticket, None)).is_err());
+        let text = challenge(&ctx);
+        let ticket = authorize(&ctx, &text).unwrap();
+        assert!(authorize(&ctx, &text).is_err());
+        execute(&ctx, confirm_unlock(ticket, Some(5))).unwrap();
+        let end = lists(&ctx)[0].manual_edit_until.unwrap();
+        drop(ctx);
+        let ctx = open();
+        let mut list = lists(&ctx).remove(0);
+        assert_eq!(list.temporary_unlock_until(), Some(end));
+        assert!(list.is_effectively_active() && !list.is_modification_protected());
+        assert!(matches!(
+            execute(
+                &ctx,
+                Command::CheckDomain {
+                    domain: "example.org".into()
+                }
+            ),
+            Ok(CommandResult::Flag(true))
+        ));
+        assert!(
+            ctx.engine
+                .lock()
+                .unwrap()
+                .active_website_overrides(chrono::Local::now())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(execute(&ctx, Command::ToggleBlockList { id, enabled: false }).is_err());
+        assert!(execute(&ctx, Command::DeleteBlockList { id }).is_err());
+        assert!(execute(&ctx, Command::DeleteAllData).is_err());
+        assert!(protect(&ctx, id).is_err());
+        list.lock = None;
+        list.protection = None;
+        list.manual_edit_until = Some(end + chrono::Duration::hours(1));
+        execute(
+            &ctx,
+            Command::UpdateBlockList {
+                list: Box::new(list),
+            },
+        )
+        .unwrap();
+        let list = &lists(&ctx)[0];
+        assert_eq!(list.manual_edit_until, Some(end));
+        assert_eq!(list.lock, original.lock);
+        assert_eq!(list.manual_protection_at(end), original.protection.as_ref());
+        assert!(
+            list.manual_protection_at(end - chrono::Duration::seconds(1))
+                .is_none()
+        );
+        execute(&ctx, Command::RelockProtection { list_id: id }).unwrap();
+        assert!(lists(&ctx)[0].is_modification_protected());
+
+        // Simulate a reboot after the deadline by aging only the persisted deadline.
+        let ticket = authorize(&ctx, &challenge(&ctx)).unwrap();
+        execute(&ctx, confirm_unlock(ticket, Some(5))).unwrap();
+        {
+            let engine = ctx.engine.lock().unwrap();
+            let mut stored = engine.db().get_block_list(id).unwrap();
+            stored.manual_edit_until = Some(chrono::Utc::now() - chrono::Duration::seconds(1));
+            engine.db().update_block_list(&stored).unwrap();
+        }
+        drop(ctx);
+        let ctx = open();
+        let list = &lists(&ctx)[0];
+        assert!(list.has_service_protection() && list.has_uninstall_protection());
+        assert!(list.is_modification_protected());
+        assert_eq!(list.lock, original.lock);
+        assert_eq!(list.protection, original.protection);
+    }
+
+    #[test]
+    fn mindful_unlock_respects_schedule_boundaries_and_wait_only_locks() {
+        let ctx = ctx();
+        let id = scheduled_list(
+            &ctx,
+            Some(LockSetup::Password {
+                password: "secret".into(),
+            }),
+        )
+        .id;
+        let stale = authorize(&ctx, "secret").unwrap();
+        // A manual commitment taking priority must invalidate the schedule ticket.
+        {
+            let mut engine = ctx.engine.lock().unwrap();
+            let mut list = engine.db().get_block_list(id).unwrap();
+            list.protection = Some(Protection::for_duration(60));
+            list.lock = Some(Lock::RandomText { length: 8 });
+            engine.db().update_block_list(&list).unwrap();
+            engine.refresh().unwrap();
+        }
+        assert!(execute(&ctx, confirm_unlock(stale, None)).is_err());
+        let CommandResult::Text(text) =
+            execute(&ctx, Command::RequestUnlockChallenge { list_id: id }).unwrap()
+        else {
+            panic!("expected challenge")
+        };
+        let manual = authorize(&ctx, &text).unwrap();
+        execute(&ctx, confirm_unlock(manual, None)).unwrap();
+        assert!(lists(&ctx)[0].is_modification_protected());
+        let ticket = authorize(&ctx, "secret").unwrap();
+        let end = lists(&ctx)[0]
+            .effective_protection()
+            .unwrap()
+            .expires_at
+            .unwrap();
+        execute(&ctx, confirm_unlock(ticket, Some(5))).unwrap();
+        let list = &lists(&ctx)[0];
+        let until = list.scheduled_edit_until.unwrap();
+        assert!(until <= end && !list.has_active_protection() && list.enabled);
+        if until < end {
+            assert!(
+                list.scheduled_protection_at(until.with_timezone(&chrono::Local))
+                    .is_some()
+            );
+        }
+        assert!(
+            execute(
+                &ctx,
+                Command::ConfigureScheduledProtection {
+                    list_id: id,
+                    enabled: false,
+                    lock: None
+                }
+            )
+            .is_err()
+        );
+        execute(&ctx, Command::RelockScheduledProtection { list_id: id }).unwrap();
+        let ticket = authorize(&ctx, "secret").unwrap();
+        execute(&ctx, confirm_unlock(ticket, None)).unwrap();
+        let list = &lists(&ctx)[0];
+        assert_eq!(list.schedule_unlocked_until, Some(end));
+        assert!(list.scheduled_protection.is_some() && list.enabled);
+        protect(&ctx, id).unwrap();
+        assert!(authorize(&ctx, "secret").is_err());
     }
 
     fn scheduled_list(ctx: &AppContext, lock: Option<LockSetup>) -> BlockList {

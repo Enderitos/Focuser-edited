@@ -232,9 +232,11 @@ pub(super) fn dispatch(
                     || engine.has_any_active_protection()
                     || engine.locked_focus_session().is_some()
                     || engine.block_lists().iter().any(|list| {
-                        list.intentional_override_protection
-                            .as_ref()
-                            .is_some_and(|scope| scope.is_active())
+                        list.temporary_unlock_until().is_some()
+                            || list
+                                .intentional_override_protection
+                                .as_ref()
+                                .is_some_and(|scope| scope.is_active())
                     });
                 (locked, engine.has_service_protection(), restore_locked)
             };
@@ -294,7 +296,11 @@ fn allowed(command: &Command) -> bool {
         | Command::GetSharedAllowanceStatus
         | Command::GetProtectionStatus
         | Command::RequestUnlockChallenge { .. }
-        | Command::UnlockProtection { .. }
+        | Command::AuthorizeProtectionUnlock { .. }
+        | Command::ConfirmProtectionUnlock { .. }
+        | Command::CancelProtectionUnlock { .. }
+        | Command::RelockProtection { .. }
+        | Command::RecordMindfulRatings { .. }
         | Command::ResetSettings
         | Command::GetBlockingHealth
         | Command::PomodoroStatus

@@ -6,7 +6,8 @@ import { DashboardPage, DashboardStat, DashboardRank, ChartDay, ChartLine } from
 export { DashboardStat, DashboardRank, ChartDay, ChartLine }
 
 import { Theme, Card, Copy, ActionButton, Toggle } from "theme.slint";
-import { ProtectionUnlock, TimedProtection } from "protection.slint";
+import { MindfulUnlock } from "mindful.slint";
+import { TimedProtection } from "protection.slint";
 import { OverrideSettings } from "override-settings.slint";
 import { SchedulePage, ScheduleCell, ScheduleDay, ScheduleSpan } from "schedule.slint";
 export { ScheduleCell, ScheduleDay, ScheduleSpan }
@@ -170,6 +171,7 @@ export struct ListRow {
     enabled: bool,
     active: bool,
     restricted: bool,
+    temporary: bool,
     lock-action: string,
     can-change-lock: bool,
     protected: bool,
@@ -215,7 +217,12 @@ component ListCard inherits Card {
                 clicked => { root.toggle(); }
             }
         }
-        ListIconButton {
+        if root.item.temporary: ActionButton {
+            label: root.item.lock-action;
+            outlined: true;
+            clicked => { root.protection(); }
+        }
+        if !root.item.temporary: ListIconButton {
             icon: root.item.protected ? @image-url("lock.svg") : @image-url("lock-open.svg");
             icon-color: root.item.protected ? Theme.violet : Theme.muted;
             hint: root.item.lock-action + " · " + root.item.title;
@@ -356,8 +363,7 @@ export component WebsitesWindow inherits Window {
     in property <string> schedule-notice;
     in property <string> schedule-setup-length;
     in property <int> schedule-setup-method;
-    in property <string> schedule-challenge;
-    in property <string> schedule-response;
+    in property <string> schedule-remaining;
     in property <SettingsValues> settings-values;
     in property <[SettingsBrowser]> settings-browsers;
     in property <string> settings-notice;
@@ -373,7 +379,7 @@ export component WebsitesWindow inherits Window {
     callback refresh-list-status();
     Timer {
         interval: 5s;
-        running: root.page == 1 && root.block-lists-tab == 0
+        running: ((root.page == 1 && root.block-lists-tab == 0) || (root.page == 2 && root.schedule-remaining != ""))
             && !root.minimized && root.confirmation == "" && root.protection-dialog == 0;
         triggered => { root.refresh-list-status(); }
     }
@@ -398,6 +404,21 @@ export component WebsitesWindow inherits Window {
     callback delete-allowance(string);
     callback set-shared-allowance(string, int);
 
+    in property <string> mindful-step;
+    in property <string> mindful-prompt;
+    in property <string> mindful-history;
+    in property <int> mindful-seconds;
+    in property <int> mindful-before;
+    in property <int> mindful-after;
+    in property <bool> mindful-scheduled;
+    in property <[bool]> mindful-lights;
+    callback mindful-action(string, int);
+    callback confirm-unlock(string, bool);
+    Timer {
+        interval: 1s;
+        running: !root.minimized && root.protection-dialog == 2 && root.mindful-seconds > 0;
+        triggered => { root.mindful-action("tick", 0); }
+    }
     in property <int> protection-dialog;
     in property <string> protection-title;
     in property <string> protection-challenge;
@@ -455,8 +476,6 @@ export component WebsitesWindow inherits Window {
     callback schedule-lock-setup();
     callback schedule-lock-save(int, string, string);
     callback schedule-unlock();
-    callback schedule-submit-unlock(string);
-    callback schedule-type-challenge(string);
     callback schedule-relock();
     callback schedule-close-dialog();
     callback change-tab(int);
@@ -567,7 +586,7 @@ export component WebsitesWindow inherits Window {
         Rectangle {
             horizontal-stretch: 1;
             background: @linear-gradient(135deg, #171326 0%, Theme.canvas 38%, #0d1218 100%);
-            if root.page == 2: SchedulePage {
+            if root.page == 2 && root.protection-dialog == 0: SchedulePage {
                 lists: root.lists;
                 selected: root.selected;
                 always: root.schedule-always;
@@ -590,8 +609,7 @@ export component WebsitesWindow inherits Window {
                 failed: root.failed;
                 setup-length: root.schedule-setup-length;
                 setup-method: root.schedule-setup-method;
-                challenge: root.schedule-challenge;
-                response: root.schedule-response;
+                remaining: root.schedule-remaining;
                 select-list(index) => { root.select-list(index); }
                 refresh => { root.refresh(); }
                 mode(always) => { root.schedule-mode(always); }
@@ -608,8 +626,6 @@ export component WebsitesWindow inherits Window {
                 lock-setup => { root.schedule-lock-setup(); }
                 lock-save(method, length, password) => { root.schedule-lock-save(method, length, password); }
                 unlock => { root.schedule-unlock(); }
-                submit-unlock(response) => { root.schedule-submit-unlock(response); }
-                type-challenge(key) => { root.schedule-type-challenge(key); }
                 relock => { root.schedule-relock(); }
                 close-dialog => { root.schedule-close-dialog(); }
             }
@@ -674,10 +690,10 @@ export component WebsitesWindow inherits Window {
                 action(name) => { root.settings-action(name); }
                 browser-action(index) => { root.settings-browser-action(index); }
             }
-            if root.page == 0 || root.page == 1: VerticalLayout {
+            if root.page == 0 || root.page == 1 || (root.page == 2 && root.protection-dialog != 0): VerticalLayout {
                 padding: 24px;
                 spacing: 12px;
-                HorizontalLayout {
+                if root.page != 2: HorizontalLayout {
                     spacing: 12px;
                     VerticalLayout {
                         spacing: 5px;
@@ -839,7 +855,7 @@ export component WebsitesWindow inherits Window {
                         }
                     }
                 }
-                if root.page == 1 && root.protection-dialog != 0: ScrollView {
+                if root.protection-dialog != 0: ScrollView {
                     vertical-stretch: 1;
                     horizontal-scrollbar-policy: always-off;
                     content-width: self.visible-width;
@@ -849,7 +865,7 @@ export component WebsitesWindow inherits Window {
                         height: self.preferred-height;
                         alignment: center;
                         Card {
-                            width: 478px;
+                            width: root.protection-dialog == 2 ? 528px : 478px;
                             VerticalLayout {
                                 padding: 20px;
                                 spacing: 10px;
@@ -870,11 +886,21 @@ export component WebsitesWindow inherits Window {
                                     }
                                     cancel => { root.close-protection(); }
                                 }
-                                if root.protection-dialog == 2: ProtectionUnlock {
+                                if root.protection-dialog == 2: MindfulUnlock {
+                                    step: root.mindful-step;
+                                    scheduled: root.mindful-scheduled;
+                                    seconds: root.mindful-seconds;
+                                    before: root.mindful-before;
+                                    after: root.mindful-after;
+                                    prompt: root.mindful-prompt;
+                                    history: root.mindful-history;
+                                    lights: root.mindful-lights;
+                                    action(name, value) => { root.mindful-action(name, value); }
+                                    confirm(minutes, permanent) => { root.confirm-unlock(minutes, permanent); }
                                     challenge: root.protection-challenge;
                                     response: root.protection-response;
                                     type-key(key) => { root.type-protection-challenge(key); }
-                                    unlock(response) => { root.unlock-protection(response); }
+                                    verify(response) => { root.unlock-protection(response); }
                                     cancel => { root.close-protection(); }
                                 }
                                 if root.protection-notice != "": Copy {

@@ -49,6 +49,8 @@ impl From<Configuration> for Document {
         let mut block_lists = config.block_lists;
         for list in &mut block_lists {
             list.schedule_unlocked_until = None;
+            list.manual_edit_until = None;
+            list.scheduled_edit_until = None;
         }
         Self {
             version: FORMAT,
@@ -179,6 +181,8 @@ fn validate(document: &mut Document) -> CommandOutcome<()> {
             scope.id = new_id();
         }
         list.schedule_unlocked_until = None;
+        list.manual_edit_until = None;
+        list.scheduled_edit_until = None;
     }
     let mut ids = HashSet::new();
     for item in document.allowances.iter().flatten() {

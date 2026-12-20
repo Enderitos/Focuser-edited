@@ -1,6 +1,6 @@
 import { ComboBox, ScrollView } from "std-widgets.slint";
 import { ActionButton as ScheduleButton, Card, Copy, Theme, Toggle } from "theme.slint";
-import { ProtectionUnlock, UnlockMethod } from "protection.slint";
+import { UnlockMethod } from "protection.slint";
 
 export { ScheduleButton, Toggle }
 
@@ -161,8 +161,7 @@ export component SchedulePage inherits Rectangle {
     in property <bool> failed;
     in property <string> setup-length;
     in property <int> setup-method;
-    in property <string> challenge;
-    in property <string> response;
+    in property <string> remaining;
     callback select-list(int);
     callback refresh;
     callback mode(bool);
@@ -179,8 +178,6 @@ export component SchedulePage inherits Rectangle {
     callback lock-setup;
     callback lock-save(int, string, string);
     callback unlock;
-    callback submit-unlock(string);
-    callback type-challenge(string);
     callback relock;
     callback close-dialog;
     private property <bool> editable: root.dialog == 0;
@@ -452,7 +449,7 @@ export component SchedulePage inherits Rectangle {
                         Toggle {
                             hint: "Lock during schedule";
                             checked: root.lock-state > 0;
-                            enabled: root.editable && !root.locked && (root.ending-hours || self.checked);
+                            enabled: root.editable && !root.locked && root.remaining == "" && (root.ending-hours || self.checked);
                             clicked => { root.lock-toggle(); }
                         }
                         Copy { text: "Lock during schedule"; color: root.ending-hours ? Theme.ink : Theme.muted; vertical-alignment: center; }
@@ -461,15 +458,21 @@ export component SchedulePage inherits Rectangle {
                         if root.lock-state > 0: Copy { text: root.lock-method; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
                         Rectangle { horizontal-stretch: 1; }
                         if root.lock-state == 1: Copy { text: "Locks when the schedule starts"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
-                        if root.lock-state > 0 && root.lock-state != 2 && !root.locked: ScheduleButton {
+                        if root.remaining == "" && root.lock-state > 0 && root.lock-state != 2 && !root.locked: ScheduleButton {
                             label: "Change unlock method"; enabled: root.editable; clicked => { root.lock-setup(); }
                         }
                         if root.lock-state == 2 && root.can-unlock: ScheduleButton {
                             label: "Unlock for editing"; outlined: true; enabled: root.editable; clicked => { root.unlock(); }
                         }
-                        if root.lock-state == 3: ScheduleButton {
+                        if root.lock-state == 3 && root.remaining == "": ScheduleButton {
                             label: "Lock again now"; outlined: true; enabled: root.editable; clicked => { root.relock(); }
                         }
+                    }
+                    if root.remaining != "": HorizontalLayout {
+                        padding: 10px;
+                        Copy { text: root.remaining; color: #c4b5fd; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        ScheduleButton { label: "Relock now"; outlined: true; enabled: root.editable; clicked => { root.relock(); } }
                     }
                     if !root.ending-hours: Rectangle { height: 1px; background: Theme.border; }
                     if !root.ending-hours: HorizontalLayout {
@@ -495,7 +498,7 @@ export component SchedulePage inherits Rectangle {
                 padding: 24px;
                 spacing: 12px;
                 Copy {
-                    text: root.dialog == 1 ? "This schedule needs a gap" : root.dialog == 2 ? "Lock " + root.lists[root.selected] + " during its schedule" : "Unlock for editing";
+                    text: root.dialog == 1 ? "This schedule needs a gap" : "Lock " + root.lists[root.selected] + " during its schedule";
                     font-size: 19px; font-weight: 600; wrap: word-wrap;
                 }
                 if root.dialog == 1: Copy { text: root.notice; color: Theme.muted; wrap: word-wrap; }
@@ -519,14 +522,6 @@ export component SchedulePage inherits Rectangle {
                             clicked => { root.lock-save(method.method, method.length, method.password); method.clear-password(); }
                         }
                     }
-                }
-                if root.dialog == 3: ProtectionUnlock {
-                    action: "Unlock for editing";
-                    challenge: root.challenge;
-                    response: root.response;
-                    type-key(key) => { root.type-challenge(key); }
-                    unlock(response) => { root.submit-unlock(response); }
-                    cancel => { root.close-dialog(); }
                 }
                 if root.dialog >= 2 && root.notice != "": Copy { text: root.notice; color: #fbbf24; wrap: word-wrap; accessible-live-region: polite; }
                 if root.dialog == 1: HorizontalLayout {

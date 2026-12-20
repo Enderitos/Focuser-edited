@@ -1,0 +1,197 @@
+import { LineEdit } from "std-widgets.slint";
+import { ActionButton, Copy, Theme } from "theme.slint";
+import { ProtectionUnlock } from "protection.slint";
+
+component Prompt inherits Copy {
+    font-size: 19px;
+    font-weight: 600;
+    wrap: word-wrap;
+    horizontal-alignment: center;
+}
+
+component Detail inherits Copy {
+    color: Theme.muted;
+    horizontal-alignment: center;
+    wrap: word-wrap;
+}
+
+component DurationPicker inherits VerticalLayout {
+    in property <bool> scheduled;
+    callback temporary(string);
+    callback permanent();
+    private property <string> minutes: "5";
+    spacing: 12px;
+    Prompt { text: "Unlock temporarily"; }
+    Detail {
+        text: root.scheduled
+            ? "Edit until the timer runs out or this schedule ends. Future schedules stay protected."
+            : "Your original lock returns when the timer ends, unless it expires first.";
+    }
+    HorizontalLayout {
+        spacing: 6px;
+        for value in ["5", "15", "30", "60"]: ActionButton {
+            label: value + " min";
+            outlined: true;
+            primary: root.minutes == value;
+            clicked => { root.minutes = value; }
+        }
+    }
+    HorizontalLayout {
+        alignment: center;
+        spacing: 10px;
+        Copy { text: "Custom minutes"; vertical-alignment: center; }
+        LineEdit {
+            width: 96px; text <=> root.minutes; input-type: number;
+            accessible-label: "Custom unlock duration in minutes";
+        }
+    }
+    ActionButton {
+        primary: true; label: "Unlock temporarily";
+        enabled: root.minutes != "";
+        clicked => { root.temporary(root.minutes); }
+    }
+    ActionButton {
+        label: root.scheduled ? "Unlock for the rest of this schedule…" : "Unlock permanently…";
+        clicked => { root.permanent(); }
+    }
+}
+
+export component MindfulUnlock inherits VerticalLayout {
+    in property <string> step;
+    in property <bool> scheduled;
+    in property <int> seconds;
+    in property <int> before;
+    in property <int> after;
+    in property <string> prompt;
+    in property <string> history;
+    in property <[bool]> lights;
+    in property <string> challenge;
+    in property <string> response;
+    callback action(string, int);
+    callback type-key(string);
+    callback verify(string);
+    callback confirm(string, bool);
+    callback cancel();
+    spacing: 16px;
+    private property <bool> rating: step == "before" || step == "after";
+    private property <bool> timed: step == "reflect" || step == "move" || step == "puzzle" || step == "solved";
+
+    Copy {
+        text: root.scheduled ? "SCHEDULED LOCK" : "MANUAL LOCK";
+        font-size: 11px; font-weight: 600; color: #b59aff;
+        horizontal-alignment: center;
+    }
+    if root.rating: VerticalLayout {
+        spacing: 12px;
+        Prompt { text: root.step == "before" ? "How strong is the urge to unlock?" : "How strong is the urge now?"; }
+        Detail { text: root.step == "before" ? "Take a moment before you decide. Your list stays protected throughout the break." : "Choose the number that fits this moment."; }
+        HorizontalLayout {
+            spacing: 4px;
+            for score in 11: ActionButton {
+                label: "\{score}"; hint: "Urge \{score} out of 10";
+                outlined: true; control-height: 44px;
+                clicked => { root.action("rate", score); }
+            }
+        }
+        HorizontalLayout {
+            Copy { text: "No urge"; color: Theme.muted; }
+            Rectangle { horizontal-stretch: 1; }
+            Copy { text: "Very strong"; color: Theme.muted; }
+        }
+    }
+    if root.step == "reflect": Prompt { text: root.prompt; }
+    if root.step == "choose": VerticalLayout {
+        spacing: 12px;
+        Prompt { text: "Choose a three-minute break"; }
+        Detail { text: "Give your hands a quiet puzzle or step away from the screen."; }
+        ActionButton {
+            outlined: true; control-height: 50px; label: "Violet lights  ·  Puzzle";
+            clicked => { root.action("puzzle", 0); }
+        }
+        ActionButton {
+            outlined: true; control-height: 50px; label: "Movement break";
+            clicked => { root.action("move", 0); }
+        }
+    }
+    if root.step == "move": VerticalLayout {
+        spacing: 10px;
+        Prompt { text: root.seconds > 120 ? "Let your shoulders drop" : root.seconds > 60 ? "Find an easy rhythm" : "Slow down and settle"; }
+        Detail {
+            text: root.seconds > 120 ? "Look away from the screen. Gently roll your shoulders if that feels comfortable."
+                : root.seconds > 60 ? "Take a few steps or move your feet while seated. Go at your own pace."
+                : "Rest your hands and notice where your feet meet the floor.";
+        }
+    }
+    if root.step == "puzzle": VerticalLayout {
+        spacing: 8px;
+        Prompt { text: "Quiet the violet lights"; }
+        Detail { text: "Each tap flips one light and its neighbors above, below and to either side. Turn them all off at your own pace."; }
+        for row in 3: HorizontalLayout {
+            alignment: center; spacing: 8px;
+            for col in 3: ActionButton {
+                private property <int> cell: row * 3 + col;
+                primary: root.lights[self.cell];
+                label: self.primary ? "●" : "○";
+                hint: "Light \{self.cell + 1}, " + (self.primary ? "on" : "off");
+                width: 50px; control-height: 50px; border-radius: 25px;
+                outlined: true;
+                clicked => { root.action("tap", self.cell); }
+            }
+        }
+    }
+    if root.step == "solved": VerticalLayout {
+        spacing: 10px;
+        Prompt { text: "All quiet"; }
+        Detail { text: "Rest for a moment or try another pattern."; }
+        ActionButton { outlined: true; label: "Another pattern"; clicked => { root.action("again", 0); } }
+    }
+    if root.timed: VerticalLayout {
+        spacing: 8px;
+        Copy {
+            text: "\{floor(root.seconds / 60)}:" + (mod(root.seconds, 60) < 10 ? "0" : "") + "\{mod(root.seconds, 60)}";
+            font-size: 26px; font-weight: 600; color: #c4b5fd; horizontal-alignment: center;
+        }
+        Rectangle {
+            height: 5px; border-radius: 3px; background: Theme.border;
+            Rectangle {
+                height: parent.height; border-radius: 3px; background: Theme.violet;
+                width: parent.width * (1 - root.seconds / (root.step == "reflect" ? 20 : 180));
+            }
+        }
+    }
+    if root.step == "results": VerticalLayout {
+        spacing: 12px;
+        Prompt { text: "Before   \{root.before}    →    \{root.after}   Now"; }
+        Detail { text: root.history; }
+        Detail { text: "Your list is still protected. Would you like to leave it that way?"; }
+        ActionButton { primary: true; label: "Keep protection"; clicked => { root.cancel(); } }
+        ActionButton { outlined: true; label: "Continue unlocking"; clicked => { root.action("continue", 0); } }
+    }
+    if root.step == "verify": ProtectionUnlock {
+        action: "Verify"; challenge: root.challenge; response: root.response;
+        type-key(key) => { root.type-key(key); }
+        unlock(value) => { root.verify(value); }
+        cancel => { root.cancel(); }
+    }
+    if root.step == "duration": DurationPicker {
+        scheduled: root.scheduled;
+        temporary(minutes) => { root.confirm(minutes, false); }
+        permanent => { root.action("permanent", 0); }
+    }
+    if root.step == "confirm": VerticalLayout {
+        spacing: 10px;
+        Prompt { text: root.scheduled ? "Unlock this occurrence?" : "Remove manual protection?"; }
+        Detail { text: root.scheduled ? "The list will be editable until this occurrence ends. Future schedules stay protected."
+            : "This removes the manual lock and its unlock method. You’ll need to set it up again to restore it."; }
+        ActionButton { outlined: true; label: "Back to temporary unlock"; clicked => { root.action("back", 0); } }
+        ActionButton {
+            primary: true;
+            label: root.scheduled ? "Confirm for this occurrence" : "Confirm permanent unlock";
+            clicked => { root.confirm("", true); }
+        }
+    }
+    if root.step == "duration" || root.step == "confirm": Detail { text: "Blocking stays on. Other locks still apply."; }
+    if root.step != "results" && root.step != "verify": ActionButton {
+        label: "Cancel and keep protection"; clicked => { root.cancel(); }
+    }
+}

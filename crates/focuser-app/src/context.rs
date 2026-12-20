@@ -90,6 +90,7 @@ pub struct AppContext {
     pub allowance_tracker: AllowanceTracker,
     pomodoro_events: Mutex<Vec<PomodoroEvent>>,
     recent_website_blocks: Mutex<RecentWebsiteBlocks>,
+    pub(crate) pending_unlock: Mutex<Option<crate::execute::mindful::Authorization>>,
     system: Arc<dyn SystemSync>,
 }
 
@@ -101,6 +102,7 @@ impl AppContext {
             allowance_tracker: AllowanceTracker::new(),
             pomodoro_events: Mutex::new(Vec::new()),
             recent_website_blocks: Mutex::default(),
+            pending_unlock: Mutex::default(),
             system,
         }
     }

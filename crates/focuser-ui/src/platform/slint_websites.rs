@@ -78,7 +78,11 @@ fn show_websites(state: Arc<Backend>, override_list: Option<EntityId>) -> anyhow
     let view = WebsitesWindow::new()?;
     pages::bind(&view, state)?;
     select(&view);
-    view.window().on_close_requested(|| {
+    let weak = view.as_weak();
+    view.window().on_close_requested(move || {
+        if let Some(view) = weak.upgrade() {
+            view.invoke_close_protection();
+        }
         // Destroy the window and models after Slint has processed the hide.
         let _ = slint::invoke_from_event_loop(|| {
             VIEW.with_borrow_mut(|slot| {

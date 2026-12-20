@@ -31,6 +31,11 @@ pub struct BlockList {
     /// Trusted occurrence bypass; never accepted from wholesale list updates.
     #[serde(default)]
     pub schedule_unlocked_until: Option<DateTime<Utc>>,
+    // Separate deadlines leave the original commitments intact during editing.
+    #[serde(default)]
+    pub manual_edit_until: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub scheduled_edit_until: Option<DateTime<Utc>>,
     pub breaks: Option<BreakConfig>,
     /// Optional shared budget per merged weekly schedule occurrence.
     #[serde(default)]
@@ -58,6 +63,8 @@ impl BlockList {
             schedule: None,
             scheduled_protection: None,
             schedule_unlocked_until: None,
+            manual_edit_until: None,
+            scheduled_edit_until: None,
             breaks: None,
             shared_allowance: None,
             intentional_override: None,
@@ -158,10 +165,7 @@ impl BlockList {
             return None;
         }
         let (started_at, expires_at) = self.occurrence_at(now.clone())?;
-        if self
-            .schedule_unlocked_until
-            .is_some_and(|until| now.with_timezone(&Utc) < until)
-        {
+        if self.schedule_bypassed_at(now.with_timezone(&Utc)) {
             return None;
         }
         Some(Protection {
@@ -171,6 +175,22 @@ impl BlockList {
             prevent_service_stop: true,
             prevent_uninstall: true,
         })
+    }
+
+    fn schedule_bypassed_at(&self, now: DateTime<Utc>) -> bool {
+        self.schedule_unlocked_until
+            .max(self.scheduled_edit_until)
+            .is_some_and(|end| now < end)
+    }
+
+    /// The next temporary unlock to expire. Expiry needs no database write.
+    pub fn temporary_unlock_until(&self) -> Option<DateTime<Utc>> {
+        let now = Utc::now();
+        [self.manual_edit_until, self.scheduled_edit_until]
+            .into_iter()
+            .flatten()
+            .filter(|end| *end > now)
+            .min()
     }
 
     pub fn scheduled_lock_state(&self) -> ScheduledLockState {
@@ -194,10 +214,7 @@ impl BlockList {
         {
             return ScheduledLockState::Locked;
         }
-        if self
-            .schedule_unlocked_until
-            .is_some_and(|end| now.with_timezone(&Utc) < end)
-        {
+        if self.schedule_bypassed_at(now.with_timezone(&Utc)) {
             return ScheduledLockState::UnlockedForEditing;
         }
         if self.enabled {
@@ -217,9 +234,10 @@ impl BlockList {
         self.manual_protection_at(Utc::now())
     }
 
-    fn manual_protection_at(&self, now: DateTime<Utc>) -> Option<&Protection> {
+    pub fn manual_protection_at(&self, now: DateTime<Utc>) -> Option<&Protection> {
         self.protection
             .as_ref()
+            .filter(|_| self.manual_edit_until.is_none_or(|end| now >= end))
             .filter(|p| p.is_active_at(now) && (p.expires_at.is_some() || self.lock.is_some()))
     }
 
@@ -280,6 +298,14 @@ impl BlockList {
     }
 
     pub fn reconcile_schedule_bypass_at<T: chrono::TimeZone>(&mut self, now: DateTime<T>) {
+        // Editing the schedule must never extend a timed unlock.
+        self.scheduled_edit_until = self
+            .scheduled_edit_until
+            .filter(|end| *end > now.with_timezone(&Utc))
+            .and_then(|until| {
+                self.occurrence_at(now.clone())
+                    .map(|(_, end)| until.min(end))
+            });
         self.schedule_unlocked_until = self.schedule_unlocked_until.and_then(|until| {
             if until <= now.with_timezone(&Utc) {
                 return None;
@@ -526,7 +552,7 @@ pub struct ScheduledProtection {
 
 // ─── Protection ────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Type)]
 pub struct Protection {
     pub prevent_uninstall: bool,
     pub prevent_service_stop: bool,
@@ -639,7 +665,7 @@ impl Protection {
 /// the only way out is to wait for `expires_at`. Adding a lock is a
 /// deliberate trade: an escape hatch exists, but only through friction
 /// (retyping a random string) or a secret (a password).
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum Lock {
     /// Must enter this password to unlock early. Stored as an Argon2 hash —
     /// never the plaintext.

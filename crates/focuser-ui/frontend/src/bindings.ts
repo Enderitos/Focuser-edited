@@ -115,6 +115,8 @@ export type BlockList = {
 	scheduled_protection?: ScheduledProtection | null,
 	/**  Trusted occurrence bypass; never accepted from wholesale list updates. */
 	schedule_unlocked_until?: string | null,
+	manual_edit_until?: string | null,
+	scheduled_edit_until?: string | null,
 	breaks: BreakConfig | null,
 	/**  Optional shared budget per merged weekly schedule occurrence. */
 	shared_allowance?: SharedAllowanceConfig | null,
@@ -351,6 +353,22 @@ export type Command =
 { cmd: "unlock_protection"; args: {
 	list_id: string,
 	response: string,
+} } | { cmd: "authorize_protection_unlock"; args: {
+	list_id: string,
+	scheduled: boolean,
+	started_at: string,
+	response: string,
+} } | { cmd: "confirm_protection_unlock"; args: {
+	ticket: string,
+	minutes: number | null,
+	permanent: boolean,
+} } | { cmd: "cancel_protection_unlock"; args: {
+	ticket: string,
+} } | { cmd: "relock_protection"; args: {
+	list_id: string,
+} } | { cmd: "record_mindful_ratings"; args: {
+	before: number,
+	after: number,
 } } | { cmd: "get_setting"; args: {
 	key: string,
 	default: string | null,

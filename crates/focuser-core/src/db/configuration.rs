@@ -106,6 +106,7 @@ pub(super) fn ensure_replaceable(conn: &Connection, lists: &[BlockList]) -> Resu
     if lists.iter().any(|list| {
         list.is_modification_protected()
             || list.has_active_protection()
+            || list.temporary_unlock_until().is_some()
             || list
                 .intentional_override_protection
                 .as_ref()

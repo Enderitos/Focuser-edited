@@ -336,6 +336,7 @@ impl Page {
             .find(|list| Some(list.id) == self.selected);
         self.schedule.sync(list, false);
         self.publish_schedule_grid(view);
+        view.set_schedule_remaining(list.map(protection::remaining).unwrap_or_default().into());
         let Some(list) = list else { return };
         view.set_schedule_locked(
             list.is_modification_protected() || self.focus_lock == Some(list.id),
@@ -358,7 +359,7 @@ impl Page {
             }
             None => "No early unlock".into(),
         });
-        view.set_schedule_can_unlock(list.effective_lock().is_some());
+        view.set_schedule_can_unlock(list.has_active_protection() && list.effective_lock().is_some());
     }
 
     pub(super) fn publish_schedule_grid(&self, view: &WebsitesWindow) {
@@ -512,8 +513,6 @@ impl Page {
     pub(super) fn close_schedule_dialog(&self, view: &WebsitesWindow) {
         view.set_schedule_dialog(0);
         view.set_schedule_notice("".into());
-        view.set_schedule_challenge("".into());
-        view.set_schedule_response("".into());
     }
 
     pub(super) fn setup_schedule_lock(&self, view: &WebsitesWindow) {
@@ -555,44 +554,6 @@ impl Page {
                 lock,
             },
         );
-    }
-
-    pub(super) fn prepare_schedule_unlock(&self, view: &WebsitesWindow) {
-        let Some(list) = self.selected_list() else {
-            return;
-        };
-        let challenge = match list.effective_lock() {
-            Some(Lock::RandomText { .. }) => match execute(
-                &self.state,
-                Command::RequestUnlockChallenge { list_id: list.id },
-            ) {
-                Ok(CommandResult::Text(challenge)) => challenge,
-                Err(error) => {
-                    feedback(view, &error.to_string(), true);
-                    return;
-                }
-                _ => {
-                    feedback(view, "Unexpected unlock challenge response.", true);
-                    return;
-                }
-            },
-            Some(Lock::Password { .. }) => String::new(),
-            None => return,
-        };
-        view.set_schedule_challenge(challenge.into());
-        view.set_schedule_response("".into());
-        view.set_schedule_notice("".into());
-        view.set_schedule_dialog(3);
-    }
-
-    pub(super) fn type_schedule_challenge(&self, view: &WebsitesWindow, key: &str) {
-        let (response, notice) = type_challenge(
-            &view.get_schedule_challenge(),
-            &view.get_schedule_response(),
-            key,
-        );
-        view.set_schedule_notice(notice.into());
-        view.set_schedule_response(response.into());
     }
 
     pub(super) fn apply_schedule_dialog(&mut self, view: &WebsitesWindow, command: Command) {
