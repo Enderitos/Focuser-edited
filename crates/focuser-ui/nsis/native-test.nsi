@@ -142,14 +142,14 @@ Function .onInit
   SetShellVarContext current
   StrCpy $VersionSummary "Incoming version: ${APP_VERSION}"
   StrCpy $DesktopChoice ${BST_UNCHECKED}
-  IfFileExists "$DESKTOP\Focuser.lnk" 0 +2
-    StrCpy $DesktopChoice ${BST_CHECKED}
 
   ClearErrors
   ReadRegStr $0 HKLM "${NATIVE_UNINSTALL_KEY}" "InstallLocation"
   ${If} ${Errors}
     StrCpy $SetupTitle "Install Focuser"
   ${Else}
+    IfFileExists "$DESKTOP\Focuser.lnk" 0 +2
+      StrCpy $DesktopChoice ${BST_CHECKED}
     ReadRegStr $0 HKLM "${NATIVE_UNINSTALL_KEY}" "DisplayVersion"
     ${If} $0 == ""
       StrCpy $0 "Unavailable"

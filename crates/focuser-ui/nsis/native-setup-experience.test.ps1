@@ -107,9 +107,10 @@ if ($wizard -notmatch '(?s)ReadRegStr[^\r\n]+"InstallLocation".+?"Install Focuse
     $wizard -notmatch 'Incoming version: \$\{APP_VERSION\}') {
     throw 'The wizard must distinguish a fresh install, an exact-build repair, and an upgrade with version information.'
 }
-if ($wizard -notmatch '(?m)^!define MUI_FINISHPAGE_RUN_FUNCTION OpenFocuser$' -or
+if ($wizard -notmatch '(?m)^!define MUI_FINISHPAGE_RUN\r?$' -or
+    $wizard -notmatch '(?m)^!define MUI_FINISHPAGE_RUN_FUNCTION OpenFocuser\r?$' -or
     $wizard -match '(?m)^!define MUI_FINISHPAGE_RUN_NOTCHECKED\b' -or
-    $wizard -notmatch '(?m)^ *StrCpy \$DesktopChoice \$\{BST_UNCHECKED\}$') {
+    $wizard -notmatch '(?m)^ *StrCpy \$DesktopChoice \$\{BST_UNCHECKED\}\r?$') {
     throw 'Open Focuser must be opt-out and the desktop shortcut opt-in.'
 }
 $open = [regex]::Match($wizard, '(?ms)^Function OpenFocuser\r?\n(.*?)^FunctionEnd').Groups[1].Value
