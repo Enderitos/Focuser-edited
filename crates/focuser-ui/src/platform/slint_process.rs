@@ -12,7 +12,7 @@ use std::{
     os::windows::io::AsRawHandle,
     sync::{Arc, Mutex, mpsc},
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -52,7 +52,7 @@ enum ToChild {
 
 struct Worker {
     opens: queue::Sender<ViewRequest>,
-    _stop: oneshot::Sender<()>,
+    stop: Option<oneshot::Sender<bool>>,
     thread: JoinHandle<()>,
 }
 
@@ -76,6 +76,25 @@ impl Preview {
 
     pub(super) fn classic_requests(&self) -> impl Iterator<Item = ClassicRequest> + '_ {
         self.classic.1.try_iter()
+    }
+
+    pub(super) fn close_for_upgrade(&mut self) -> Result<()> {
+        let Some(worker) = &mut self.worker else {
+            return Ok(());
+        };
+        if let Some(stop) = worker.stop.take() {
+            let _ = stop.send(true);
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !worker.thread.is_finished() {
+            ensure!(
+                Instant::now() < deadline,
+                "The Focuser window did not close. Close it normally if it is responsive, then retry setup."
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+        self.worker = None;
+        Ok(())
     }
 
     pub(super) fn open(&mut self, state: &Arc<AppState>, request: ViewRequest) {
@@ -123,7 +142,7 @@ impl Preview {
             Ok(thread) => {
                 self.worker = Some(Worker {
                     opens,
-                    _stop: stop,
+                    stop: Some(stop),
                     thread,
                 })
             }
@@ -142,7 +161,7 @@ async fn parent(
     classic: mpsc::SyncSender<ClassicRequest>,
     first_view: ViewRequest,
     views: queue::Receiver<ViewRequest>,
-    mut stopped: oneshot::Receiver<()>,
+    mut stopped: oneshot::Receiver<bool>,
     elevated: bool,
 ) -> Result<()> {
     let id = new_id();
@@ -153,17 +172,28 @@ async fn parent(
         &format!("--slint-child {id} {}", std::process::id()),
         elevated,
     )?;
-    let session = async {
-        wait_for_child(&mut pipe, child.pid).await?;
-        if let Err(error) = parent_session(pipe, &state, &classic, first_view, views).await {
-            tracing::debug!(%error, "Focuser window channel closed");
+    let gracefully = {
+        let session = async {
+            wait_for_child(&mut pipe, child.pid).await?;
+            if let Err(error) = parent_session(pipe, &state, &classic, first_view, views).await {
+                tracing::debug!(%error, "Focuser window channel closed");
+            }
+            Ok(())
+        };
+        tokio::select! {
+            biased;
+            stopped = &mut stopped => stopped.unwrap_or(false),
+            result = session => return result,
         }
-        Ok(())
     };
-    tokio::select! {
-        result = session => result,
-        _ = &mut stopped => Ok(()),
+    if gracefully {
+        // Dropping the authenticated pipe lets the child quit its own event
+        // loop. Keep the job alive even if setup times out waiting for it.
+        while !child.exited() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
     }
+    Ok(())
 }
 
 async fn wait_for_child(pipe: &mut NamedPipeServer, pid: u32) -> Result<()> {

@@ -92,11 +92,28 @@ fn verify_shell(window: HWND) -> io::Result<()> {
         return Err(denied());
     }
 
+    if same_token_user(&shell, &current)? {
+        Ok(())
+    } else {
+        Err(denied())
+    }
+}
+
+/// Compare a live process token with the current Windows account.
+pub fn is_current_process_user(process: HANDLE) -> io::Result<bool> {
+    let other = token(process)?;
+    // SAFETY: The pseudo-handle represents this process.
+    let current = token(unsafe { GetCurrentProcess() })?;
+    same_token_user(&other, &current)
+}
+
+fn same_token_user(other: &OwnedHandle, current: &OwnedHandle) -> io::Result<bool> {
     // A pointer-aligned buffer accommodates TOKEN_USER and the maximum SID.
     // Both buffers remain in place until EqualSid has finished.
-    let mut shell_user = [0usize; 32];
+    let mut other_user = [0usize; 32];
     let mut current_user = [0usize; 32];
-    for (token, data) in [(shell.0, &mut shell_user), (current.0, &mut current_user)] {
+    let mut written = 0;
+    for (token, data) in [(other.0, &mut other_user), (current.0, &mut current_user)] {
         // SAFETY: supplied memory is writable, aligned, and sized in bytes.
         unsafe {
             GetTokenInformation(
@@ -111,13 +128,15 @@ fn verify_shell(window: HWND) -> io::Result<()> {
     }
     // SAFETY: GetTokenInformation initialized these TOKEN_USER values and
     // keeps their SID pointers inside the two still-live buffers.
-    unsafe {
+    match unsafe {
         EqualSid(
-            (*shell_user.as_ptr().cast::<TOKEN_USER>()).User.Sid,
+            (*other_user.as_ptr().cast::<TOKEN_USER>()).User.Sid,
             (*current_user.as_ptr().cast::<TOKEN_USER>()).User.Sid,
         )
+    } {
+        Ok(()) => Ok(true),
+        Err(_) => Ok(false),
     }
-    .map_err(|_| denied())
 }
 
 /// Ensure a machine maintenance operation was started by the account

@@ -85,7 +85,7 @@ fn post_worker_message(message: u32) {
 }
 
 pub fn run(elevated: bool) -> anyhow::Result<()> {
-    use super::startup_recovery;
+    use super::{maintenance, startup_recovery};
     if std::env::args().nth(1).as_deref() == Some(startup_recovery::CONSENT_ARG) {
         anyhow::ensure!(elevated, "Focuser recovery requires administrator consent");
         // UAC can accept credentials for another account. Recovery and the
@@ -140,6 +140,9 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
             None => LoadIconW(None, IDI_APPLICATION)?,
         };
         let window = create_tray_window(instance)?;
+        if elevated && let Err(error) = maintenance::advertise(window) {
+            tracing::warn!(%error, "Could not advertise Focuser upgrade shutdown");
+        }
         let mut icon = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: window,
@@ -277,6 +280,9 @@ unsafe extern "system" fn default_window_proc(
     if message == WM_CLOSE {
         return LRESULT(0);
     }
+    if message == WM_NCDESTROY {
+        super::maintenance::unadvertise(window);
+    }
     // SAFETY: Win32 supplies these arguments to the window procedure.
     unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
@@ -345,6 +351,19 @@ unsafe fn message_loop(
                 _ => {}
             }
             match message.message {
+                super::maintenance::SHUTDOWN if message.hwnd == window && elevated => {
+                    match super::maintenance::receive_shutdown(message.wParam.0, state, || {
+                        #[cfg(feature = "native-slint")]
+                        preview.close_for_upgrade()?;
+                        Ok(())
+                    }) {
+                        Ok(true) => return Ok(()),
+                        Ok(false) => {}
+                        Err(error) => {
+                            tracing::warn!(%error, "Ignored Focuser upgrade shutdown request")
+                        }
+                    }
+                }
                 TRAY_ACTION if message.hwnd == window => {
                     let action = if message.wParam.0 == TRAY_MENU {
                         let selection = tray_menu(window);

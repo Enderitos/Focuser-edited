@@ -132,7 +132,7 @@ try {
     $state = @{
         Trace = [Collections.Generic.List[string]]::new(); InFlight = $true
         Entry = New-Entry $oldSource; FailEntry = $false; FailRestore = $false
-        ResidentStarted = $false
+        ResidentStarted = $false; RefuseShutdown = $false; ShutdownRequests = 0
     }
     $saved = @(
         [pscustomobject] @{ Name = $recoveryTaskName; Enabled = $false; Definition = 'recovery' }
@@ -174,6 +174,17 @@ try {
     function Assert-RegisteredHosts {}
     function Get-NativeProcesses {}
     function Invoke-SetupCheck { $true }
+    function Invoke-SetupProbe($Action, $Argument, $TimeoutMs) {
+        if ($Action -cne '--native-setup-shutdown' -or $Argument -ne 123 -or
+            !$taskModel[$taskName].Enabled -or $taskModel[$recoveryTaskName].Enabled) {
+            throw 'Setup did not request shutdown with the original task settings.'
+        }
+        $state.ShutdownRequests++
+        if ($state.RefuseShutdown) {
+            return @{ Success = $false; Reason = 'Deep Work is locked. Wait for protection to end.' }
+        }
+        return @{ Success = $true; Reason = '' }
+    }
     function Restore-Resident([bool] $ShouldRun) {
         if ($state.FailRestore) { throw 'Injected finalization failure' }
         $state.ResidentStarted = $ShouldRun
@@ -181,7 +192,7 @@ try {
 
     $record = [pscustomobject] @{
         Schema = 1; Sid = $sid; Id = $newMarker; Operation = 'Install'
-        Clean = $false; Baseline = $false; WasRunning = $true
+        Clean = $false; Baseline = $false; WasRunning = $true; ResidentPid = 123
         Tasks = $saved; PriorEntry = New-Entry $oldSource; NextEntry = New-Entry $newSource
         Prior = [pscustomobject] (Get-Inventory $directory)
         Next = [pscustomobject] (Get-Inventory $payload)
@@ -189,13 +200,22 @@ try {
     }
 
     Save-SetupJournal $record
+    $state.RefuseShutdown = $true
+    Assert-Rejected { Invoke-NativeReplacement $record $payload } 'Deep Work is locked'
+    if (!$taskModel[$taskName].Enabled -or $taskModel[$recoveryTaskName].Enabled -or (Test-Path -LiteralPath $previous)) {
+        throw 'A protection refusal changed the scheduled tasks or moved the installed build.'
+    }
+    $null = Repair-PendingSetup
+    $state.RefuseShutdown = $false
+    $state.ResidentStarted = $false
+    Save-SetupJournal $record
     $state.FailEntry = $true
     Assert-Rejected { Invoke-NativeReplacement $record $payload } 'Injected failure'
     if ($state.ResidentStarted -or (Test-Path -LiteralPath $directory)) { throw 'The replacement crossed commit before rollback.' }
     $null = Repair-PendingSetup
     Assert-Inventory $directory $record.Prior
     Assert-Entry $record.PriorEntry
-    if (!$state.ResidentStarted -or (Test-Path -LiteralPath $journalFile) -or (Test-Path -LiteralPath $previous) -or
+    if ($state.ShutdownRequests -ne 2 -or !$state.ResidentStarted -or (Test-Path -LiteralPath $journalFile) -or (Test-Path -LiteralPath $previous) -or
         !$taskModel[$taskName].Enabled -or $taskModel[$recoveryTaskName].Enabled) {
         throw 'Rollback did not restore the prior running and task state.'
     }
@@ -211,6 +231,9 @@ try {
     $null = Repair-PendingSetup
     Assert-Entry $record.NextEntry
     Assert-Inventory $directory $record.Next
+    if (!$state.ResidentStarted -or !$taskModel[$taskName].Enabled -or $taskModel[$recoveryTaskName].Enabled) {
+        throw 'The replacement did not restore the prior running and task preferences.'
+    }
 
     # A repair of the same build is still a separate transaction. The
     # existing installed marker must never be mistaken for this repair.

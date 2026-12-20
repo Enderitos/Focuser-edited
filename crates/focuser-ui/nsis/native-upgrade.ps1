@@ -220,18 +220,18 @@ function Assert-TasksQuiesced($Tasks) {
 
 function Suspend-NativeTasks($Tasks) {
     # Array is ordered recovery, startup. Wait for a recovery invocation
-    # to leave before disabling startup, whose resident may still be running.
+    # to leave before disabling startup. Allow the scheduler to report the
+    # just-closed startup instance as idle before proceeding.
     foreach ($saved in $Tasks) {
         $task = Get-VerifiedTransactionTask $saved
         $task.Enabled = $false
         $task = Get-VerifiedTransactionTask $saved
         if ($task.Enabled) { throw "Could not disable $($saved.Name)." }
-        if ($saved.Name -eq $recoveryTaskName) {
-            Wait-Bounded 15 {
-                $check = Get-VerifiedTransactionTask $saved
-                !$check.Enabled -and $check.State -notin 2, 4 -and $check.GetInstances(0).Count -eq 0
-            } 'The recovery task is still queued or running.'
-        }
+        $description = if ($saved.Name -eq $recoveryTaskName) { 'recovery' } else { 'startup' }
+        Wait-Bounded 15 {
+            $check = Get-VerifiedTransactionTask $saved
+            !$check.Enabled -and $check.State -notin 2, 4 -and $check.GetInstances(0).Count -eq 0
+        } "The $description task is still queued or running. Retry once it has finished."
     }
 }
 
@@ -265,24 +265,38 @@ function Get-NativeProcesses {
     }
 }
 
-function Invoke-SetupCheck([string] $Action, [string] $Argument) {
+function Invoke-SetupProbe([string] $Action, [string] $Argument, [int] $TimeoutMs = 6000) {
     $start = [Diagnostics.ProcessStartInfo]::new($bootstrap)
     $start.Arguments = if ($Argument) { "$Action $Argument" } else { $Action }
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardError = $true
+    $start.StandardErrorEncoding = [Text.Encoding]::UTF8
+    $start.RedirectStandardInput = $Action -ceq '--native-setup-shutdown'
     $process = [Diagnostics.Process]::Start($start)
     try {
-        # Each check emits at most one short diagnostic and does not load the
-        # app. Avoid PowerShell treating a native stderr line as an exception.
-        if (!$process.WaitForExit(6000)) { throw "Setup check did not finish: $Action" }
-        return $process.ExitCode -eq 0
-    } finally { $process.Dispose() }
+        $diagnostic = $process.StandardError.ReadToEndAsync()
+        if (!$process.WaitForExit($TimeoutMs)) { throw "Focuser did not finish the $Action check. Close any open Focuser menus or dialogs and retry setup." }
+        return @{ Success = $process.ExitCode -eq 0; Reason = $diagnostic.GetAwaiter().GetResult().Trim() }
+    } finally {
+        if ($start.RedirectStandardInput) { $process.StandardInput.Close() }
+        $process.Dispose()
+    }
+}
+
+function Invoke-SetupCheck([string] $Action, [string] $Argument) {
+    (Invoke-SetupProbe $Action $Argument).Success
 }
 
 function Restore-Resident([bool] $ShouldRun) {
     if (!$ShouldRun) { return }
     if (!(Invoke-SetupCheck '--native-setup-ready')) {
+        if (Invoke-SetupCheck '--native-setup-authorized-exit') {
+            Wait-Bounded 15 {
+                (Invoke-SetupCheck '--native-setup-ready') -or
+                    @(Get-NativeProcesses | Where-Object ExecutablePath -ieq $installed).Count -eq 0
+            } 'The outgoing Focuser process is still closing. Retry setup after it exits.'
+        }
         $processes = @(Get-NativeProcesses | Where-Object ExecutablePath -ieq $installed)
         if (!$processes.Count) {
             # Same verified interactive account. The previous resident was
@@ -491,12 +505,13 @@ function New-SetupRecord([string] $Mode) {
         })
         if ($running.Count -gt 1 -or ($running.Count -eq 1 -and
             !(Invoke-SetupCheck '--native-setup-enrolled' $running[0].ProcessId))) {
-            throw 'The resident could not be verified for restart. Use tray Quit, then retry setup.'
+            throw 'The resident could not be verified for restart. Close any Focuser window, use tray Quit, then retry setup from the installation account.'
         }
     }
     [pscustomobject] @{
         Schema = 1; Sid = $sid; Id = [guid]::NewGuid().ToString('N'); Operation = $Mode
         Clean = $clean; Baseline = $baseline; WasRunning = [bool] $running.Count
+        ResidentPid = if ($running.Count) { $running[0].ProcessId } else { 0 }
         PriorEntry = $entry; Prior = $prior; Tasks = $tasks
         Next = $null; NextEntry = $null; UninstallCommitted = $false
     }
@@ -519,16 +534,37 @@ function Assert-NoMachineHosts {
     }
 }
 
+function Stop-NativeForReplacement($Record) {
+    $manual = $Record.Operation -eq 'Uninstall'
+    if (!$manual -and $Record.WasRunning) {
+        $reply = Invoke-SetupProbe '--native-setup-shutdown' $Record.ResidentPid 25000
+        if (!$reply.Success) {
+            if ($reply.Reason -cne 'Installed Focuser does not support automatic upgrade shutdown.') {
+                if (!$reply.Reason) { throw 'Focuser did not authorize shutdown. Save the setup details and retry once the resident is ready.' }
+                throw $reply.Reason
+            }
+            Write-Output $reply.Reason
+            $manual = $true
+        }
+    }
+    if ($manual) {
+        Write-Output 'Close any Focuser window, then use Quit from the tray. If Focuser is locked, wait for its protection to end or unlock it through Focuser.'
+    }
+    Write-Output 'If a browser or a Focuser CLI command is holding the installation, close it. Setup will wait up to 90 seconds.'
+    Wait-Bounded 90 { @(Get-NativeProcesses).Count -eq 0 } 'An installation process or browser host is still running. Close the Focuser window, browsers using Focuser, and Focuser CLI commands, then retry setup.'
+    if ($Record.WasRunning -and !(Invoke-SetupCheck '--native-setup-authorized-exit')) {
+        throw 'Focuser did not record an authorized exit. Start Focuser normally and retry setup.'
+    }
+    # A refusal leaves both tasks untouched. The durable authorized exit
+    # suppresses crash recovery until both verified tasks can be suspended.
+    Suspend-NativeTasks $Record.Tasks
+}
+
 function Invoke-NativeReplacement($Record, [string] $Payload) {
     if ($Record.Clean) {
         Invoke-MachineStartup -PrepareDisabledTasks
     } else {
-        Write-Output 'Use tray Quit and close browsers and Focuser CLI commands that are holding the installation.'
-        Wait-Bounded 90 { @(Get-NativeProcesses).Count -eq 0 } 'Focuser, its UI child, native messaging host, CLI, or an uninstaller is still running. Use tray Quit and close the listed app or browsers before retrying.'
-        if ($Record.WasRunning -and !(Invoke-SetupCheck '--native-setup-authorized-exit')) {
-            throw 'The resident did not record a lock-aware authorized Quit.'
-        }
-        Suspend-NativeTasks $Record.Tasks
+        Stop-NativeForReplacement $Record
         Assert-TasksQuiesced $Record.Tasks
         Assert-Entry $Record.PriorEntry
         Assert-RegisteredHosts

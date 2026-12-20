@@ -1,4 +1,5 @@
 mod instance;
+pub(crate) mod maintenance;
 #[cfg(feature = "native-slint")]
 mod settings_files;
 #[cfg(feature = "native-slint")]

@@ -99,7 +99,6 @@ pub(super) struct Child {
     job: Option<WindowJob>,
 }
 
-#[cfg(test)]
 impl Child {
     pub(super) fn exited(&self) -> bool {
         // SAFETY: the child retains the process handle.

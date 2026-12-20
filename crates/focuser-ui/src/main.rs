@@ -666,6 +666,10 @@ fn warm_app_icons(state: &Arc<AppState>) {
 /// ticked is a commitment about the block list, not about the app staying up.
 fn quit_blocked_by(state: &Arc<AppState>) -> Option<String> {
     let engine = state.engine.lock().ok()?;
+    quit_protection_reason(&engine)
+}
+
+fn quit_protection_reason(engine: &BlockEngine) -> Option<String> {
     if let Some((_, rounds)) = engine.locked_focus_session() {
         return Some(match rounds {
             1 => "Focus session — locked for 1 more round".into(),

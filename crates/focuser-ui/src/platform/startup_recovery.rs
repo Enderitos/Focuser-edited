@@ -635,29 +635,57 @@ pub(super) fn note_start(scheduled: bool) {
     }
 }
 
-fn mark_exit() -> Result<()> {
+fn mark_exit(maintenance: bool) -> Result<()> {
     if !crate::elevation_status()? {
+        ensure!(
+            !maintenance,
+            "Upgrade shutdown requires the elevated resident."
+        );
         return Ok(());
     }
     let Some(config) = Key::open(HKEY_LOCAL_MACHINE, CONFIG_KEY, false)? else {
+        ensure!(
+            !maintenance,
+            "Focuser recovery configuration is missing. Retry after verifying the protected installation."
+        );
         return Ok(());
     };
     let Some(key) = Key::open(config.0, STATE_KEY, true)? else {
+        ensure!(
+            !maintenance,
+            "Focuser recovery session is missing. Retry after restarting Focuser."
+        );
         return Ok(());
     };
     let lock = state_lock_file()?;
-    lock.lock()?;
+    if maintenance {
+        ensure!(
+            try_lock_state(&lock)?,
+            "The Focuser recovery check is busy. Retry setup in a few seconds."
+        );
+    } else {
+        lock.lock()?;
+    }
     let mut state = key.state(logon_id()?)?;
     if state.authorize_exit(std::process::id()) {
         key.save(&state)?;
+    } else {
+        ensure!(
+            !maintenance,
+            "Focuser is not enrolled for protected recovery. Retry after restarting Focuser."
+        );
     }
     Ok(())
 }
 
 pub(super) fn note_exit() {
-    if let Err(error) = mark_exit() {
+    if let Err(error) = mark_exit(false) {
         tracing::warn!(%error, "Could not record authorized Focuser exit");
     }
+}
+
+pub(super) fn record_setup_exit() -> Result<()> {
+    mark_exit(true)
 }
 
 fn current_session() -> Result<u32> {

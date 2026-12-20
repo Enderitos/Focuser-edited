@@ -10,7 +10,6 @@ CRCCheck force
 !include "LogicLib.nsh"
 !include "x64.nsh"
 !define MAINBINARYSRCPATH "${PAYLOAD}\focuser-ui.exe"
-!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\FocuserNativePrototype"
 
 Var SetupRoot
 Var SetupStage
@@ -89,11 +88,6 @@ Function un.onInit
 FunctionEnd
 
 Section "Native prototype"
-  SetRegView 64
-  ReadRegStr $0 HKLM "${UNINSTALL_KEY}" "InstallLocation"
-  ${If} $0 == "$INSTDIR"
-    !insertmacro AskForQuit
-  ${EndIf}
   !insertmacro CreateSetupStage
   SetOutPath "$SetupStage\payload"
   ClearErrors

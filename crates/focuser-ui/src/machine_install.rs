@@ -69,17 +69,8 @@ fn run_native_setup(image: &std::path::Path) -> anyhow::Result<()> {
 
     use anyhow::{Context, bail, ensure};
 
-    let workspace =
-        focuser_common::windows_paths::program_files(false)?.join("Focuser Machine Setup");
-    let stage = image.parent().context("missing Focuser setup directory")?;
     ensure!(
-        image
-            .file_name()
-            .is_some_and(|name| name == "focuser-setup.exe")
-            && stage
-                .extension()
-                .is_some_and(|extension| extension == "tmp")
-            && stage.parent() == Some(workspace.as_path()),
+        is_setup_helper(image)?,
         "Focuser setup payload is not installed"
     );
     ensure!(
@@ -95,6 +86,10 @@ fn run_native_setup(image: &std::path::Path) -> anyhow::Result<()> {
         Some("--native-setup-enrolled") => {
             let pid = arguments.next().context("missing resident PID")?.parse()?;
             return crate::platform::startup_recovery::verify_setup_enrollment(pid);
+        }
+        Some("--native-setup-shutdown") => {
+            let pid = arguments.next().context("missing resident PID")?.parse()?;
+            return crate::platform::maintenance::request_shutdown(pid);
         }
         Some("--native-setup-authorized-exit") => {
             return crate::platform::startup_recovery::verify_setup_exit();
@@ -156,6 +151,21 @@ fn run_native_setup(image: &std::path::Path) -> anyhow::Result<()> {
         "Native setup failed ({status}). See details above."
     );
     Ok(())
+}
+
+#[cfg(not(feature = "desktop"))]
+pub(crate) fn is_setup_helper(image: &std::path::Path) -> std::io::Result<bool> {
+    let workspace =
+        focuser_common::windows_paths::program_files(false)?.join("Focuser Machine Setup");
+    Ok(image
+        .file_name()
+        .is_some_and(|name| name == "focuser-setup.exe")
+        && image.parent().is_some_and(|stage| {
+            stage
+                .extension()
+                .is_some_and(|extension| extension == "tmp")
+                && stage.parent() == Some(workspace.as_path())
+        }))
 }
 
 pub(crate) fn machine_ui_path() -> std::io::Result<std::path::PathBuf> {
