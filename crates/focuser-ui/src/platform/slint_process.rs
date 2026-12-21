@@ -154,7 +154,7 @@ async fn parent(
     let gracefully = {
         let session = async {
             wait_for_child(&mut pipe, child.pid).await?;
-            if let Err(error) = parent_session(
+            let result = parent_session(
                 pipe,
                 |request| dispatch(&state, request),
                 first_view,
@@ -163,10 +163,13 @@ async fn parent(
                     grant_foreground(child.pid);
                 },
             )
-            .await
-            {
+            .await;
+            if let Err(error) = result {
                 tracing::debug!(%error, "Focuser window channel closed");
             }
+            // A normal close can appear as EOF or a broken pipe just before
+            // the process signals exit. Keep the job alive for that teardown.
+            child.wait_for_exit(IO_TIMEOUT);
             Ok(())
         };
         tokio::select! {
@@ -228,6 +231,9 @@ async fn parent_session(
         Ok(())
     };
     let responses = async {
+        // Refresh the foreground handoff after the child is ready, as well as
+        // immediately before each open sent to an existing child.
+        grant_for_open();
         send(&mut write, &ToChild::Open(first_view)).await?;
         loop {
             let message = tokio::select! {
@@ -481,6 +487,7 @@ mod tests {
     use std::{
         io::{Read, Write},
         net::{SocketAddr, TcpListener, TcpStream},
+        sync::atomic::{AtomicUsize, Ordering},
     };
 
     const FIXTURE: &str = "platform::slint_process::tests::window_peer_fixture";
@@ -503,6 +510,10 @@ mod tests {
                 assert!(matches!(
                     read_frame(&mut pipe).await.unwrap(),
                     Some(ToChild::Open(ViewRequest::Websites))
+                ));
+                assert!(matches!(
+                    read_frame(&mut pipe).await.unwrap(),
+                    Some(ToChild::Open(ViewRequest::Override { from_extension: true }))
                 ));
                 for (command, error) in [
                     (
@@ -589,16 +600,22 @@ mod tests {
                 authenticate(pipe.as_raw_handle(), child.id(), Peer::Client).unwrap();
                 let verified = Arc::new(tokio::sync::Notify::new());
                 let fixture = verified.clone();
-                let (_opens, views) = queue::channel(1);
+                let (opens, views) = queue::channel(1);
+                opens.try_send(ViewRequest::Override { from_extension: true }).unwrap();
+                let grants = Arc::new(AtomicUsize::new(0));
+                let granted = grants.clone();
                 let session = tokio::spawn(async move {
                     parent_session(pipe, |request| {
                         if matches!(&request, Request::Command(command) if matches!(**command, Command::ListBlockLists)) {
                             fixture.notify_one();
                         }
                         dispatch(&state, request)
-                    }, ViewRequest::Websites, views, || {}).await
+                    }, ViewRequest::Websites, views, || {
+                        granted.fetch_add(1, Ordering::Relaxed);
+                    }).await
                 });
                 timeout(CONNECT_TIMEOUT, verified.notified()).await.unwrap();
+                assert_eq!(grants.load(Ordering::Relaxed), 2);
                 assert_official_rules(address);
                 child.kill().unwrap();
                 child.wait().unwrap();

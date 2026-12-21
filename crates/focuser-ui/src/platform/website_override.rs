@@ -33,7 +33,6 @@ enum Stage {
         list_id: EntityId,
         ticket: EntityId,
     },
-    Granted,
 }
 
 pub struct OverrideWindow {
@@ -186,14 +185,7 @@ impl OverrideWindow {
         if message.hwnd == self.window {
             match message.message {
                 CLOSE => {
-                    // SAFETY: Only the owner thread destroys this window.
-                    let _ = unsafe { DestroyWindow(self.window) };
-                    self.window = HWND::default();
-                    return true;
-                }
-                ADVANCE if matches!(self.stage, Stage::Granted) => {
-                    let _ = unsafe { DestroyWindow(self.window) };
-                    self.window = HWND::default();
+                    self.close();
                     return true;
                 }
                 ADVANCE => {
@@ -229,7 +221,6 @@ impl OverrideWindow {
                 }
             }
             Stage::Answer { url, .. } | Stage::Duration { url, .. } => url.clone(),
-            Stage::Granted => return,
         };
         let request = match &self.stage {
             Stage::Site => OverrideRequest::question(url.clone()),
@@ -237,7 +228,6 @@ impl OverrideWindow {
             Stage::Duration {
                 list_id, ticket, ..
             } => OverrideRequest::grant(url.clone(), *list_id, *ticket, value),
-            Stage::Granted => return,
         };
         let reply = state.website_override(request).ok();
         match reply {
@@ -280,15 +270,7 @@ impl OverrideWindow {
             }
             Some(OverrideReply::Granted) => {
                 crate::platform::tray::notify_overrides_changed();
-                self.display(
-                    "Override granted for this list. Reload the site if needed.",
-                    "Close",
-                );
-                // SAFETY: The input is still owned by this window.
-                unsafe {
-                    let _ = ShowWindow(self.input, SW_HIDE);
-                }
-                self.stage = Stage::Granted;
+                self.close();
             }
             Some(OverrideReply::IncorrectAnswer) => {
                 set_text(self.status, "That answer does not match.")
@@ -311,6 +293,12 @@ impl OverrideWindow {
             }
             None => set_text(self.status, "Could not check the override. Try again."),
         }
+    }
+
+    fn close(&mut self) {
+        // SAFETY: The dialog is live and owned by the current thread.
+        let _ = unsafe { DestroyWindow(self.window) };
+        self.window = HWND::default();
     }
 
     fn display(&self, prompt: &str, button: &str) {

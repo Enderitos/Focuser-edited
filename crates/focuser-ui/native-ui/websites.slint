@@ -1100,7 +1100,7 @@ export component WebsitesWindow inherits Window {
     }
 }
 
-export enum OverrideStage { site, answer, duration, granted }
+export enum OverrideStage { site, answer, duration }
 
 export component OverrideDialog inherits Window {
     icon: @image-url("../frontend/public/icon.png");
@@ -1171,16 +1171,12 @@ export component OverrideDialog inherits Window {
                     text: "Start an override for this site on this list. Other lists still enforce their own rules.";
                     wrap: word-wrap;
                 }
-                if stage == OverrideStage.granted: Copy {
-                    text: "Override granted for this list. Reload the site if needed.";
-                    wrap: word-wrap;
-                }
-                if stage != OverrideStage.granted: Copy {
+                Copy {
                     text: stage == OverrideStage.site ? "Website"
                         : stage == OverrideStage.answer ? "Answer" : "Duration in minutes";
                 }
                 entry := LineEdit {
-                    visible: stage != OverrideStage.granted && stage != OverrideStage.answer;
+                    visible: stage != OverrideStage.answer;
                     height: self.visible ? Theme.control-height : 0px;
                     text <=> root.value;
                     accessible-label: stage == OverrideStage.site ? "Website"
@@ -1233,16 +1229,13 @@ export component OverrideDialog inherits Window {
         HorizontalLayout {
             spacing: 10px;
             Rectangle { horizontal-stretch: 1; }
-            if stage != OverrideStage.granted: Button { text: "Cancel"; clicked => { root.dismiss(); } }
+            Button { text: "Cancel"; clicked => { root.dismiss(); } }
             AccentButton {
                 enabled: true;
                 label: stage == OverrideStage.site ? "Confirm website"
                     : stage == OverrideStage.answer ? "Continue"
-                    : stage == OverrideStage.duration ? "Start override" : "Close";
-                clicked => {
-                    if stage == OverrideStage.granted { root.dismiss(); }
-                    else { root.submit(); }
-                }
+                    : "Start override";
+                clicked => { root.submit(); }
             }
         }
     }

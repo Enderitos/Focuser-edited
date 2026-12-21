@@ -91,7 +91,6 @@ fn submit(view: &OverrideDialog, state: &Backend, challenge: &mut Challenge) {
                 minutes: value,
             }
         }
-        OverrideStage::Granted => return,
     };
     match state.call(Request::Override(request)) {
         Ok(OverrideResult::Question {
@@ -114,7 +113,7 @@ fn submit(view: &OverrideDialog, state: &Backend, challenge: &mut Challenge) {
         }
         Ok(OverrideResult::Granted) => {
             challenge.ticket = None;
-            advance(view, OverrideStage::Granted);
+            view.invoke_dismiss();
         }
         Ok(OverrideResult::IncorrectAnswer) => view.set_error("That answer does not match.".into()),
         Ok(OverrideResult::InvalidDuration) => {
@@ -165,9 +164,7 @@ fn advance(view: &OverrideDialog, stage: OverrideStage) {
     view.set_stage(stage);
     view.set_value(Default::default());
     view.set_error(Default::default());
-    if stage != OverrideStage::Granted {
-        view.invoke_focus_entry();
-    }
+    view.invoke_focus_entry();
 }
 
 fn highlight(view: &OverrideDialog, typed: &str) {
@@ -269,6 +266,8 @@ mod tests {
         assert_eq!(view.get_stage(), OverrideStage::Site);
         assert_eq!(view.get_sites().row_data(0).unwrap(), "example.test");
         bind(&view, Backend::local(state.clone()));
+        let weak = view.as_weak();
+        view.on_dismiss(move || weak.upgrade().unwrap().hide().unwrap());
 
         view.set_value("example.test/watch".into());
         assert_eq!(view.get_stage(), OverrideStage::Site);
@@ -308,6 +307,7 @@ mod tests {
         view.invoke_submit();
         assert_eq!(view.get_stage(), OverrideStage::Answer);
         assert!(view.get_error().contains("does not match"));
+        assert!(view.window().is_visible());
 
         view.set_value("Planned research".into());
         view.invoke_submit();
@@ -324,9 +324,32 @@ mod tests {
         view.invoke_submit();
         assert_eq!(view.get_stage(), OverrideStage::Duration);
         assert!(view.get_error().contains("positive"));
+        assert!(view.window().is_visible());
+
+        // A new verification invalidates the dialog's previous grant ticket.
+        assert!(matches!(
+            state
+                .website_override(OverrideRequest::answer(
+                    "https://example.test/watch".into(),
+                    list.id,
+                    "Planned research".into(),
+                ))
+                .unwrap(),
+            OverrideReply::Verified { .. }
+        ));
         view.set_value("5".into());
         view.invoke_submit();
-        assert_eq!(view.get_stage(), OverrideStage::Granted);
+        assert_eq!(view.get_stage(), OverrideStage::Site);
+        assert!(view.get_error().contains("no eligible override"));
+        assert!(view.window().is_visible());
+
+        for value in ["example.test/watch", "Planned research", "5"] {
+            view.set_value(value.into());
+            view.invoke_submit();
+        }
+        assert!(!view.window().is_visible());
+
+        view.show().unwrap();
         view.set_stage(OverrideStage::Site);
         view.set_value("example.test/watch".into());
         view.invoke_submit();

@@ -507,7 +507,9 @@ pub(super) fn grant_foreground(pid: u32) {
     // Windows can refuse a handoff if this process does not own foreground
     // permission. Grant it only to the verified process handling this open.
     // SAFETY: Callers supply the PID of the authenticated resident or managed UI child.
-    let _ = unsafe { AllowSetForegroundWindow(pid) };
+    if let Err(error) = unsafe { AllowSetForegroundWindow(pid) } {
+        tracing::debug!(pid, %error, "Windows declined the foreground handoff");
+    }
 }
 
 pub(super) fn activate_window(window: HWND) {
@@ -516,16 +518,16 @@ pub(super) fn activate_window(window: HWND) {
         if IsIconic(window).as_bool() {
             let _ = ShowWindow(window, SW_RESTORE);
         }
-        // Show explicitly. The first ShowWindow call can inherit a hidden
-        // show state from the process launcher.
+        // Present the window at the top of its normal z-order on explicit
+        // opens. Leave keyboard activation to SetForegroundWindow.
         if let Err(error) = SetWindowPos(
             window,
-            None,
+            HWND_TOP,
             0,
             0,
             0,
             0,
-            SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         ) {
             tracing::warn!(%error, "Could not show the Focuser window");
         }
@@ -906,6 +908,14 @@ mod tests {
             let _ = ShowWindow(hwnd, SW_HIDE);
             activate_window(hwnd);
             assert!(IsWindowVisible(hwnd).as_bool());
+            let _ = ShowWindow(hwnd, SW_MINIMIZE);
+            assert!(IsIconic(hwnd).as_bool());
+            activate_window(hwnd);
+            assert!(!IsIconic(hwnd).as_bool());
+            assert_eq!(
+                GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0,
+                0
+            );
             assert_ne!(
                 GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_APPWINDOW.0,
                 0
@@ -950,10 +960,17 @@ mod tests {
         unsafe { DispatchMessageW(&next_message(window, TRAY)) };
         assert_eq!(next_message(window, TRAY_ACTION).wParam.0, TRAY_MENU);
 
-        let state = Arc::new(AppState::new_headless(
-            focuser_core::BlockEngine::new(focuser_core::Database::open_in_memory().unwrap())
-                .unwrap(),
-        ));
+        use focuser_common::types::{BlockList, IntentionalOverride, WebsiteRule};
+        let db = focuser_core::Database::open_in_memory().unwrap();
+        let mut list = BlockList::new("Focus");
+        list.websites.push(WebsiteRule::domain("example.test"));
+        list.intentional_override = Some(IntentionalOverride {
+            enabled: true,
+            question: "Why?".into(),
+            answer_hash: IntentionalOverride::hash_answer("Work").unwrap(),
+        });
+        db.create_block_list(&list).unwrap();
+        let state = Arc::new(AppState::new_headless(BlockEngine::new(db).unwrap()));
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = server.local_addr().unwrap();
         let api_state = Arc::clone(&state);
@@ -963,10 +980,30 @@ mod tests {
         let mut settings = None;
         #[cfg(not(feature = "native-slint"))]
         let mut override_dialog = None;
+        let mut blocked = TcpStream::connect(address).unwrap();
+        blocked
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let body = r#"{"domain":"example.test","tracking_key":"example.test"}"#;
+        write!(
+            blocked,
+            "POST /api/blocked HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut response = String::new();
+        blocked.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"));
+        show_requested_windows(|_| panic!("a blocked website must not open a window"));
+
         for (request, is_get) in [
             ("GET /api/show HTTP/1.0\r\n\r\n", true),
             (
                 "POST /api/show HTTP/1.1\r\nOrigin: chrome-extension://official\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+                false,
+            ),
+            (
+                "POST /api/show HTTP/1.1\r\nOrigin: moz-extension://official\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
                 false,
             ),
         ] {

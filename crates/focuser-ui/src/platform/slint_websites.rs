@@ -53,12 +53,11 @@ fn win32_hwnd(window: &WinitWindow) -> Option<HWND> {
 }
 
 fn focus(window: &slint::Window) {
-    window.set_minimized(false);
-    window.with_winit_window(|window| {
-        if let Some(hwnd) = win32_hwnd(window) {
-            activate_window(hwnd);
-        }
-    });
+    if let Some(hwnd) = window.with_winit_window(win32_hwnd).flatten() {
+        activate_window(hwnd);
+    } else {
+        window.set_minimized(false);
+    }
 }
 
 fn fit_initial_window(window: &slint::Window) {
@@ -313,6 +312,14 @@ mod tests {
         }
     }
 
+    fn grant(dialog: &OverrideDialog, site: &str) {
+        for value in [site, "Work", "5"] {
+            dialog.set_value(value.into());
+            dialog.invoke_submit();
+        }
+        assert!(!dialog.window().is_visible());
+    }
+
     #[test]
     fn open_focuser_routes_using_fresh_eligible_reports() {
         let (events, loop_events) = mpsc::channel();
@@ -323,6 +330,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let mut list = BlockList::new("Focus");
         list.websites.push(WebsiteRule::domain("eligible.test"));
+        list.websites.push(WebsiteRule::domain("other.test"));
         list.intentional_override = Some(IntentionalOverride {
             enabled: true,
             question: "Why?".into(),
@@ -390,7 +398,7 @@ mod tests {
             OVERRIDE
                 .with_borrow(|slot| std::ptr::eq(slot.as_ref().unwrap().window(), manual.window()))
         );
-        manual.window().dispatch_event(WindowEvent::CloseRequested);
+        grant(&manual, "eligible.test");
         let manual_weak = manual.as_weak();
         drop(manual);
         let Event::Run(release) = loop_events.try_recv().unwrap() else {
@@ -411,7 +419,7 @@ mod tests {
         let Event::Run(release) = loop_events.try_recv().unwrap() else {
             panic!("expected to release the Websites window");
         };
-        show_websites(backend).unwrap();
+        show_websites(backend.clone()).unwrap();
         release();
         assert!(websites.window().is_visible());
         assert!(
@@ -424,6 +432,11 @@ mod tests {
                 websites.window()
             ))
         );
+        state.note_website_block("other.test");
+        state.request_website_override_offer();
+        show(backend, extension).unwrap();
+        let last = OVERRIDE.with_borrow(|slot| slot.as_ref().unwrap().clone_strong());
+        assert_eq!(last.get_value(), "other.test");
         websites
             .window()
             .dispatch_event(WindowEvent::CloseRequested);
@@ -435,6 +448,19 @@ mod tests {
         release();
         assert!(VIEW.with_borrow(Option::is_none));
         assert!(websites_weak.upgrade().is_none());
+        assert!(
+            loop_events.try_recv().is_err(),
+            "the override is still open"
+        );
+
+        grant(&last, "other.test");
+        let last_weak = last.as_weak();
+        drop(last);
+        let Event::Run(release) = loop_events.try_recv().unwrap() else {
+            panic!("expected to release the last window after a successful override");
+        };
+        release();
+        assert!(last_weak.upgrade().is_none());
         assert!(matches!(loop_events.try_recv().unwrap(), Event::Quit));
     }
 }

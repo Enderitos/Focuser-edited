@@ -93,6 +93,13 @@ impl Child {
         // SAFETY: the child retains the process handle.
         unsafe { WaitForSingleObject(self.process.0, 0) == WAIT_OBJECT_0 }
     }
+
+    #[cfg(feature = "native-slint")]
+    pub(super) fn wait_for_exit(&self, timeout: std::time::Duration) {
+        // SAFETY: The launcher owns the process handle. This bounded wait
+        // runs on its dedicated worker after the window channel closes.
+        let _ = unsafe { WaitForSingleObject(self.process.0, timeout.as_millis() as u32) };
+    }
 }
 
 impl Drop for Child {
