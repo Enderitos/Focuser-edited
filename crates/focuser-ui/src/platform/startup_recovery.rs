@@ -154,6 +154,21 @@ impl Enrollment {
     }
 
     fn open_process(&self) -> Result<Option<super::instance::Process>> {
+        let Some(process) = self.open_live_process()? else {
+            return Ok(None);
+        };
+        let image = process.image()?;
+        ensure!(
+            image == self.image,
+            "PID {} image mismatch (expected {}, found {})",
+            self.pid,
+            self.image.display(),
+            image.display()
+        );
+        Ok(Some(process))
+    }
+
+    fn open_live_process(&self) -> Result<Option<super::instance::Process>> {
         ensure!(self.pid != 0);
         // SAFETY: Request only identity inspection and a nonblocking wait.
         let process = match unsafe {
@@ -176,10 +191,12 @@ impl Enrollment {
         match unsafe { WaitForSingleObject(process.0, 0) } {
             WAIT_OBJECT_0 => Ok(None),
             WAIT_TIMEOUT => {
+                let session = super::instance::session(self.pid)?;
                 ensure!(
-                    process.image()? == self.image
-                        && super::instance::session(self.pid)? == self.session,
-                    "enrolled Focuser identity changed"
+                    session == self.session,
+                    "PID {} session mismatch (expected {}, found {session})",
+                    self.pid,
+                    self.session
                 );
                 Ok(Some(process))
             }
@@ -525,10 +542,17 @@ fn setup_enrollment() -> Result<Enrollment> {
         "Focuser is running in another session"
     );
     let process = enrollment
-        .open_process()?
-        .context("The enrolled resident has exited")?;
-    ensure!(process.image()? == crate::machine_install::machine_ui_path()?);
-    ensure!(crate::windows_process_is_elevated(process.0)?);
+        .open_process()
+        .context("Resident identity verification failed")?
+        .context("The enrolled resident exited or its PID was reused")?;
+    ensure!(
+        process.image()? == crate::machine_install::machine_ui_path()?,
+        "Resident image is not the protected installation"
+    );
+    ensure!(
+        crate::windows_process_is_elevated(process.0)?,
+        "Resident is not elevated"
+    );
     Ok(enrollment)
 }
 
@@ -730,8 +754,23 @@ pub(super) fn record_setup_exit() -> Result<()> {
     mark_exit(true)
 }
 
-fn upgrade_coordinator((pid, created): (u32, u64)) -> Result<Enrollment> {
-    let coordinator = Enrollment {
+fn verify_coordinator_image(expected: &Path, image: &Path) -> Result<()> {
+    // GetSystemDirectoryW can spell System32 differently from the process
+    // image. Require the same full path and the same OS-resolved target even
+    // on a volume with case-sensitive directories.
+    ensure!(
+        expected == image
+            || (expected.as_os_str().eq_ignore_ascii_case(image.as_os_str())
+                && expected.canonicalize()? == image.canonicalize()?),
+        "PowerShell coordinator image mismatch (expected {}, found {})",
+        expected.display(),
+        image.display()
+    );
+    Ok(())
+}
+
+fn upgrade_coordinator((pid, created): (u32, u64)) -> Result<(Enrollment, bool)> {
+    let mut coordinator = Enrollment {
         pid,
         created,
         session: current_session()?,
@@ -739,15 +778,24 @@ fn upgrade_coordinator((pid, created): (u32, u64)) -> Result<Enrollment> {
             .join(r"WindowsPowerShell\v1.0\powershell.exe"),
         scheduled_run: None,
     };
-    ensure!(
-        coordinator.open_process()?.is_some(),
-        "The verified upgrade coordinator has exited."
-    );
-    Ok(coordinator)
+    let process = coordinator
+        .open_live_process()
+        .context("PowerShell coordinator identity verification failed")?
+        .context("The upgrade coordinator exited or its PID was reused")?;
+    let image = process
+        .image()
+        .context("Could not query PowerShell coordinator image")?;
+    verify_coordinator_image(&coordinator.image, &image).with_context(|| {
+        format!("PowerShell coordinator image verification failed for PID {pid}")
+    })?;
+    let case_changed = coordinator.image != image;
+    // Pin the exact observed spelling for subsequent watchdog checks.
+    coordinator.image = image;
+    Ok((coordinator, case_changed))
 }
 
-pub(super) fn verify_upgrade_coordinator(coordinator: (u32, u64)) -> Result<()> {
-    upgrade_coordinator(coordinator).map(drop)
+pub(super) fn verify_upgrade_coordinator(coordinator: (u32, u64)) -> Result<bool> {
+    upgrade_coordinator(coordinator).map(|(_, case_changed)| case_changed)
 }
 
 pub(super) fn record_upgrade_exit(transaction: &str, coordinator: (u32, u64)) -> Result<()> {
@@ -767,7 +815,7 @@ pub(super) fn record_upgrade_exit(transaction: &str, coordinator: (u32, u64)) ->
     // if setup disappears before it suspends the tasks.
     state.upgrade_exit = Some(UpgradeExit {
         transaction: transaction.to_owned(),
-        coordinator: upgrade_coordinator(coordinator)?,
+        coordinator: upgrade_coordinator(coordinator)?.0,
     });
     key.save(&state)
 }
@@ -1221,12 +1269,69 @@ mod tests {
     }
 
     #[test]
+    fn upgrade_pins_the_live_system_powershell_until_it_exits() -> Result<()> {
+        use std::process::{Command, Stdio};
+
+        let system = focuser_common::windows_paths::system_directory()?;
+        let windows = system.parent().unwrap();
+        let shell = r"WindowsPowerShell\v1.0\powershell.exe";
+        let expected = windows.join("system32").join(shell);
+        let observed = windows.join("System32").join(shell);
+        assert_ne!(expected, observed); // The former enrollment comparison rejected this.
+        verify_coordinator_image(&expected, &observed)?;
+        for wrong in [windows.join("SysWOW64").join(shell), system.join("cmd.exe")] {
+            assert!(verify_coordinator_image(&expected, &wrong).is_err());
+        }
+
+        let mut child = Command::new(system.join(shell))
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$null = [Console]::ReadLine()",
+            ])
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let pid = child.id();
+        // SAFETY: Process owns the query handle for our child.
+        let process = super::super::instance::Process(unsafe {
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?
+        });
+        let created = process.creation_time()?;
+        let (coordinator, changed) = upgrade_coordinator((pid, created))?;
+        assert_eq!(coordinator.image, process.image()?);
+        assert_eq!(changed, coordinator.image != system.join(shell));
+        assert!(upgrade_coordinator((pid, created + 1)).is_err());
+        let mut state = RecoveryState::default();
+        let resident = Enrollment::verified_current(&std::env::current_exe()?, None)?;
+        state.enroll(resident.clone());
+        state.upgrade_exit = Some(UpgradeExit {
+            transaction: "1".repeat(32),
+            coordinator,
+        });
+        assert!(state.upgrade_in_progress());
+        drop(child.stdin.take());
+        assert!(child.wait()?.success());
+        assert!(!state.upgrade_in_progress());
+        assert!(state.reserve_exit(&resident));
+        Ok(())
+    }
+
+    #[test]
     fn enrollment_verifies_identity_without_a_scheduled_start() -> Result<()> {
         let image = std::env::current_exe()?;
         let enrollment = Enrollment::verified_current(&image, None)?;
         assert_eq!(enrollment.pid, std::process::id());
         assert!(enrollment.open_process()?.is_some());
         assert!(Enrollment::verified_current(&image.with_file_name("other.exe"), None).is_err());
+        let mut wrong = enrollment.clone();
+        wrong.session = wrong.session.wrapping_add(1);
+        let error = wrong.open_process().err().unwrap();
+        assert!(error.to_string().contains("session mismatch"));
+        wrong = enrollment.clone();
+        wrong.image = image.with_file_name("other.exe");
+        let error = wrong.open_process().err().unwrap();
+        assert!(error.to_string().contains("image mismatch"));
         let reused = Enrollment {
             created: enrollment.created.wrapping_add(1),
             ..enrollment

@@ -81,20 +81,21 @@ fn valid_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 struct VerifiedUpgrade<'a> {
     transaction: &'a str,
     coordinator: (u32, u64),
+    coordinator_case_changed: bool,
 }
 
-fn validate_ticket<'a>(
+fn validate_ticket(
     ticket: &str,
-    transaction: &'a str,
+    transaction: &str,
     caller: (u32, u64),
     resident: u32,
     prior_marker: &str,
     next_marker: &str,
-) -> Result<VerifiedUpgrade<'a>> {
+) -> Result<(u32, u64)> {
     ensure!(
         valid_id(transaction)
             && valid_id(prior_marker)
@@ -113,10 +114,7 @@ fn validate_ticket<'a>(
     let (pid, created) = coordinator
         .split_once(':')
         .context("Invalid upgrade coordinator")?;
-    Ok(VerifiedUpgrade {
-        transaction,
-        coordinator: (pid.parse()?, created.parse()?),
-    })
+    Ok((pid.parse()?, created.parse()?))
 }
 
 fn verify_upgrade<'a>(
@@ -130,31 +128,63 @@ fn verify_upgrade<'a>(
     let prior =
         fs::read_to_string(machine_install::machine_ui_path()?.with_file_name("install-instance"))?;
     let next = fs::read_to_string(stage.join("payload").join("install-instance"))?;
-    let upgrade = validate_ticket(&ticket, transaction, caller, resident, &prior, &next)?;
-    require_peer(upgrade.coordinator.0)?;
-    startup_recovery::verify_upgrade_coordinator(upgrade.coordinator)?;
-    Ok(upgrade)
+    let coordinator = validate_ticket(&ticket, transaction, caller, resident, &prior, &next)?;
+    let _peer = require_peer(coordinator.0).context("PowerShell coordinator peer check failed")?;
+    Ok(VerifiedUpgrade {
+        transaction,
+        coordinator,
+        coordinator_case_changed: startup_recovery::verify_upgrade_coordinator(coordinator)?,
+    })
+}
+
+// These shipped residents repeat the old case-sensitive PowerShell check.
+// Select their existing lock-aware protocol *before* sending any request.
+// Never retry a refusal or a failed verification as an ordinary shutdown.
+fn needs_lock_aware_upgrade(source: &str, case_changed: bool) -> bool {
+    case_changed
+        && matches!(
+            source,
+            "72e4af81ed95905d27cf8d8e8f12882b24565bb3" | "751e331c40fc78ff531e04cbf29fa79700ba184f"
+        )
+}
+
+fn installed_source() -> Result<String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct BuildIdentity {
+        source_sha: String,
+    }
+    let path = machine_install::machine_ui_path()?.with_file_name("build-identity.json");
+    Ok(serde_json::from_slice::<BuildIdentity>(&fs::read(path)?)?.source_sha)
 }
 
 pub(crate) fn request_shutdown(resident_pid: u32, transaction: Option<&str>) -> Result<()> {
     let setup_pid = std::process::id();
-    if let Some(transaction) = transaction {
+    let verify_request = || {
+        let process = require_peer(setup_pid)?;
+        verify_upgrade(
+            transaction.context("Missing upgrade transaction")?,
+            (setup_pid, process.creation_time()?),
+            resident_pid,
+            &process.image()?,
+        )
+    };
+    let upgrade = if transaction.is_some() {
         // The transaction coordinator releases this helper only after binding
         // the ticket to its actual process and the preflighted payload.
         let mut ready = [0];
         io::stdin().read_exact(&mut ready)?;
         ensure!(ready == [b'\n'], "Missing upgrade authorization");
-        let process = require_peer(setup_pid)?;
-        verify_upgrade(
-            transaction,
-            (setup_pid, process.creation_time()?),
-            resident_pid,
-            &process.image()?,
-        )?;
-    }
+        Some(verify_request()?)
+    } else {
+        None
+    };
     startup_recovery::verify_setup_enrollment(resident_pid)?;
-    let resident = require_peer(resident_pid)?;
-    ensure!(resident.image()? == machine_install::machine_ui_path()?);
+    let resident = require_peer(resident_pid).context("Resident peer check failed")?;
+    ensure!(
+        resident.image()? == machine_install::machine_ui_path()?,
+        "Resident image changed after preflight"
+    );
     // SAFETY: These calls inspect a borrowed window and its scalar properties.
     let window = unsafe { FindWindowW(w!("FocuserNativeTray"), None) }.context(
         "Focuser's tray is unavailable. Wait for it to finish starting and retry setup.",
@@ -169,8 +199,18 @@ pub(crate) fn request_shutdown(resident_pid: u32, transaction: Option<&str>) -> 
         bail!("Installed Focuser does not support automatic upgrade shutdown.");
     }
 
-    let protected =
-        transaction.filter(|_| !unsafe { GetPropW(window, PROTECTED_CAPABILITY) }.is_invalid());
+    let protected = match &upgrade {
+        Some(request)
+            if !unsafe { GetPropW(window, PROTECTED_CAPABILITY) }.is_invalid()
+                && !needs_lock_aware_upgrade(
+                    &installed_source()?,
+                    request.coordinator_case_changed,
+                ) =>
+        {
+            Some(request.transaction)
+        }
+        _ => None,
+    };
     let legacy_upgrade = transaction.is_some() && protected.is_none();
     // PowerShell owns the writing end of stdin. If its transaction ends or
     // setup is interrupted, withdraw the request even while Slint is closing.
@@ -201,6 +241,11 @@ pub(crate) fn request_shutdown(resident_pid: u32, transaction: Option<&str>) -> 
             }
             let mut reply = pipe.read_u8().await?;
             if reply == READY {
+                if let Some(request) = &upgrade {
+                    // Older lock-aware peers can't verify the ticket themselves.
+                    ensure!(&verify_request()? == request, "Upgrade coordinator changed before confirmation");
+                    startup_recovery::verify_setup_enrollment(client)?;
+                }
                 pipe.write_u8(CONFIRM).await?;
                 reply = pipe.read_u8().await?;
             }
@@ -360,6 +405,18 @@ mod tests {
     const NEXT: &str = "22222222222222222222222222222222";
 
     #[test]
+    fn only_affected_releases_need_the_lock_aware_protocol_for_path_case() {
+        for source in [
+            "72e4af81ed95905d27cf8d8e8f12882b24565bb3",
+            "751e331c40fc78ff531e04cbf29fa79700ba184f",
+        ] {
+            assert!(needs_lock_aware_upgrade(source, true));
+            assert!(!needs_lock_aware_upgrade(source, false));
+        }
+        assert!(!needs_lock_aware_upgrade(&"a".repeat(40), true));
+    }
+
+    #[test]
     fn upgrade_ticket_requires_the_live_process_and_both_installations() {
         let ticket = format!("{NEXT}:123:456:789:{PRIOR}|321:654");
         assert!(validate_ticket(&ticket, NEXT, (123, 456), 789, PRIOR, NEXT).is_ok());
@@ -415,7 +472,11 @@ mod tests {
             authorize_exit(&state, None, |_| panic!("Ordinary shutdown was authorized")).is_err()
         );
         let ticket = format!("{NEXT}:123:456:789:{PRIOR}|321:654");
-        let upgrade = validate_ticket(&ticket, NEXT, (123, 456), 789, PRIOR, NEXT)?;
+        let upgrade = VerifiedUpgrade {
+            transaction: NEXT,
+            coordinator: validate_ticket(&ticket, NEXT, (123, 456), 789, PRIOR, NEXT)?,
+            coordinator_case_changed: false,
+        };
         let mut exit = None;
         authorize_exit(&state, Some(upgrade), |upgrade| {
             exit = upgrade.map(|upgrade| upgrade.transaction.to_owned());

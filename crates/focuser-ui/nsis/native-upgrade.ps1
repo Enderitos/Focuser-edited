@@ -630,9 +630,10 @@ function New-SetupRecord([string] $Mode) {
         $running = @(Get-NativeProcesses | Where-Object {
             $_.ExecutablePath -ieq $installed -and $_.CommandLine -cnotmatch '\s--(?:slint-child|recovery-check)(?:\s|$)'
         })
-        if ($running.Count -gt 1 -or ($running.Count -eq 1 -and
-            !(Invoke-SetupCheck '--native-setup-enrolled' $running[0].ProcessId))) {
-            throw 'The resident could not be verified for restart. Close any Focuser window, use tray Quit, then retry setup from the installation account.'
+        if ($running.Count -gt 1) { throw 'Multiple possible Focuser residents found. Retry once startup finishes.' }
+        if ($running.Count -eq 1) {
+            $probe = Invoke-SetupProbe '--native-setup-enrolled' $running[0].ProcessId
+            if (!$probe.Success) { throw "Resident preflight failed (PID $($running[0].ProcessId)). $($probe.Reason)" }
         }
     }
     [pscustomobject] @{
@@ -665,10 +666,17 @@ function Stop-NativeForReplacement($Record, [string] $Payload) {
     $protected = $Record.Schema -eq 2
     $manual = $false
     if ($protected) {
-        Write-Output 'Close browsers using Focuser and any Focuser CLI commands before the replacement.'
-        Wait-Bounded 90 {
-            @(Get-NativeProcesses | Where-Object ExecutablePath -ine $installed).Count -eq 0
-        } 'A browser host or other process is using the installation. Close it and retry setup.'
+        $busy = @(Get-NativeProcesses | Where-Object ExecutablePath -ine $installed)
+        if ($busy.Count) {
+            foreach ($process in $busy) {
+                $action = if ($process.Name -ieq 'focuser-native.exe') { 'Close the browser using this host if it stays open.' }
+                    else { 'Let this command finish.' }
+                Write-Output "Waiting for $($process.Name) (PID $($process.ProcessId)). $action"
+            }
+            Wait-Bounded 90 {
+                @(Get-NativeProcesses | Where-Object ExecutablePath -ine $installed).Count -eq 0
+            } 'A process is still using the installation. Close it and retry setup.'
+        }
         $priorMarker = Get-ProtectedFile ([IO.Path]::Combine($directory, $instanceFile))
         if ([IO.File]::ReadAllText($priorMarker.FullName) -cne $Record.PriorInstance) {
             throw 'The installed Focuser identity changed before shutdown.'
@@ -692,8 +700,8 @@ function Stop-NativeForReplacement($Record, [string] $Payload) {
         Write-Output 'Close any Focuser window, then use Quit from the tray. If Focuser is locked, wait for its protection to end or unlock it through Focuser.'
     }
     $seconds = if ($protected -and !$manual) { 8 } else { 90 }
-    Write-Output "If a browser or a Focuser CLI command is holding the installation, close it. Setup will wait up to $seconds seconds."
-    Wait-Bounded $seconds { @(Get-NativeProcesses).Count -eq 0 } 'An installation process or browser host is still running. Close the Focuser window, browsers using Focuser, and Focuser CLI commands, then retry setup.'
+    Write-Output "Waiting up to $seconds seconds for installation processes to exit."
+    Wait-Bounded $seconds { @(Get-NativeProcesses).Count -eq 0 } 'An installation process or browser host is still running. Wait for it to exit, then retry setup.'
     if ($Record.WasRunning) {
         $exited = if ($protected) { Invoke-SetupCheck '--native-setup-upgrade-exit' $Record.Id }
             else { Invoke-SetupCheck '--native-setup-authorized-exit' }

@@ -208,7 +208,11 @@ try {
         }
     }
     function Assert-RegisteredHosts {}
-    function Get-NativeProcesses {}
+    function Get-NativeProcesses {
+        if ($state.HostBusy) {
+            [pscustomobject] @{ Name = 'focuser-native.exe'; ProcessId = 456; ExecutablePath = $hostPath }
+        }
+    }
     function Invoke-SetupCheck { $true }
     function Invoke-SetupProbe($Action, $Argument, $TimeoutMs, $Upgrade) {
         if ($Action -ceq '--native-setup-remove-hosts') { return @{ Success = $true } }
@@ -224,6 +228,7 @@ try {
             throw 'A repair or uninstall requested protected upgrade authorization.'
         }
         $state.ShutdownRequests++
+        if ($state.IdentityFailure) { return @{ Success = $false; Reason = $state.IdentityFailure } }
         if ($state.RefuseShutdown) {
             return @{ Success = $false; Reason = 'Deep Work is locked. Wait for protection to end.' }
         }
@@ -249,6 +254,24 @@ try {
     if ($state.ShutdownRequests -ne 0) { throw 'Setup requested shutdown for a changed payload.' }
     [IO.File]::WriteAllText($hostPath, 'focuser-native.exe new')
 
+    $state.HostBusy = $true
+    Assert-Rejected { Invoke-NativeReplacement $record $payload } 'still using the installation'
+    if ($state.ShutdownRequests) { throw 'Setup requested shutdown with a live native host.' }
+    $state.HostBusy = $false
+    $state.IdentityFailure = 'PowerShell coordinator image mismatch'
+    Assert-Rejected { Invoke-NativeReplacement $record $payload } $state.IdentityFailure
+    if ($state.ShutdownRequests -ne 1 -or !$taskModel[$taskName].Enabled -or
+        $taskModel[$recoveryTaskName].Enabled -or (Test-Path -LiteralPath $previous)) {
+        throw 'Identity failure retried shutdown, suspended tasks or moved the prior build.'
+    }
+    if ((Repair-PendingSetup) -cne 'RolledBack') { throw 'Identity failure did not roll back.' }
+    Assert-Inventory $directory $record.Prior
+    Assert-Entry $record.PriorEntry
+    if (!$state.ResidentStarted -or (Test-Path -LiteralPath $journalFile)) {
+        throw 'Identity refusal did not restore the original running state.'
+    }
+    $state.IdentityFailure = $null
+    Save-SetupJournal $record
     $state.RefuseShutdown = $true
     Assert-Rejected { Invoke-NativeReplacement $record $payload } 'Deep Work is locked'
     if (!$taskModel[$taskName].Enabled -or $taskModel[$recoveryTaskName].Enabled -or (Test-Path -LiteralPath $previous)) {
@@ -264,14 +287,15 @@ try {
     $null = Repair-PendingSetup
     Assert-Inventory $directory $record.Prior
     Assert-Entry $record.PriorEntry
-    if ($state.ShutdownRequests -ne 2 -or !$state.ResidentStarted -or (Test-Path -LiteralPath $journalFile) -or (Test-Path -LiteralPath $previous) -or
+    if ($state.ShutdownRequests -ne 3 -or !$state.ResidentStarted -or (Test-Path -LiteralPath $journalFile) -or (Test-Path -LiteralPath $previous) -or
         !$taskModel[$taskName].Enabled -or $taskModel[$recoveryTaskName].Enabled) {
         throw 'Rollback did not restore the prior running and task state.'
     }
 
     $state.ResidentStarted = $false
     Save-SetupJournal $record
-    Invoke-NativeReplacement $record $payload
+    $details = Invoke-NativeReplacement $record $payload
+    if ($details -match 'close.*browser') { throw 'Setup asked to close a browser without a native host.' }
     $state.FailRestore = $true
     if ((Complete-PublishedUpgrade $record) -cne 'Injected finalization failure') {
         throw 'Expected readiness failure and automatic rollback after publication.'
