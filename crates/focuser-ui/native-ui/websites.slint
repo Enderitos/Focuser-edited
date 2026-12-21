@@ -212,6 +212,12 @@ component ListCard inherits Card {
             clicked => { root.remove(); }
         }
     }
+        if root.item.temporary && root.item.enabled: Copy {
+            text: "The list stays enabled during temporary editing.";
+            color: Theme.muted;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
         HorizontalLayout {
             spacing: 8px;
             Toggle {
