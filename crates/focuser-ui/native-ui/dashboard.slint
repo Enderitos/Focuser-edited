@@ -1,5 +1,6 @@
+import { Modal } from "modal.slint";
 import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
-import { Theme, Card, Copy, ActionButton, Toggle } from "theme.slint";
+import { Theme, Card, Copy, ActionButton, Toggle, TabButton } from "theme.slint";
 
 export struct DashboardStat { label: string, value: string, hint: string }
 export struct DashboardRank { rank: string, name: string, attempts: string, time: string, share: float }
@@ -302,18 +303,16 @@ export component DashboardPage inherits VerticalLayout {
     }
     HorizontalLayout {
         spacing: 5px;
-        ActionButton {
+        TabButton {
             label: "Overview";
             hint: root.dashboard-tab == 0 ? "Overview, selected" : "Overview";
             selected: root.dashboard-tab == 0;
-            outlined: self.selected;
             clicked => { root.dashboard-tab = 0; root.dashboard-clear-open = false; }
         }
-        ActionButton {
+        TabButton {
             label: "Statistics";
             hint: root.dashboard-tab == 1 ? "Statistics, selected" : "Statistics";
             selected: root.dashboard-tab == 1;
-            outlined: self.selected;
             clicked => { root.dashboard-tab = 1; }
         }
         Rectangle { horizontal-stretch: 1; }
@@ -512,19 +511,6 @@ export component DashboardPage inherits VerticalLayout {
             width: parent.width;
             alignment: start;
             spacing: 13px;
-            if root.dashboard-clear-open: Card {
-                HorizontalLayout {
-                    padding: 12px;
-                    spacing: 8px;
-                    Copy {
-                        text: "Permanently delete all recorded statistics and blocked events?";
-                        wrap: word-wrap;
-                        vertical-alignment: center;
-                    }
-                    ActionButton { label: "Cancel"; outlined: true; clicked => { root.dashboard-clear-open = false; } }
-                    ActionButton { label: "Delete history"; primary: true; clicked => { root.dashboard-clear(); } }
-                }
-            }
             if root.dashboard-clear-error != "": Copy { text: root.dashboard-clear-error; color: #fda4af; wrap: word-wrap; }
             if root.dashboard-stats-error != "": HorizontalLayout {
                 spacing: 8px;
@@ -538,11 +524,10 @@ export component DashboardPage inherits VerticalLayout {
             HorizontalLayout {
                 spacing: 5px;
                 SectionTitle { text: "Blocked attempts per day"; horizontal-stretch: 1; }
-                for label[index] in ["Bars", "Individual", "Detailed"]: ActionButton {
+                for label[index] in ["Bars", "Individual", "Detailed"]: TabButton {
                     label: label;
                     hint: root.dashboard-chart == index ? label + ", selected" : label;
                     selected: root.dashboard-chart == index;
-                    outlined: self.selected;
                     clicked => { root.dashboard-chart = index; }
                 }
             }
@@ -649,4 +634,30 @@ export component DashboardPage inherits VerticalLayout {
             }
         }
     }
+    changed dashboard-clear-open => {
+        if root.dashboard-clear-open { clear-modal.show(); }
+        else { clear-modal.close(); }
+    }
+    clear-modal := Modal {
+        width: root.width;
+        height: root.height;
+        cancel => { root.dashboard-clear-open = false; }
+        Copy {
+            text: "Permanently delete all recorded statistics and blocked events?";
+            wrap: word-wrap;
+            font-size: 18px;
+        }
+        if root.dashboard-clear-error != "": Copy {
+            text: root.dashboard-clear-error;
+            color: #fda4af;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            ActionButton { label: "Cancel"; outlined: true; clicked => { root.dashboard-clear-open = false; } }
+            ActionButton { label: "Delete history"; primary: true; clicked => { root.dashboard-clear(); } }
+        }
+    }
+
 }

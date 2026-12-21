@@ -1,9 +1,8 @@
-import { Button, CheckBox, LineEdit, ScrollView } from "std-widgets.slint";
-import { Card, Copy, Theme } from "theme.slint";
-import { ProtectionUnlock, TimedProtection } from "protection.slint";
+import { CheckBox, LineEdit } from "std-widgets.slint";
+import { ActionButton, Copy, Theme } from "theme.slint";
+import { ProtectionUnlock } from "protection.slint";
 
-export component OverrideSettings inherits ScrollView {
-    in property <string> list-id;
+export component OverrideSettings inherits VerticalLayout {
     in property <string> list-name;
     in property <bool> configured;
     in property <bool> configured-enabled;
@@ -17,89 +16,61 @@ export component OverrideSettings inherits ScrollView {
     in property <string> response;
     in property <string> notice;
     callback save(bool, string, string);
-    callback protect(int, string, string, string);
     callback start-unlock;
     callback type-key(string);
     callback unlock(string);
     callback cancel-unlock;
+    callback close;
 
-    changed list-id => {
-        enabled-control.checked = root.configured-enabled;
-        question.text = root.saved-question;
-        answer.text = "";
+    spacing: 10px;
+    Copy { text: "Intentional Override · " + root.list-name; font-size: 19px; font-weight: 600; wrap: word-wrap; }
+    Copy {
+        text: root.locked || root.list-locked ? root.protection
+            : "Set the question and answer required to temporarily open a blocked website on this list.";
+        color: root.locked || root.list-locked ? #fbbf24 : Theme.muted;
+        wrap: word-wrap;
     }
-    horizontal-scrollbar-policy: always-off;
-    content-width: self.visible-width;
-    content-height: max(self.visible-height, layout.preferred-height);
-    layout := VerticalLayout {
-        width: max(0px, root.visible-width - 14px);
-        height: self.preferred-height;
-        spacing: 14px;
-        Card {
-            VerticalLayout {
-                padding: 20px;
-                spacing: 10px;
-                Copy { text: root.list-name; font-size: 16px; font-weight: 600; }
-                Copy {
-                    text: "Set the question and answer required to temporarily open a blocked website on this list.";
-                    color: Theme.muted; wrap: word-wrap;
-                }
-                enabled-control := CheckBox {
-                    text: "Enable Intentional Override";
-                    checked: root.configured-enabled;
-                    enabled: !root.locked && !root.list-locked;
-                }
-                question := LineEdit {
-                    text: root.saved-question;
-                    placeholder-text: "Question";
-                    accessible-label: "Question";
-                    enabled: !root.locked && !root.list-locked;
-                }
-                answer := LineEdit {
-                    input-type: password;
-                    placeholder-text: root.configured ? "Leave blank to keep the saved answer" : "Correct answer";
-                    accessible-label: "Correct answer";
-                    enabled: !root.locked && !root.list-locked;
-                }
-                HorizontalLayout {
-                    alignment: end;
-                    Button {
-                        text: "Save override";
-                        enabled: !root.locked && !root.list-locked && question.text != "" && (root.configured || answer.text != "");
-                        clicked => { root.save(enabled-control.checked, question.text, answer.text); answer.text = ""; }
-                    }
-                }
-            }
+    if !root.unlocking: VerticalLayout {
+        spacing: 8px;
+        enabled-control := CheckBox {
+            text: "Enable Intentional Override";
+            checked: root.configured-enabled;
+            enabled: !root.locked && !root.list-locked;
         }
-        Card {
-            VerticalLayout {
-                padding: 20px;
-                spacing: 10px;
-                Copy { text: "Lock override settings"; font-size: 16px; font-weight: 600; }
-                Copy { text: root.protection; color: root.locked ? #fbbf24 : Theme.muted; wrap: word-wrap; }
-                if !root.locked && !root.list-locked: TimedProtection {
-                    list-guards: false;
-                    action: "Lock override settings";
-                    protect(method, duration, length, password, uninstall, service, editing) => {
-                        root.protect(method, duration, length, password);
-                    }
-                }
-                if root.unlockable && !root.unlocking: HorizontalLayout {
-                    alignment: end;
-                    Button { text: "Unlock for editing"; clicked => { root.start-unlock(); } }
-                }
-                if root.unlocking: ProtectionUnlock {
-                    action: "Unlock for editing";
-                    challenge: root.challenge;
-                    response: root.response;
-                    type-key(key) => { root.type-key(key); }
-                    unlock(response) => { root.unlock(response); }
-                    cancel => { root.cancel-unlock(); }
-                }
-                if root.notice != "": Copy {
-                    text: root.notice; color: #fbbf24; wrap: word-wrap; accessible-live-region: polite;
-                }
+        question := LineEdit {
+            text: root.saved-question;
+            placeholder-text: "Question";
+            accessible-label: "Question";
+            enabled: !root.locked && !root.list-locked;
+        }
+        answer := LineEdit {
+            input-type: password;
+            placeholder-text: root.configured ? "Leave blank to keep the saved answer" : "Correct answer";
+            accessible-label: "Correct answer";
+            enabled: !root.locked && !root.list-locked;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            ActionButton { label: "Close"; outlined: true; clicked => { root.close(); } }
+            if root.unlockable: ActionButton {
+                label: "Unlock existing settings";
+                clicked => { root.start-unlock(); }
+            }
+            if !root.locked && !root.list-locked: ActionButton {
+                label: "Save"; primary: true;
+                enabled: question.text != "" && (root.configured || answer.text != "");
+                clicked => { root.save(enabled-control.checked, question.text, answer.text); }
             }
         }
     }
+    if root.unlocking: ProtectionUnlock {
+        action: "Unlock existing settings";
+        challenge: root.challenge;
+        response: root.response;
+        type-key(key) => { root.type-key(key); }
+        unlock(response) => { root.unlock(response); }
+        cancel => { root.cancel-unlock(); }
+    }
+    if root.notice != "": Copy { text: root.notice; color: #fbbf24; wrap: word-wrap; accessible-live-region: polite; }
 }

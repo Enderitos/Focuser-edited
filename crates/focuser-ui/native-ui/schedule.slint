@@ -1,3 +1,5 @@
+import { Modal } from "modal.slint";
+import { TabButton } from "theme.slint";
 import { ComboBox, ScrollView } from "std-widgets.slint";
 import { ActionButton as ScheduleButton, Card, Copy, Theme, Toggle } from "theme.slint";
 import { UnlockMethod } from "protection.slint";
@@ -250,14 +252,14 @@ export component SchedulePage inherits Rectangle {
                     HorizontalLayout {
                         padding: 4px;
                         spacing: 4px;
-                        ScheduleButton {
+                        TabButton {
                             label: "Always active";
                             hint: root.always ? "Always active, selected" : "Always active";
                             selected: root.always;
                             enabled: root.editable;
                             clicked => { root.mode(true); }
                         }
-                        ScheduleButton {
+                        TabButton {
                             label: "On a schedule";
                             hint: !root.always ? "On a schedule, selected" : "On a schedule";
                             selected: !root.always;
@@ -488,47 +490,44 @@ export component SchedulePage inherits Rectangle {
         }
     }
 
-    if root.dialog != 0: Rectangle {
-        background: #000a;
-        TouchArea {}
-        Card {
-            width: 490px;
-            height: content.preferred-height;
-            content := VerticalLayout {
-                padding: 24px;
-                spacing: 12px;
-                Copy {
-                    text: root.dialog == 1 ? "This schedule needs a gap" : "Lock " + root.lists[root.selected] + " during its schedule";
-                    font-size: 19px; font-weight: 600; wrap: word-wrap;
-                }
-                if root.dialog == 1: Copy { text: root.notice; color: Theme.muted; wrap: word-wrap; }
-                if root.dialog == 2: VerticalLayout {
-                    spacing: 10px;
-                    Copy {
-                        text: "While the schedule is running, things can be added to the list but not taken off, and Focuser cannot be closed or uninstalled.";
-                        color: Theme.muted; wrap: word-wrap;
-                    }
-                    method := UnlockMethod {
-                        method: root.setup-method;
-                        length: root.setup-length;
-                    }
-                    HorizontalLayout {
-                        alignment: end; spacing: 8px;
-                        ScheduleButton { label: "Cancel"; clicked => { root.close-dialog(); } }
-                        ScheduleButton {
-                            label: root.lock-state == 0 ? "Turn on lock" : "Save";
-                            primary: true;
-                            enabled: method.ready;
-                            clicked => { root.lock-save(method.method, method.length, method.password); method.clear-password(); }
-                        }
-                    }
-                }
-                if root.dialog >= 2 && root.notice != "": Copy { text: root.notice; color: #fbbf24; wrap: word-wrap; accessible-live-region: polite; }
-                if root.dialog == 1: HorizontalLayout {
-                    alignment: end;
-                    ScheduleButton { label: "OK"; outlined: true; clicked => { root.close-dialog(); } }
+    changed dialog => {
+        if root.dialog != 0 { schedule-modal.show(); }
+        else { schedule-modal.close(); }
+    }
+    schedule-modal := Modal {
+        width: root.width;
+        height: root.height;
+        cancel => { root.close-dialog(); }
+        Copy {
+            text: root.dialog == 1 ? "This schedule needs a gap" : "Lock " + root.lists[root.selected] + " during its schedule";
+            font-size: 19px; font-weight: 600; wrap: word-wrap;
+        }
+        if root.dialog == 1: Copy { text: root.notice; color: Theme.muted; wrap: word-wrap; }
+        if root.dialog == 2: VerticalLayout {
+            spacing: 10px;
+            Copy {
+                text: "While the schedule is running, things can be added to the list but not taken off, and Focuser cannot be closed or uninstalled.";
+                color: Theme.muted; wrap: word-wrap;
+            }
+            method := UnlockMethod {
+                method: root.setup-method;
+                length: root.setup-length;
+            }
+            HorizontalLayout {
+                alignment: end; spacing: 8px;
+                ScheduleButton { label: "Cancel"; clicked => { root.close-dialog(); } }
+                ScheduleButton {
+                    label: root.lock-state == 0 ? "Turn on lock" : "Save";
+                    primary: true;
+                    enabled: method.ready;
+                    clicked => { root.lock-save(method.method, method.length, method.password); method.clear-password(); }
                 }
             }
+        }
+        if root.dialog >= 2 && root.notice != "": Copy { text: root.notice; color: #fbbf24; wrap: word-wrap; accessible-live-region: polite; }
+        if root.dialog == 1: HorizontalLayout {
+            alignment: end;
+            ScheduleButton { label: "OK"; outlined: true; clicked => { root.close-dialog(); } }
         }
     }
 }

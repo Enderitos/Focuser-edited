@@ -1,11 +1,12 @@
-import { Button, ComboBox, LineEdit, ListView, ScrollView, TabWidget, TextEdit } from "std-widgets.slint";
+import { Modal } from "modal.slint";
+import { Button, ComboBox, LineEdit, ListView, ScrollView, TextEdit } from "std-widgets.slint";
 import "InterVariable.ttf";
 import { SettingsPage, SettingsValues, SettingsBrowser } from "settings.slint";
 export { SettingsValues, SettingsBrowser }
 import { DashboardPage, DashboardStat, DashboardRank, ChartDay, ChartLine } from "dashboard.slint";
 export { DashboardStat, DashboardRank, ChartDay, ChartLine }
 
-import { Theme, Card, Copy, ActionButton, Toggle } from "theme.slint";
+import { Theme, Card, Copy, ActionButton, Toggle, TabButton } from "theme.slint";
 import { MindfulUnlock } from "mindful.slint";
 import { TimedProtection } from "protection.slint";
 import { OverrideSettings } from "override-settings.slint";
@@ -17,19 +18,16 @@ export { AllowanceRow, SharedAllowanceRow }
 component AccentButton inherits Rectangle {
     in property <string> label;
     in property <bool> enabled;
-    in property <bool> tab-style: false;
-    in property <bool> selected: false;
     callback clicked();
-    min-width: tab-style ? 100px : 128px;
+    min-width: 128px;
     min-height: 36px;
     border-radius: 8px;
     border-width: keys.has-focus ? 2px : 0px;
     border-color: #ddd6fe;
     background: !enabled ? #2e2642
-        : tab-style ? (selected ? #332651 : pointer.has-hover ? #262237 : Theme.card)
         : pointer.has-hover ? #9d76ff : Theme.violet;
     accessible-role: button;
-    accessible-label: tab-style && selected ? label + ", selected" : label;
+    accessible-label: label;
     accessible-enabled: enabled;
     accessible-action-default => { if (enabled) { root.clicked(); } }
     forward-focus: keys;
@@ -51,7 +49,7 @@ component AccentButton inherits Rectangle {
         padding-left: 8px;
         padding-right: 8px;
         spacing: 8px;
-        if !root.tab-style: VerticalLayout {
+        VerticalLayout {
             width: 16px;
             alignment: center;
             Image { source: @image-url("plus.svg"); width: 16px; height: 16px; }
@@ -176,6 +174,10 @@ export struct ListRow {
     can-change-lock: bool,
     protected: bool,
     can-toggle: bool,
+    override_configured: bool,
+    override_enabled: bool,
+    override_locked: bool,
+    legacy_override: bool,
 }
 
 component ListIconButton inherits ActionButton {
@@ -188,9 +190,14 @@ component ListCard inherits Card {
     callback protection();
     callback toggle();
     callback remove();
-    min-height: 76px;
-    HorizontalLayout {
+    callback rename();
+    callback override-settings();
+    callback override-toggle();
+    min-height: 105px;
+    VerticalLayout {
         padding: 10px;
+        spacing: 6px;
+        HorizontalLayout {
         spacing: 8px;
         VerticalLayout {
             horizontal-stretch: 1;
@@ -229,11 +236,53 @@ component ListCard inherits Card {
             enabled: root.item.can-change-lock;
             clicked => { root.protection(); }
         }
+        ActionButton {
+            label: "Rename";
+            outlined: true;
+            hint: "Rename " + root.item.title;
+            enabled: !root.item.restricted;
+            clicked => { root.rename(); }
+        }
         ListIconButton {
             icon: @image-url("trash-2.svg");
             hint: "Delete " + root.item.title;
             enabled: !root.item.restricted;
             clicked => { root.remove(); }
+        }
+    }
+        HorizontalLayout {
+            spacing: 8px;
+            Toggle {
+                checked: root.item.override_enabled;
+                enabled: !root.item.override_locked;
+                hint: "Intentional Override";
+                Tooltip {
+                    text: root.item.override_locked
+                        ? (root.item.legacy_override ? @markdown("Unlock the existing override settings lock to edit.") : @markdown("Unlock the block list to change Intentional Override."))
+                        : @markdown("Turn Intentional Override on or off.");
+                }
+                clicked => {
+                    if root.item.override_configured { root.override-toggle(); }
+                    else { root.override-settings(); }
+                }
+            }
+            Copy {
+                text: root.item.override_enabled ? "Intentional Override · On" : "Intentional Override · Off";
+                vertical-alignment: center;
+                font-size: 12px;
+                color: Theme.muted;
+            }
+            if root.item.override_locked: Image {
+                source: @image-url("lock.svg");
+                colorize: #fbbf24;
+                width: 14px; height: 14px;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            ActionButton {
+                label: "Override settings";
+                outlined: true;
+                clicked => { root.override-settings(); }
+            }
         }
     }
 }
@@ -346,6 +395,19 @@ export component WebsitesWindow inherits Window {
     in-out property <string> draft;
     in-out property <string> bulk-text;
     in-out property <string> list-name;
+    in-out property <bool> name-open;
+    in-out property <string> rename-target;
+    in property <string> name-notice;
+    in property <bool> override-open;
+    in property <string> override-title;
+    out property <bool> modal-active: root.protection-dialog != 0 || root.confirmation != ""
+        || root.name-open || root.override-open || root.schedule-dialog != 0;
+    private property <bool> action-modal-active: root.protection-dialog != 0 || root.confirmation != ""
+        || root.name-open || root.override-open;
+    changed action-modal-active => {
+        if root.action-modal-active { action-modal.show(); }
+        else { action-modal.close(); }
+    }
     property <string> search;
     in property <string> confirmation;
     in property <bool> schedule-always: true;
@@ -377,12 +439,12 @@ export component WebsitesWindow inherits Window {
 
     in-out property <int> block-lists-tab;
     out property <bool> showing-allowances: root.page == 1 && root.block-lists-tab == 1
-        && !root.minimized && root.confirmation == "";
+        && !root.minimized && !root.modal-active;
     callback refresh-list-status();
     Timer {
         interval: 5s;
         running: ((root.page == 1 && root.block-lists-tab == 0) || (root.page == 2 && root.schedule-remaining != ""))
-            && !root.minimized && root.confirmation == "" && root.protection-dialog == 0;
+            && !root.minimized && !root.modal-active;
         triggered => { root.refresh-list-status(); }
     }
     callback block-lists-tab-changed();
@@ -467,7 +529,7 @@ export component WebsitesWindow inherits Window {
         }
     }
     callback save-override-settings(bool, string, string);
-    callback protect-override-settings(int, string, string, string);
+    callback toggle-override(string);
     callback start-override-unlock();
     callback type-override-challenge(string);
     callback unlock-override-settings(string);
@@ -602,7 +664,7 @@ export component WebsitesWindow inherits Window {
         Rectangle {
             horizontal-stretch: 1;
             background: @linear-gradient(135deg, #171326 0%, Theme.canvas 38%, #0d1218 100%);
-            if root.page == 2 && root.protection-dialog == 0: SchedulePage {
+            if root.page == 2: SchedulePage {
                 lists: root.lists;
                 selected: root.selected;
                 always: root.schedule-always;
@@ -706,7 +768,7 @@ export component WebsitesWindow inherits Window {
                 action(name) => { root.settings-action(name); }
                 browser-action(index) => { root.settings-browser-action(index); }
             }
-            if root.page == 0 || root.page == 1 || (root.page == 2 && root.protection-dialog != 0): VerticalLayout {
+            if root.page == 0 || root.page == 1: VerticalLayout {
                 padding: 24px;
                 spacing: 12px;
                 if root.page != 2: HorizontalLayout {
@@ -734,20 +796,7 @@ export component WebsitesWindow inherits Window {
                     color: root.failed ? #f87171 : #34d399;
                     wrap: word-wrap;
                 }
-                if root.confirmation != "": Card {
-                    VerticalLayout {
-                        padding: 12px;
-                        spacing: 8px;
-                        Copy { text: root.confirmation; wrap: word-wrap; color: #fbbf24; accessible-live-region: polite; }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Button { text: "Cancel"; clicked => { root.cancel-pending(); } }
-                            Button { text: "Confirm"; clicked => { root.confirm-pending(); } }
-                            Rectangle { horizontal-stretch: 1; }
-                        }
-                    }
-                }
-                if root.confirmation == "" && root.page == 0: VerticalLayout {
+                if root.page == 0: VerticalLayout {
                     spacing: 12px;
                     HorizontalLayout {
                         spacing: 8px;
@@ -760,9 +809,9 @@ export component WebsitesWindow inherits Window {
                             accessible-label: "Block list";
                             selected => { root.select-list(self.current-index); }
                         }
-                        AccentButton { label: "Blocked (" + root.blocked-count + ")"; tab-style: true; enabled: true; selected: root.tab == 0; clicked => { root.switch-tab(0); } }
-                        AccentButton { label: "Exceptions (" + root.exception-count + ")"; tab-style: true; enabled: true; selected: root.tab == 1; clicked => { root.switch-tab(1); } }
-                        AccentButton { label: "Bulk import"; tab-style: true; enabled: true; selected: root.tab == 2; clicked => { root.switch-tab(2); } }
+                        TabButton { label: "Blocked (" + root.blocked-count + ")"; selected: root.tab == 0; clicked => { root.switch-tab(0); } }
+                        TabButton { label: "Exceptions (" + root.exception-count + ")"; selected: root.tab == 1; clicked => { root.switch-tab(1); } }
+                        TabButton { label: "Bulk import"; selected: root.tab == 2; clicked => { root.switch-tab(2); } }
                         Rectangle { horizontal-stretch: 1; }
                     }
                     if root.selected < 0: Copy { text: "Create a list on the Block Lists page."; color: Theme.muted; }
@@ -874,111 +923,38 @@ export component WebsitesWindow inherits Window {
                         }
                     }
                 }
-                if root.protection-dialog != 0: ScrollView {
+                if root.page == 1: VerticalLayout {
                     vertical-stretch: 1;
-                    horizontal-scrollbar-policy: always-off;
-                    content-width: self.visible-width;
-                    content-height: max(self.visible-height, protection-layout.preferred-height);
-                    protection-layout := HorizontalLayout {
-                        width: parent.width;
-                        height: self.preferred-height;
-                        alignment: center;
-                        Card {
-                            width: root.protection-dialog == 2 ? 528px : 478px;
-                            VerticalLayout {
-                                padding: 20px;
-                                spacing: 10px;
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    VerticalLayout {
-                                        alignment: center;
-                                        Image {
-                                            width: 18px; height: 18px; colorize: #fbbf24;
-                                            source: root.protection-dialog == 1 ? @image-url("lock.svg") : @image-url("lock-open.svg");
-                                        }
-                                    }
-                                    Copy { text: root.protection-title; font-size: 19px; font-weight: 600; wrap: word-wrap; }
-                                }
-                                if root.protection-dialog == 1: TimedProtection {
-                                    protect(method, duration, length, password, uninstall, service, editing) => {
-                                        root.save-protection(method, duration, length, password, uninstall, service, editing);
-                                    }
-                                    cancel => { root.close-protection(); }
-                                }
-                                if root.protection-dialog == 2: MindfulUnlock {
-                                    step: root.mindful-step;
-                                    scheduled: root.mindful-scheduled;
-                                    seconds: root.mindful-seconds;
-                                    before: root.mindful-before;
-                                    after: root.mindful-after;
-                                    prompt: root.mindful-prompt;
-                                    history: root.mindful-history;
-                                    puzzle-input: root.mindful-visible;
-                                    board: root.mindful-board;
-                                    pieces: root.mindful-pieces;
-                                    legal: root.mindful-legal;
-                                    action(name, value) => { root.mindful-action(name, value); }
-                                    confirm(minutes, permanent) => { root.confirm-unlock(minutes, permanent); }
-                                    challenge: root.protection-challenge;
-                                    response: root.protection-response;
-                                    type-key(key) => { root.type-protection-challenge(key); }
-                                    verify(response) => { root.unlock-protection(response); }
-                                    cancel => { root.close-protection(); }
-                                }
-                                if root.protection-notice != "": Copy {
-                                    text: root.protection-notice; color: #fbbf24; wrap: word-wrap; accessible-live-region: polite;
-                                }
+                    spacing: 12px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        TabButton { label: "Lists"; selected: root.block-lists-tab == 0; clicked => { root.block-lists-tab = 0; } }
+                        TabButton { label: "Allowances"; selected: root.block-lists-tab == 1; clicked => { root.block-lists-tab = 1; } }
+                        Rectangle { horizontal-stretch: 1; }
+                        if root.block-lists-tab == 0: ActionButton {
+                            label: "Create list";
+                            primary: true;
+                            clicked => { root.list-name = ""; root.rename-target = ""; root.name-open = true; }
+                        }
+                    }
+                    if root.block-lists-tab == 0: VerticalLayout {
+                        spacing: 8px;
+                        if root.warning != "": Copy { text: root.warning; color: #fbbf24; wrap: word-wrap; }
+                        if root.block-lists.length == 0: Copy { text: "No block lists yet."; color: Theme.muted; }
+                        ListView {
+                            vertical-stretch: 1;
+                            for entry in root.sorted-block-lists: ListCard {
+                                item: entry;
+                                protection => { root.open-protection(entry.id); }
+                                toggle => { root.toggle-list(entry.id); }
+                                remove => { root.delete-list(entry.id); }
+                                rename => { root.list-name = entry.title; root.rename-target = entry.id; root.name-open = true; }
+                                override-settings => { root.open-override-settings(entry.id); }
+                                override-toggle => { root.toggle-override(entry.id); }
                             }
                         }
                     }
-                }
-                if root.confirmation == "" && root.page == 1 && root.protection-dialog == 0: TabWidget {
-                    vertical-stretch: 1;
-                    current-index <=> root.block-lists-tab;
-                    Tab {
-                        title: "Lists";
-                        VerticalLayout {
-                            padding-top: 12px;
-                            spacing: 12px;
-                            if root.warning != "": Card {
-                                VerticalLayout {
-                                    padding: 10px;
-                                    Copy { text: root.warning; color: #fbbf24; wrap: word-wrap; }
-                                }
-                            }
-                            Card {
-                                HorizontalLayout {
-                                    padding: 10px;
-                                    spacing: 8px;
-                                    LineEdit {
-                                        text <=> root.list-name;
-                                        accessible-label: "Block list name";
-                                        placeholder-text: "Name a new block list";
-                                        accepted => { root.create-list(root.list-name); }
-                                    }
-                                    ListIconButton {
-                                        icon: @image-url("plus.svg");
-                                        hint: "Create list";
-                                        primary: true;
-                                        enabled: root.list-name != "";
-                                        clicked => { root.create-list(root.list-name); }
-                                    }
-                                }
-                            }
-                            if root.block-lists.length == 0: Copy { text: "No block lists yet."; color: Theme.muted; }
-                            ListView {
-                                vertical-stretch: 1;
-                                for entry in root.sorted-block-lists: ListCard {
-                                    item: entry;
-                                    protection => { root.open-protection(entry.id); }
-                                    toggle => { root.toggle-list(entry.id); }
-                                    remove => { root.delete-list(entry.id); }
-                                }
-                            }
-                        }
-                    }
-                    Tab {
-                        title: "Allowances";
+                    if root.block-lists-tab == 1:
                         AllowancesPage {
                             refreshing: root.showing-allowances;
                             rows: root.allowance-rows;
@@ -998,44 +974,107 @@ export component WebsitesWindow inherits Window {
                             remove(id) => { root.delete-allowance(id); }
                             set-shared(id, minutes) => { root.set-shared-allowance(id, minutes); }
                         }
-                    }
-                    Tab {
-                        title: "Intentional Override";
-                        VerticalLayout {
-                            padding-top: 12px;
-                            spacing: 12px;
-                            if root.block-lists.length > 0: ComboBox {
-                                model: root.lists;
-                                current-index: root.selected;
-                                accessible-label: "Block list for Intentional Override";
-                                selected => { root.select-list(self.current-index); }
-                            }
-                            if root.block-lists.length == 0: Copy { text: "No block lists yet."; color: Theme.muted; }
-                            if root.selected >= 0: OverrideSettings {
-                                list-id: root.block-lists[root.selected].id;
-                                list-name: root.block-lists[root.selected].title;
-                                configured: root.override-configured;
-                                configured-enabled: root.override-enabled;
-                                saved-question: root.override-question;
-                                locked: root.override-locked;
-                                list-locked: root.override-list-locked;
-                                protection: root.override-protection;
-                                unlockable: root.override-unlockable;
-                                unlocking: root.override-unlocking;
-                                challenge: root.override-challenge;
-                                response: root.override-response;
-                                notice: root.override-notice;
-                                save(enabled, question, answer) => { root.save-override-settings(enabled, question, answer); }
-                                protect(method, duration, length, password) => { root.protect-override-settings(method, duration, length, password); }
-                                start-unlock => { root.start-override-unlock(); }
-                                type-key(key) => { root.type-override-challenge(key); }
-                                unlock(response) => { root.unlock-override-settings(response); }
-                                cancel-unlock => { root.cancel-override-unlock(); }
-                            }
-                        }
-                    }
                 }
             }
+        }
+    }
+    action-modal := Modal {
+        width: root.width;
+        height: root.height;
+        panel-width: root.protection-dialog == 2 ? 580px : 478px;
+        cancel => { root.cancel-pending(); }
+        if root.protection-dialog != 0: VerticalLayout {
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        width: 18px; height: 18px; colorize: #fbbf24;
+                        source: root.protection-dialog == 1 ? @image-url("lock.svg") : @image-url("lock-open.svg");
+                    }
+                }
+                Copy { text: root.protection-title; font-size: 19px; font-weight: 600; wrap: word-wrap; }
+            }
+            if root.protection-dialog == 1: TimedProtection {
+                protect(method, duration, length, password, uninstall, service, editing) => {
+                    root.save-protection(method, duration, length, password, uninstall, service, editing);
+                }
+                cancel => { root.close-protection(); }
+            }
+            if root.protection-dialog == 2: MindfulUnlock {
+                step: root.mindful-step;
+                scheduled: root.mindful-scheduled;
+                seconds: root.mindful-seconds;
+                before: root.mindful-before;
+                after: root.mindful-after;
+                prompt: root.mindful-prompt;
+                history: root.mindful-history;
+                puzzle-input: root.mindful-visible;
+                board: root.mindful-board;
+                pieces: root.mindful-pieces;
+                legal: root.mindful-legal;
+                action(name, value) => { root.mindful-action(name, value); }
+                confirm(minutes, permanent) => { root.confirm-unlock(minutes, permanent); }
+                challenge: root.protection-challenge;
+                response: root.protection-response;
+                type-key(key) => { root.type-protection-challenge(key); }
+                verify(response) => { root.unlock-protection(response); }
+                cancel => { root.close-protection(); }
+            }
+            if root.protection-notice != "": Copy {
+                text: root.protection-notice; color: #fbbf24; wrap: word-wrap; accessible-live-region: polite;
+            }
+        }
+        if root.confirmation != "": VerticalLayout {
+            spacing: 12px;
+            Copy { text: root.confirmation; wrap: word-wrap; accessible-live-region: polite; font-size: 18px; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                ActionButton { label: "Cancel"; outlined: true; clicked => { root.cancel-pending(); } }
+                ActionButton { label: "Confirm"; primary: true; clicked => { root.confirm-pending(); } }
+            }
+        }
+        if root.name-open: VerticalLayout {
+            spacing: 12px;
+            Copy { text: root.rename-target == "" ? "Create block list" : "Rename block list"; font-size: 19px; font-weight: 600; }
+            LineEdit {
+                text <=> root.list-name;
+                accessible-label: "Block list name";
+                placeholder-text: "Name";
+                accepted => { if root.list-name != "" { root.create-list(root.list-name); } }
+            }
+            if root.name-notice != "": Copy { text: root.name-notice; color: #fbbf24; wrap: word-wrap; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                ActionButton { label: "Cancel"; outlined: true; clicked => { root.cancel-pending(); } }
+                ActionButton {
+                    label: "Save"; primary: true; enabled: root.list-name != "";
+                    clicked => { root.create-list(root.list-name); }
+                }
+            }
+        }
+        if root.override-open: OverrideSettings {
+            list-name: root.override-title;
+            configured: root.override-configured;
+            configured-enabled: root.override-enabled;
+            saved-question: root.override-question;
+            locked: root.override-locked;
+            list-locked: root.override-list-locked;
+            protection: root.override-protection;
+            unlockable: root.override-unlockable;
+            unlocking: root.override-unlocking;
+            challenge: root.override-challenge;
+            response: root.override-response;
+            notice: root.override-notice;
+            save(enabled, question, answer) => { root.save-override-settings(enabled, question, answer); }
+            start-unlock => { root.start-override-unlock(); }
+            type-key(key) => { root.type-override-challenge(key); }
+            unlock(response) => { root.unlock-override-settings(response); }
+            cancel-unlock => { root.cancel-override-unlock(); }
+            close => { root.cancel-pending(); }
         }
     }
 }

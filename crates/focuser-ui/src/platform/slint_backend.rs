@@ -273,6 +273,7 @@ fn allowed(command: &Command) -> bool {
     match command {
         Command::ListBlockLists
         | Command::CreateBlockList { .. }
+        | Command::RenameBlockList { .. }
         | Command::DeleteBlockList { .. }
         | Command::ToggleBlockList { .. }
         | Command::AddWebsiteRule { .. }
@@ -287,7 +288,6 @@ fn allowed(command: &Command) -> bool {
         | Command::SetStatsRetention { .. }
         | Command::EnableProtection { .. }
         | Command::SetIntentionalOverride { .. }
-        | Command::ProtectIntentionalOverride { .. }
         | Command::RequestIntentionalOverrideUnlockChallenge { .. }
         | Command::UnlockIntentionalOverride { .. }
         | Command::ConfigureScheduledProtection { .. }

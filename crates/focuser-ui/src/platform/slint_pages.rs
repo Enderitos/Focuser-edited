@@ -39,6 +39,8 @@ fn bind_with_clock(
 ) -> anyhow::Result<()> {
     let page = Rc::new(RefCell::new(Page {
         mindful: None,
+        protection_target: None,
+        override_target: None,
         state,
         lists: Vec::new(),
         protection: Vec::new(),
@@ -403,37 +405,58 @@ fn bind_with_clock(
     on!(on_open_override_settings, |page, view, id| {
         if let Ok(id) = id.parse::<EntityId>()
             && page.lists.iter().any(|list| list.id == id)
+            && !view.get_modal_active()
         {
-            view.set_page(1);
-            view.set_block_lists_tab(2);
-            page.select(&view, Some(id));
-        } else {
-            feedback(&view, "This block list no longer exists.", true);
+            page.override_target = Some(id);
+            page.publish_override_settings(&view);
+            view.set_override_open(true);
         }
     });
     on!(
         on_save_override_settings,
         |page, view, enabled, question, answer| {
-            if let Some(list_id) = page.selected {
-                page.apply(
-                    &view,
-                    Command::SetIntentionalOverride {
-                        list_id,
-                        enabled,
-                        question: question.into(),
-                        answer: (!answer.is_empty()).then(|| answer.into()),
-                    },
-                    "Intentional Override settings saved.",
-                );
+            if let Some(list_id) = page.override_target {
+                let command = Command::SetIntentionalOverride {
+                    list_id,
+                    enabled,
+                    question: question.into(),
+                    answer: (!answer.is_empty()).then(|| answer.into()),
+                };
+                match execute(&page.state, command) {
+                    Ok(_) => {
+                        page.cancel(&view);
+                        feedback(&view, "Intentional Override settings saved.", false);
+                        page.refresh(&view);
+                    }
+                    Err(error) => {
+                        view.set_override_notice(error.to_string().into());
+                        page.load_list_status(&view);
+                        page.publish_override_settings(&view);
+                    }
+                }
             }
         }
     );
-    on!(
-        on_protect_override_settings,
-        |page, view, method, duration, length, password| {
-            page.protect_override_settings(&view, method, &duration, &length, &password);
+    on!(on_toggle_override, |page, view, id| {
+        if let Ok(list_id) = id.parse::<EntityId>()
+            && let Some(config) = page
+                .lists
+                .iter()
+                .find(|list| list.id == list_id)
+                .and_then(|list| list.intentional_override.as_ref())
+        {
+            page.apply(
+                &view,
+                Command::SetIntentionalOverride {
+                    list_id,
+                    enabled: !config.enabled,
+                    question: config.question.clone(),
+                    answer: None,
+                },
+                "Intentional Override updated.",
+            );
         }
-    );
+    });
     on!(on_start_override_unlock, |page, view| {
         page.prepare_override_unlock(&view);
     });
@@ -558,14 +581,27 @@ fn bind_with_clock(
     });
     on!(on_create_list, |page, view, name| {
         let name = name.trim();
-        if name.is_empty() {
-            feedback(&view, "Enter a block list name.", true);
+        let command = if let Ok(id) = view.get_rename_target().parse() {
+            Command::RenameBlockList {
+                id,
+                name: name.into(),
+            }
         } else {
-            page.apply(
-                &view,
-                Command::CreateBlockList { name: name.into() },
-                "Block list created.",
-            );
+            Command::CreateBlockList { name: name.into() }
+        };
+        match execute(&page.state, command) {
+            Ok(result) => {
+                if !view.get_name_open()
+                    && let CommandResult::BlockList(list) = result
+                {
+                    page.selected = Some(list.id);
+                }
+                page.cancel(&view);
+                feedback(&view, "Block list saved.", false);
+                page.refresh(&view);
+            }
+            Err(error) if view.get_name_open() => view.set_name_notice(error.to_string().into()),
+            Err(error) => feedback(&view, &error.to_string(), true),
         }
     });
     on!(on_toggle_list, |page, view, id| {
@@ -634,6 +670,8 @@ fn bind_with_clock(
 
 struct Page {
     mindful: Option<protection::Session>,
+    protection_target: Option<EntityId>,
+    override_target: Option<EntityId>,
     state: Arc<Backend>,
     lists: Vec<BlockList>,
     protection: Vec<ProtectionInfo>,
@@ -750,6 +788,12 @@ impl Page {
         self.close_protection(view);
         self.close_schedule_dialog(view);
         self.close_override_unlock(view);
+        self.override_target = None;
+        view.set_override_open(false);
+        view.set_name_open(false);
+        view.set_rename_target("".into());
+        view.set_name_notice("".into());
+        view.set_list_name("".into());
         view.set_confirmation("".into());
     }
 
@@ -923,7 +967,20 @@ impl Page {
                     };
                     (label, false)
                 };
+                let legacy_override = list
+                    .intentional_override_protection
+                    .as_ref()
+                    .is_some_and(|p| p.is_active());
+                let override_locked =
+                    list.effective_protection().is_some() || focus || legacy_override;
                 ListRow {
+                    legacy_override,
+                    override_locked,
+                    override_configured: list.intentional_override.is_some(),
+                    override_enabled: list
+                        .intentional_override
+                        .as_ref()
+                        .is_some_and(|config| config.enabled),
                     id: list.id.to_string().into(),
                     title: list.name.as_str().into(),
                     enabled: list.enabled,
@@ -931,8 +988,9 @@ impl Page {
                     protection: protection.into(),
                     restricted: temporary || lock.is_some() || scheduled || focus,
                     protected,
-                    can_toggle: !temporary && ((!list.enabled && !scheduled)
-                        || !(lock.is_some() || scheduled || focus)),
+                    can_toggle: !temporary
+                        && ((!list.enabled && !scheduled)
+                            || !(lock.is_some() || scheduled || focus)),
                     temporary,
                     lock_action: lock_action.into(),
                     can_change_lock,
@@ -1006,8 +1064,8 @@ mod tests {
     use super::*;
     use crate::AppState;
     use crate::platform::slint_backend::ClassicRequest;
-    use std::sync::mpsc;
     use focuser_app::execute;
+    use std::sync::mpsc;
     use focuser_core::{BlockEngine, Database};
     use slint::{
         Model, PlatformError,
@@ -1654,6 +1712,60 @@ mod tests {
     }
 
     #[test]
+    fn list_action_modal_preserves_the_page_and_requires_confirmation() {
+        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        use slint::platform::{Key, WindowEvent, update_timers_and_animations};
+
+        let state = Arc::new(AppState::new_headless(
+            BlockEngine::new(Database::open_in_memory().unwrap()).unwrap(),
+        ));
+        let view = WebsitesWindow::new().unwrap();
+        bind(&view, Backend::local(state, mpsc::sync_channel(8).0)).unwrap();
+        view.show().unwrap();
+        view.set_page(1);
+        view.invoke_create_list("Focus".into());
+        let id = view.get_block_lists().row_data(0).unwrap().id;
+        view.set_draft("unfinished.test".into());
+        let selection = view.get_selected();
+
+        view.set_list_name("Reading".into());
+        view.set_rename_target(id.clone());
+        view.set_name_open(true);
+        update_timers_and_animations();
+        assert!(view.get_modal_active());
+        view.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Escape.into(),
+        });
+        assert!(!view.get_modal_active());
+        assert_eq!(view.get_block_lists().row_data(0).unwrap().title, "Focus");
+
+        view.set_list_name("Reading".into());
+        view.set_rename_target(id.clone());
+        view.set_name_open(true);
+        view.invoke_create_list(view.get_list_name());
+        assert_eq!(view.get_block_lists().row_data(0).unwrap().title, "Reading");
+        assert_eq!(view.get_selected(), selection);
+
+        view.invoke_delete_list(id.clone());
+        update_timers_and_animations();
+        assert_eq!(view.get_block_lists().row_count(), 1);
+        view.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Return.into(),
+        });
+        assert_eq!(view.get_block_lists().row_count(), 1);
+        view.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Escape.into(),
+        });
+        assert!(view.get_confirmation().is_empty());
+        assert_eq!(view.get_page(), 1);
+        assert_eq!(view.get_draft(), "unfinished.test");
+
+        view.invoke_delete_list(id);
+        view.invoke_confirm_pending();
+        assert_eq!(view.get_block_lists().row_count(), 0);
+    }
+
+    #[test]
     fn modern_override_settings_target_the_requested_list_and_reuse_its_native_lock() {
         slint::platform::set_platform(Box::new(Offscreen)).unwrap();
         let state = Arc::new(AppState::new_headless(
@@ -1669,23 +1781,31 @@ mod tests {
             .row_data(view.get_selected() as usize)
             .unwrap();
         view.invoke_create_list("Evening".into());
+        view.set_page(1);
+        let original_selection = view.get_selected();
+        view.set_draft("unsaved.test".into());
         view.invoke_open_override_settings(focus.id.clone());
-        assert_eq!(view.get_page(), 1);
-        assert_eq!(view.get_block_lists_tab(), 2);
-        assert_eq!(
-            view.get_block_lists()
-                .row_data(view.get_selected() as usize)
-                .unwrap()
-                .title,
-            "Focus"
-        );
+        assert!(view.get_override_open());
+        assert_eq!(view.get_block_lists_tab(), 0);
+        assert_eq!(view.get_selected(), original_selection);
         assert!(receiver.try_recv().is_err());
         view.invoke_save_override_settings(true, "Why?".into(), "Reading".into());
-        assert!(view.get_override_enabled());
-        view.invoke_protect_override_settings(0, "".into(), "8".into(), "".into());
+        assert!(!view.get_override_open());
+        let list_id = focus.id.parse().unwrap();
+        execute(
+            &state,
+            Command::ProtectIntentionalOverride {
+                list_id,
+                duration_minutes: None,
+                lock: Some(focuser_app::command::LockSetup::RandomText { length: 8 }),
+            },
+        )
+        .unwrap();
+        view.invoke_refresh();
+        view.invoke_open_override_settings(focus.id.clone());
         assert!(view.get_override_locked());
         view.invoke_save_override_settings(false, "Changed?".into(), "".into());
-        assert!(view.get_failed());
+        assert!(!view.get_override_notice().is_empty());
         assert_eq!(view.get_override_question(), "Why?");
         view.invoke_start_override_unlock();
         assert!(view.get_override_unlocking());
@@ -1699,6 +1819,10 @@ mod tests {
         view.invoke_unlock_override_settings(view.get_override_response());
         assert!(!view.get_override_locked());
         view.invoke_save_override_settings(false, "Changed?".into(), "".into());
+        assert_eq!(view.get_draft(), "unsaved.test");
+        assert_eq!(view.get_selected(), original_selection);
+        view.invoke_toggle_override(focus.id.clone());
+        view.invoke_toggle_override(focus.id.clone());
 
         let result = execute(&state, Command::ListBlockLists).unwrap();
         let lists = result.as_block_lists().unwrap();

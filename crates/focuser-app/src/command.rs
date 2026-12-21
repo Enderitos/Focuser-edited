@@ -72,6 +72,11 @@ pub enum Command {
     CreateBlockList {
         name: String,
     },
+    /// Rename a block list without replacing its rules or protection.
+    RenameBlockList {
+        id: EntityId,
+        name: String,
+    },
     /// Replace a block list wholesale.
     ///
     /// Takes a real [`BlockList`], not the JSON string the old

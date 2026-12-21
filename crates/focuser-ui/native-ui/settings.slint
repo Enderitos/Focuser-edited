@@ -1,3 +1,4 @@
+import { Modal } from "modal.slint";
 import { AboutSlint, LineEdit, ScrollView } from "std-widgets.slint";
 import { ActionButton, Card, Copy, Theme, Toggle } from "theme.slint";
 
@@ -135,7 +136,14 @@ export component SettingsPage inherits VerticalLayout {
         wrap: word-wrap;
         accessible-live-region: polite;
     }
-    if root.pending != "": Card {
+    changed pending => {
+        if root.pending != "" { confirmation.show(); }
+        else { confirmation.close(); }
+    }
+    confirmation := Modal {
+        width: root.width;
+        height: root.height;
+        cancel => { root.pending = ""; }
         VerticalLayout {
             padding: 12px;
             spacing: 8px;

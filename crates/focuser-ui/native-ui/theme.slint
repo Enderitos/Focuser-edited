@@ -101,3 +101,12 @@ export component Toggle inherits ActionButton {
         background: root.enabled ? Theme.ink : #6e6e88;
     }
 }
+
+export component TabButton inherits ActionButton {
+    control-height: 36px;
+    min-width: 96px;
+    outlined: true;
+    hint: self.selected ? self.label + ", selected" : self.label;
+    background: self.selected ? (self.hovered ? #754bcc : #633cb3)
+        : self.hovered ? #30263f : #211d2b;
+}

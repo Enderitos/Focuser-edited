@@ -1,17 +1,19 @@
-//! Per-list override configuration and its independent native protection.
-use super::{Page, WebsitesWindow, feedback, protection};
+//! Per-list override settings and authorization for existing legacy locks.
+use super::{Page, WebsitesWindow, feedback};
 use crate::platform::slint_backend::execute;
 use focuser_app::{Command, CommandResult};
 use focuser_common::types::Lock;
 
 impl Page {
     pub(super) fn publish_override_settings(&self, view: &WebsitesWindow) {
-        if view.get_page() != 1 || view.get_block_lists_tab() != 2 {
-            return;
-        }
-        let Some(list) = self.selected_list() else {
+        let Some(list) = self
+            .lists
+            .iter()
+            .find(|list| Some(list.id) == self.override_target)
+        else {
             return;
         };
+        view.set_override_title(list.name.as_str().into());
         let config = list.intentional_override.as_ref();
         let protection = list
             .intentional_override_protection
@@ -22,7 +24,7 @@ impl Page {
         view.set_override_question(config.map_or("", |config| config.question.as_str()).into());
         view.set_override_locked(protection.is_some());
         view.set_override_list_locked(
-            list.is_modification_protected() || self.focus_lock == Some(list.id),
+            list.effective_protection().is_some() || self.focus_lock == Some(list.id),
         );
         view.set_override_unlockable(protection.is_some_and(|p| p.lock.is_some()));
         view.set_override_protection(
@@ -44,41 +46,12 @@ impl Page {
         );
     }
 
-    pub(super) fn protect_override_settings(
-        &mut self,
-        view: &WebsitesWindow,
-        method: i32,
-        duration: &str,
-        length: &str,
-        password: &str,
-    ) {
-        let Some(list_id) = self.selected else { return };
-        let setup = || -> anyhow::Result<_> {
-            Ok((
-                protection::duration_minutes(duration)?,
-                protection::lock_setup(method, length, password)?,
-            ))
-        };
-        let (duration_minutes, lock) = match setup() {
-            Ok(setup) => setup,
-            Err(error) => {
-                feedback(view, &error.to_string(), true);
-                return;
-            }
-        };
-        self.apply(
-            view,
-            Command::ProtectIntentionalOverride {
-                list_id,
-                duration_minutes,
-                lock,
-            },
-            "Override settings locked.",
-        );
-    }
-
     pub(super) fn prepare_override_unlock(&self, view: &WebsitesWindow) {
-        let Some(list) = self.selected_list() else {
+        let Some(list) = self
+            .lists
+            .iter()
+            .find(|list| Some(list.id) == self.override_target)
+        else {
             return;
         };
         let lock = list
@@ -111,7 +84,9 @@ impl Page {
     }
 
     pub(super) fn unlock_override_settings(&mut self, view: &WebsitesWindow, response: &str) {
-        let Some(list_id) = self.selected else { return };
+        let Some(list_id) = self.override_target else {
+            return;
+        };
         let challenge = view.get_override_challenge();
         if !view.get_override_unlocking()
             || (!challenge.is_empty() && response != challenge.as_str())

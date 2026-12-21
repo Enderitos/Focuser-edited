@@ -131,9 +131,10 @@ impl Page {
         if view.get_page() != 1 || !self.lists.iter().any(|list| list.id == id) {
             return;
         }
-        self.select(view, Some(id));
-        self.refresh(view);
-        let Some(list) = self.selected_list() else {
+        if view.get_modal_active() || !self.load_list_status(view) {
+            return;
+        }
+        let Some(list) = self.lists.iter().find(|list| list.id == id) else {
             return;
         };
         if list.temporary_unlock_until().is_some() {
@@ -142,16 +143,23 @@ impl Page {
                 Command::RelockProtection { list_id: id },
                 "Temporary unlock ended.",
             );
-        } else if !list.has_active_protection() {
-            view.set_protection_title(format!("Lock {}", list.name).into());
-            view.set_protection_dialog(1);
         } else {
-            self.start_mindful(view);
+            self.protection_target = Some(id);
+            if !list.has_active_protection() {
+                view.set_protection_title(format!("Lock {}", list.name).into());
+                view.set_protection_dialog(1);
+            } else {
+                self.start_mindful(view);
+            }
         }
     }
 
     pub(super) fn start_mindful(&mut self, view: &WebsitesWindow) {
-        let Some(list) = self.selected_list() else {
+        let Some(list) = self
+            .lists
+            .iter()
+            .find(|list| Some(list.id) == self.protection_target.or(self.selected))
+        else {
             return;
         };
         if !list.enabled || list.effective_lock().is_none() || self.mindful.is_some() {
@@ -169,6 +177,7 @@ impl Page {
         view.set_mindful_step(Stage::Before.name().into());
         view.set_protection_notice("".into());
         view.set_protection_dialog(2);
+        self.protection_target = Some(list.id);
         self.mindful = Some(Session {
             list_id: list.id,
             started_at: protection.started_at,
@@ -190,7 +199,7 @@ impl Page {
         let Some(session) = self.mindful.as_mut() else {
             return;
         };
-        if self.selected != Some(session.list_id) {
+        if self.protection_target != Some(session.list_id) {
             return;
         }
         match (session.stage, action) {
@@ -250,7 +259,11 @@ impl Page {
     }
 
     fn prepare_protection_unlock(&mut self, view: &WebsitesWindow) {
-        let Some(list) = self.selected_list() else {
+        let Some(list) = self
+            .lists
+            .iter()
+            .find(|list| Some(list.id) == self.protection_target)
+        else {
             return;
         };
         // A short commitment can end during the break. Don't ask for a
@@ -309,7 +322,10 @@ impl Page {
             prevent_modification,
         ]: [bool; 3],
     ) {
-        let Some(list_id) = self.selected.filter(|_| view.get_protection_dialog() == 1) else {
+        let Some(list_id) = self
+            .protection_target
+            .filter(|_| view.get_protection_dialog() == 1)
+        else {
             return;
         };
         let result = (|| {
@@ -344,7 +360,7 @@ impl Page {
             return;
         };
         let challenge = view.get_protection_challenge();
-        if self.selected != Some(session.list_id)
+        if self.protection_target != Some(session.list_id)
             || !matches!(session.stage, Stage::Verify)
             || response.is_empty()
             || (!challenge.is_empty()
@@ -395,7 +411,7 @@ impl Page {
         let Some(session) = self.mindful.as_mut() else {
             return;
         };
-        if self.selected != Some(session.list_id) {
+        if self.protection_target != Some(session.list_id) {
             return;
         }
         let minutes = match (session.stage, permanent) {
@@ -452,6 +468,7 @@ impl Page {
     }
 
     pub(super) fn close_protection(&mut self, view: &WebsitesWindow) {
+        self.protection_target = None;
         if let Some(ticket) = self.mindful.take().and_then(|session| session.ticket) {
             let _ = execute(&self.state, Command::CancelProtectionUnlock { ticket });
         }

@@ -52,6 +52,20 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
             Ok(CommandResult::BlockList(Box::new(list)))
         }
 
+        Command::RenameBlockList { id, name } => {
+            ensure_unprotected(&engine, id)?;
+            let mut list = engine.db().get_block_list(id)?;
+            let name = name.trim();
+            if name.is_empty() {
+                return Err(CommandError::Validation("name must not be empty".into()));
+            }
+            list.name = name.into();
+            list.updated_at = chrono::Utc::now();
+            engine.db().update_block_list(&list)?;
+            engine.refresh()?;
+            Ok(CommandResult::Unit)
+        }
+
         Command::UpdateBlockList { list } => {
             ensure_unprotected(&engine, list.id)?;
 
@@ -136,10 +150,11 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
         } => {
             ensure_unprotected(&engine, list_id)?;
             let mut list = engine.db().get_block_list(list_id)?;
-            if list
-                .intentional_override_protection
-                .as_ref()
-                .is_some_and(|p| p.is_active())
+            if list.effective_protection().is_some()
+                || list
+                    .intentional_override_protection
+                    .as_ref()
+                    .is_some_and(|p| p.is_active())
             {
                 return Err(CommandError::Protected);
             }
@@ -1978,7 +1993,18 @@ mod tests {
             },
         )
         .unwrap();
-        protect(&ctx, id).unwrap();
+        execute(
+            &ctx,
+            Command::EnableProtection {
+                list_id: id,
+                duration_minutes: Some(5),
+                prevent_uninstall: true,
+                prevent_service_stop: true,
+                prevent_modification: false,
+                lock: None,
+            },
+        )
+        .unwrap();
         assert_eq!(
             configure(false, "Why?", None).unwrap_err().code(),
             "protected"
