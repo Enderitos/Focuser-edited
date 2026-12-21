@@ -1775,33 +1775,71 @@ mod tests {
         view.invoke_schedule_close_dialog();
         view.invoke_schedule_mode(false);
 
-        // Exercise pointer dispatch through Slint's nested scroll views and the grid grab.
-        let mut pixels = vec![slint::Rgb8Pixel::default(); 1440 * 960];
-        assert!(surface.draw_if_needed(|renderer| {
-            renderer.render(&mut pixels, 1440);
-        }));
-        let purple = |pixel: slint::Rgb8Pixel| pixel.r == 139 && pixel.g == 92 && pixel.b == 246;
-        let (x, y) = (215..400)
-            .find_map(|y| {
-                (310..345)
-                    .find(|&x| purple(pixels[y * 1440 + x]) && purple(pixels[(y + 12) * 1440 + x]))
-                    .map(|x| (x, y + 6))
-            })
-            .expect("first Monday cell is visible");
-        let p = LogicalPosition::new(x as f32, y as f32);
+        // Isolate each cell's painted span in the rendered frame. This accounts for
+        // the sidebar, both scroll views, and the physical-to-logical scale.
+        let size = surface.size();
+        let width = size.width as usize;
+        let render = || {
+            let mut pixels = vec![slint::Rgb8Pixel::default(); width * size.height as usize];
+            surface.request_redraw();
+            assert!(surface.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, width);
+            }));
+            pixels
+        };
+        let full = render();
+        let cells = view.get_schedule_cells();
+        let probe = Rc::new(VecModel::from(cells.iter().collect::<Vec<_>>()));
+        view.set_schedule_cells(ModelRc::new(probe.clone()));
+        let point = |index| {
+            let cell = cells.row_data(index).unwrap();
+            assert!(cell.on);
+            let mut hidden = cell.clone();
+            hidden.parts = ModelRc::default();
+            probe.set_row_data(index, hidden);
+            let without_span = render();
+            probe.set_row_data(index, cell);
+
+            let (mut left, mut top, mut right, mut bottom) = (width, size.height as usize, 0, 0);
+            for (offset, (before, after)) in full.iter().zip(&without_span).enumerate() {
+                if before != after {
+                    let (x, y) = (offset % width, offset / width);
+                    left = left.min(x);
+                    top = top.min(y);
+                    right = right.max(x);
+                    bottom = bottom.max(y);
+                }
+            }
+            assert!(
+                left < right && top < bottom,
+                "schedule cell {index} is visible"
+            );
+            let (x, y) = ((left + right) / 2, (top + bottom) / 2);
+            assert_ne!(full[y * width + x], without_span[y * width + x]);
+            LogicalPosition::new(
+                (x as f32 + 0.5) / view.window().scale_factor(),
+                (y as f32 + 0.5) / view.window().scale_factor(),
+            )
+        };
+        let first_cell = point(0);
+        let second_cell = point(1);
+        let untouched_cell = point(9);
+        view.set_schedule_cells(cells);
+
+        // Exercise pointer dispatch through the nested scroll views and release the grid grab outside.
         view.window().dispatch_event(WindowEvent::PointerPressed {
-            position: p,
+            position: first_cell,
             button: PointerEventButton::Left,
         });
         view.window().dispatch_event(WindowEvent::PointerMoved {
-            position: LogicalPosition::new(p.x + 95.0, p.y),
+            position: second_cell,
         });
         view.window().dispatch_event(WindowEvent::PointerReleased {
-            position: LogicalPosition::new(150.0, p.y),
+            position: LogicalPosition::new(0.0, first_cell.y),
             button: PointerEventButton::Left,
         });
         view.window().dispatch_event(WindowEvent::PointerMoved {
-            position: LogicalPosition::new(p.x + 210.0, p.y),
+            position: untouched_cell,
         });
         assert!(!view.get_schedule_cells().row_data(0).unwrap().on);
         assert!(!view.get_schedule_cells().row_data(1).unwrap().on);
