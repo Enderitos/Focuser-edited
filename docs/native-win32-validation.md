@@ -62,6 +62,14 @@ Mandatory personal Windows live validation passed for application source
 [cd8c7e794ae2a1ed952ded1ce65d3096651ce20f](https://github.com/Enderitos/Focuser-edited/commit/cd8c7e794ae2a1ed952ded1ce65d3096651ce20f).
 The user confirmed that in-place upgrades and automatic authorized maintenance shutdown passed.
 
+### Older installations and upgrade recovery
+
+Automatic upgrade shutdown requires the resident's protected upgrade protocol. Builds `72e4af8` and `751e331` require a manual first upgrade if the verified system PowerShell image path differs only in case. Earlier installations without protected upgrade support also require a manual first upgrade.
+
+If setup prompts for tray **Quit**, let setup finish restoring the prior installation. Wait for active protection to expire or unlock it through Focuser. Use **Quit** from the tray, then rerun setup as administrator from the original installation account.
+
+On isolated Windows with Defender enabled, verify the manual path under an active lock and a compatible automatic upgrade with protection active. Verify that the watchdog restarts the resident if setup exits after protected shutdown and before task suspension. If setup stops after suspending the tasks, rerun it to recover the journal. Verify that an authorized tray **Quit** leaves Focuser stopped.
+
 ## Stage 2 native installer
 
 The user reported that source [62ced117](https://github.com/Enderitos/Focuser-edited/commit/62ced117469b50c6fc5ba61f2a64fd75f84ae2ab)

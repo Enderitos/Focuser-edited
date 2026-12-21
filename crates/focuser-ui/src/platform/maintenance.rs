@@ -137,15 +137,19 @@ fn verify_upgrade<'a>(
     })
 }
 
-// These shipped residents repeat the old case-sensitive PowerShell check.
-// Select their existing lock-aware protocol *before* sending any request.
-// Never retry a refusal or a failed verification as an ordinary shutdown.
-fn needs_lock_aware_upgrade(source: &str, case_changed: bool) -> bool {
-    case_changed
+fn upgrade_shutdown_message(protected: bool, source: &str, case_changed: bool) -> Result<u32> {
+    // These residents repeat the old case-sensitive PowerShell check.
+    // Their ordinary shutdown clears recovery enrollment.
+    let incompatible = case_changed
         && matches!(
             source,
             "72e4af81ed95905d27cf8d8e8f12882b24565bb3" | "751e331c40fc78ff531e04cbf29fa79700ba184f"
-        )
+        );
+    ensure!(
+        protected && !incompatible,
+        "This installed Focuser cannot automatically shut down for this upgrade with watchdog recovery. Wait for protection to end or unlock it through Focuser, use Quit from the tray, then rerun setup."
+    );
+    Ok(UPGRADE_SHUTDOWN)
 }
 
 fn installed_source() -> Result<String> {
@@ -195,23 +199,20 @@ pub(crate) fn request_shutdown(resident_pid: u32, transaction: Option<&str>) -> 
         owner == resident_pid,
         "The Focuser tray owner could not be verified."
     );
-    if unsafe { GetPropW(window, CAPABILITY) }.is_invalid() {
-        bail!("Installed Focuser does not support automatic upgrade shutdown.");
-    }
-
-    let protected = match &upgrade {
-        Some(request)
-            if !unsafe { GetPropW(window, PROTECTED_CAPABILITY) }.is_invalid()
-                && !needs_lock_aware_upgrade(
-                    &installed_source()?,
-                    request.coordinator_case_changed,
-                ) =>
-        {
-            Some(request.transaction)
-        }
-        _ => None,
+    let lock_aware = !unsafe { GetPropW(window, CAPABILITY) }.is_invalid();
+    let message = if let Some(request) = &upgrade {
+        upgrade_shutdown_message(
+            lock_aware && !unsafe { GetPropW(window, PROTECTED_CAPABILITY) }.is_invalid(),
+            &installed_source()?,
+            request.coordinator_case_changed,
+        )?
+    } else {
+        ensure!(
+            lock_aware,
+            "Installed Focuser does not support automatic upgrade shutdown."
+        );
+        SHUTDOWN
     };
-    let legacy_upgrade = transaction.is_some() && protected.is_none();
     // PowerShell owns the writing end of stdin. If its transaction ends or
     // setup is interrupted, withdraw the request even while Slint is closing.
     let (cancel, cancelled) = oneshot::channel();
@@ -227,7 +228,6 @@ pub(crate) fn request_shutdown(resident_pid: u32, transaction: Option<&str>) -> 
             .reject_remote_clients(true)
             .create(pipe_name(setup_pid))?;
         // SAFETY: The message carries a scalar PID. It grants no authority.
-        let message = if protected.is_some() { UPGRADE_SHUTDOWN } else { SHUTDOWN };
         unsafe { PostMessageW(window, message, WPARAM(setup_pid as usize), LPARAM(0)) }?;
         let exchange = async {
             pipe.connect().await?;
@@ -236,13 +236,12 @@ pub(crate) fn request_shutdown(resident_pid: u32, transaction: Option<&str>) -> 
             unsafe { GetNamedPipeClientProcessId(HANDLE(pipe.as_raw_handle()), &mut client) }?;
             ensure!(client == resident_pid, "The upgrade pipe client was not the verified resident.");
             startup_recovery::verify_setup_enrollment(client)?;
-            if let Some(id) = protected {
-                pipe.write_all(id.as_bytes()).await?;
+            if let Some(request) = &upgrade {
+                pipe.write_all(request.transaction.as_bytes()).await?;
             }
             let mut reply = pipe.read_u8().await?;
             if reply == READY {
                 if let Some(request) = &upgrade {
-                    // Older lock-aware peers can't verify the ticket themselves.
                     ensure!(&verify_request()? == request, "Upgrade coordinator changed before confirmation");
                     startup_recovery::verify_setup_enrollment(client)?;
                 }
@@ -256,11 +255,7 @@ pub(crate) fn request_shutdown(resident_pid: u32, transaction: Option<&str>) -> 
                     ensure!((1..=8192).contains(&length), "Invalid Focuser shutdown response.");
                     let mut reason = vec![0; length];
                     pipe.read_exact(&mut reason).await?;
-                    let reason = String::from_utf8(reason)?;
-                    if legacy_upgrade {
-                        bail!("{reason} This installed version requires an authorized unlock or lock expiry for the first upgrade.");
-                    }
-                    bail!("{reason}")
+                    bail!("{}", String::from_utf8(reason)?)
                 }
                 _ => bail!("Focuser returned an unrecognized shutdown response."),
             }
@@ -405,15 +400,25 @@ mod tests {
     const NEXT: &str = "22222222222222222222222222222222";
 
     #[test]
-    fn only_affected_releases_need_the_lock_aware_protocol_for_path_case() {
+    fn automatic_upgrade_requires_a_recoverable_shutdown() -> Result<()> {
         for source in [
             "72e4af81ed95905d27cf8d8e8f12882b24565bb3",
             "751e331c40fc78ff531e04cbf29fa79700ba184f",
         ] {
-            assert!(needs_lock_aware_upgrade(source, true));
-            assert!(!needs_lock_aware_upgrade(source, false));
+            let error = upgrade_shutdown_message(true, source, true).unwrap_err();
+            assert!(error.to_string().contains("Quit from the tray"));
+            assert_eq!(
+                upgrade_shutdown_message(true, source, false)?,
+                UPGRADE_SHUTDOWN
+            );
         }
-        assert!(!needs_lock_aware_upgrade(&"a".repeat(40), true));
+        let compatible = "a".repeat(40);
+        assert_eq!(
+            upgrade_shutdown_message(true, &compatible, true)?,
+            UPGRADE_SHUTDOWN
+        );
+        assert!(upgrade_shutdown_message(false, &compatible, false).is_err());
+        Ok(())
     }
 
     #[test]
@@ -475,7 +480,7 @@ mod tests {
         let upgrade = VerifiedUpgrade {
             transaction: NEXT,
             coordinator: validate_ticket(&ticket, NEXT, (123, 456), 789, PRIOR, NEXT)?,
-            coordinator_case_changed: false,
+            coordinator_case_changed: true,
         };
         let mut exit = None;
         authorize_exit(&state, Some(upgrade), |upgrade| {

@@ -71,6 +71,15 @@ struct RecoveryState {
 }
 
 impl RecoveryState {
+    fn has_upgrade_exit(&self, transaction: &str) -> bool {
+        self.enrolled.is_some()
+            && !self.authorized_exit
+            && self
+                .upgrade_exit
+                .as_ref()
+                .is_some_and(|exit| exit.transaction == transaction)
+    }
+
     fn upgrade_in_progress(&self) -> bool {
         self.upgrade_exit
             .as_ref()
@@ -575,13 +584,8 @@ pub(crate) fn verify_setup_exit() -> Result<()> {
 
 pub(crate) fn verify_upgrade_exit(transaction: &str) -> Result<()> {
     let state = setup_recovery_state()?;
-    // Older versions record a normal exit after their lock-aware check.
     ensure!(
-        state
-            .upgrade_exit
-            .as_ref()
-            .is_some_and(|exit| exit.transaction == transaction)
-            || (state.authorized_exit && state.enrolled.is_none()),
+        state.has_upgrade_exit(transaction),
         "Focuser did not authorize this upgrade shutdown."
     );
     Ok(())
@@ -1304,15 +1308,19 @@ mod tests {
         assert!(upgrade_coordinator((pid, created + 1)).is_err());
         let mut state = RecoveryState::default();
         let resident = Enrollment::verified_current(&std::env::current_exe()?, None)?;
+        let transaction = "1".repeat(32);
         state.enroll(resident.clone());
         state.upgrade_exit = Some(UpgradeExit {
-            transaction: "1".repeat(32),
+            transaction: transaction.clone(),
             coordinator,
         });
+        assert!(state.has_upgrade_exit(&transaction));
+        assert!(!state.has_upgrade_exit(&"2".repeat(32)));
         assert!(state.upgrade_in_progress());
         drop(child.stdin.take());
         assert!(child.wait()?.success());
         assert!(!state.upgrade_in_progress());
+        assert!(!state.authorized_exit);
         assert!(state.reserve_exit(&resident));
         Ok(())
     }
@@ -1347,6 +1355,8 @@ mod tests {
         assert!(!state.reserve_exit(&enrollment));
         state.enroll(enrollment.clone());
         assert!(state.authorize_exit(enrollment.pid));
+        assert!(state.authorized_exit);
+        assert!(!state.has_upgrade_exit(&"1".repeat(32)));
         assert!(!state.reserve_exit(&enrollment));
         for _ in 0..MAX_ATTEMPTS {
             enrollment.created += 1;

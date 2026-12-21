@@ -684,11 +684,14 @@ function Stop-NativeForReplacement($Record, [string] $Payload) {
         Assert-Inventory $Payload $Record.Next
     }
     if ($Record.WasRunning) {
+        if ($Record.Baseline -and $Record.Operation -ceq 'Install') {
+            throw 'This installed Focuser cannot automatically shut down for this upgrade with watchdog recovery. Wait for protection to end or unlock it through Focuser, use Quit from the tray, then rerun setup.'
+        }
         $reply = if ($protected) {
             Invoke-SetupProbe '--native-setup-upgrade-shutdown' "$($Record.ResidentPid) $($Record.Id)" 25000 $Record
         } else { Invoke-SetupProbe '--native-setup-shutdown' $Record.ResidentPid 25000 }
         if (!$reply.Success) {
-            if ($reply.Reason -cne 'Installed Focuser does not support automatic upgrade shutdown.') {
+            if ($protected -or $reply.Reason -cne 'Installed Focuser does not support automatic upgrade shutdown.') {
                 if (!$reply.Reason) { throw 'Focuser did not authorize shutdown. Save the setup details and retry once the resident is ready.' }
                 throw $reply.Reason
             }
@@ -707,8 +710,8 @@ function Stop-NativeForReplacement($Record, [string] $Payload) {
             else { Invoke-SetupCheck '--native-setup-authorized-exit' }
         if (!$exited) { throw 'Focuser did not record an authorized exit. Start Focuser normally and retry setup.' }
     }
-    # A refusal leaves both tasks untouched. The durable authorized exit
-    # suppresses crash recovery until both verified tasks can be suspended.
+    # A refusal leaves both tasks untouched. The upgrade marker suppresses
+    # crash recovery while the live coordinator prepares to suspend the tasks.
     Suspend-NativeTasks $Record.Tasks
 }
 

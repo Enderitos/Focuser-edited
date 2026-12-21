@@ -213,7 +213,9 @@ try {
             [pscustomobject] @{ Name = 'focuser-native.exe'; ProcessId = 456; ExecutablePath = $hostPath }
         }
     }
-    function Invoke-SetupCheck { $true }
+    function Invoke-SetupCheck($Action) {
+        !($Action -ceq '--native-setup-upgrade-exit' -and $state.UpgradeExitMissing)
+    }
     function Invoke-SetupProbe($Action, $Argument, $TimeoutMs, $Upgrade) {
         if ($Action -ceq '--native-setup-remove-hosts') { return @{ Success = $true } }
         if (!$taskModel[$taskName].Enabled -or $taskModel[$recoveryTaskName].Enabled) {
@@ -292,6 +294,35 @@ try {
         throw 'Rollback did not restore the prior running and task state.'
     }
 
+    $legacy = $record.psobject.Copy()
+    $legacy.Schema = 1
+    $legacy.Baseline = $true
+    Assert-Rejected { Stop-NativeForReplacement $legacy $payload } 'use Quit from the tray'
+    if ($state.ShutdownRequests -ne 3) { throw 'A baseline upgrade requested automatic shutdown.' }
+
+    foreach ($reason in 'Use Quit from the tray, then rerun setup.', 'Installed Focuser does not support automatic upgrade shutdown.') {
+        Save-SetupJournal $record
+        $state.IdentityFailure = $reason
+        $waits = $state.Trace.Count
+        $requests = $state.ShutdownRequests
+        Assert-Rejected { Invoke-NativeReplacement $record $payload } $reason
+        if ($state.ShutdownRequests -ne ($requests + 1) -or $state.Trace.Count -ne $waits -or
+            !$taskModel[$taskName].Enabled -or $taskModel[$recoveryTaskName].Enabled -or (Test-Path -LiteralPath $previous)) {
+            throw 'An incompatible resident entered the shutdown wait or changed the installation.'
+        }
+        $state.IdentityFailure = $null
+        $null = Repair-PendingSetup
+    }
+
+    Save-SetupJournal $record
+    $state.UpgradeExitMissing = $true
+    Assert-Rejected { Invoke-NativeReplacement $record $payload } 'did not record an authorized exit'
+    if (!$taskModel[$taskName].Enabled -or $taskModel[$recoveryTaskName].Enabled -or (Test-Path -LiteralPath $previous)) {
+        throw 'Setup retired the prior build or suspended its tasks without the upgrade marker.'
+    }
+    $state.UpgradeExitMissing = $false
+    $null = Repair-PendingSetup
+
     $state.ResidentStarted = $false
     Save-SetupJournal $record
     $details = Invoke-NativeReplacement $record $payload
@@ -307,6 +338,9 @@ try {
 
     $state.FailRestore = $false
     $state.ResidentStarted = $false
+    # A new attempt after an explicit tray Quit needs no shutdown exchange.
+    $record.WasRunning = $false
+    $requests = $state.ShutdownRequests
     New-Build $payload $newSource $newMarker 'new'
     Save-SetupJournal $record
     Invoke-NativeReplacement $record $payload
@@ -314,13 +348,15 @@ try {
     if ((Repair-PendingSetup) -cne 'Committed') { throw 'The verified replacement failed to commit.' }
     Assert-Entry $record.NextEntry
     Assert-Inventory $directory $record.Next
-    if (!$state.ResidentStarted -or !$taskModel[$taskName].Enabled -or $taskModel[$recoveryTaskName].Enabled) {
+    if ($state.ShutdownRequests -ne $requests -or !$state.ResidentStarted -or
+        !$taskModel[$taskName].Enabled -or $taskModel[$recoveryTaskName].Enabled) {
         throw 'The replacement did not restore the prior running and task preferences.'
     }
 
     # A repair of the same build is still a separate transaction. The
     # existing installed marker must never be mistaken for this repair.
     $record.Schema = 1
+    $record.WasRunning = $true
     $record.Id = '3' * 32
     $record.Prior = $record.Next
     $record.PriorEntry = $record.NextEntry
