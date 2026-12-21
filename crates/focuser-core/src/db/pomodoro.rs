@@ -4,7 +4,7 @@ use focuser_common::pomodoro::{PomodoroConfig, PomodoroPhase, PomodoroSession};
 use focuser_common::types::EntityId;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::Database;
+use super::{Database, data_version};
 
 impl Database {
     /// Insert a freshly created session.
@@ -35,6 +35,7 @@ impl Database {
             ],
         )
         .map_err(|e| FocuserError::Database(e.to_string()))?;
+        self.invalidate_active_session();
         Ok(())
     }
 
@@ -59,6 +60,7 @@ impl Database {
             ],
         )
         .map_err(|e| FocuserError::Database(e.to_string()))?;
+        self.invalidate_active_session();
         Ok(())
     }
 
@@ -74,6 +76,7 @@ impl Database {
             params![ended_at.to_rfc3339(), session_id.to_string()],
         )
         .map_err(|e| FocuserError::Database(e.to_string()))?;
+        self.invalidate_active_session();
         conn.execute(
             "UPDATE pomodoro_phases SET ended_at = ?1
              WHERE session_id = ?2 AND ended_at IS NULL",
@@ -86,7 +89,23 @@ impl Database {
     /// Fetch the single active (not-yet-ended) session, if any.
     pub fn get_active_pomodoro_session(&self) -> Result<Option<PomodoroSession>> {
         let conn = self.conn_lock()?;
-        active_session(&conn)
+        // Sample before reading. A concurrent commit between these reads
+        // will invalidate this entry on the next call.
+        let version = data_version(&conn).ok();
+        let mut cached = self.active_session.lock().unwrap();
+        if let Some((previous, session)) = &*cached
+            && version == Some(*previous)
+        {
+            return Ok(session.clone());
+        }
+        let session = active_session(&conn)?;
+        *cached = version.map(|version| (version, session.clone()));
+        Ok(session)
+    }
+
+    // Call while holding the connection lock, including after clearing data.
+    pub(super) fn invalidate_active_session(&self) {
+        *self.active_session.lock().unwrap() = None;
     }
 
     /// Log a new phase row (called on each phase transition).
@@ -170,7 +189,7 @@ impl Database {
 
 pub(super) fn active_session(conn: &Connection) -> Result<Option<PomodoroSession>> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT id, block_list_id, work_secs, short_break_secs, long_break_secs,
                         cycles_until_long_break, started_at, completed_cycles,
                         current_phase, current_cycle, phase_started_at,

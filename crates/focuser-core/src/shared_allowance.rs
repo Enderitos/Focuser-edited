@@ -276,7 +276,7 @@ impl Database {
         tick: &AllowanceTick,
         now: DateTime<T>,
     ) -> Result<bool> {
-        let lists = self.list_block_lists()?;
+        let lists = self.block_lists_snapshot()?;
         let applicable: Vec<_> = lists
             .iter()
             .filter(|l| {
@@ -318,7 +318,7 @@ impl Database {
     }
 
     pub fn allowance_statuses_with_shared(&self) -> Result<Vec<AllowanceStatus>> {
-        let lists = self.list_block_lists()?;
+        let lists = self.block_lists_snapshot()?;
         let mut statuses = self.list_allowance_statuses()?;
         for s in &mut statuses {
             s.paused_by_shared = lists.iter().any(|l| {

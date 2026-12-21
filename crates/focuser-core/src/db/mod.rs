@@ -7,15 +7,28 @@ mod migrations;
 mod pomodoro;
 
 use focuser_common::error::{FocuserError, Result};
+use focuser_common::pomodoro::PomodoroSession;
 use focuser_common::types::{BlockList, BlockedEvent, EntityId, UsageStat};
 use rusqlite::Connection;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tracing::info;
 
 /// Main database handle. Thread-safe via internal Mutex.
 pub struct Database {
     conn: Mutex<Connection>,
+    block_lists: Mutex<Option<BlockListSnapshot>>,
+    active_session: Mutex<Option<(i64, Option<PomodoroSession>)>>,
+}
+
+struct BlockListSnapshot {
+    data_version: i64,
+    lists: Arc<[BlockList]>,
+}
+
+fn data_version(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.prepare_cached("PRAGMA main.data_version")?
+        .query_row([], |row| row.get(0))
 }
 
 impl Database {
@@ -24,6 +37,8 @@ impl Database {
         let conn = Connection::open(path).map_err(|e| FocuserError::Database(e.to_string()))?;
         let db = Self {
             conn: Mutex::new(conn),
+            block_lists: Mutex::new(None),
+            active_session: Mutex::new(None),
         };
         db.run_migrations()?;
         info!("Database initialized");
@@ -36,6 +51,8 @@ impl Database {
             Connection::open_in_memory().map_err(|e| FocuserError::Database(e.to_string()))?;
         let db = Self {
             conn: Mutex::new(conn),
+            block_lists: Mutex::new(None),
+            active_session: Mutex::new(None),
         };
         db.run_migrations()?;
         Ok(db)
@@ -49,6 +66,12 @@ impl Database {
         migrations::run_all(&conn)
     }
 
+    // Local commits do not affect SQLite's data_version. Invalidate while
+    // holding the connection lock, so the next reader sees the committed data.
+    fn block_lists_changed(&self) {
+        *self.block_lists.lock().unwrap() = None;
+    }
+
     // ─── Block List CRUD ────────────────────────────────────
 
     pub fn create_block_list(&self, list: &BlockList) -> Result<()> {
@@ -56,7 +79,9 @@ impl Database {
             .conn
             .lock()
             .map_err(|e| FocuserError::Database(e.to_string()))?;
-        insert_block_list(&conn, list)
+        insert_block_list(&conn, list)?;
+        self.block_lists_changed();
+        Ok(())
     }
 
     pub fn update_block_list(&self, list: &BlockList) -> Result<()> {
@@ -126,6 +151,7 @@ impl Database {
         }
         tx.commit()
             .map_err(|e| FocuserError::Database(e.to_string()))?;
+        self.block_lists_changed();
         Ok(())
     }
 
@@ -143,6 +169,7 @@ impl Database {
         if rows == 0 {
             return Err(FocuserError::BlockListNotFound(id.to_string()));
         }
+        self.block_lists_changed();
         Ok(())
     }
 
@@ -168,22 +195,38 @@ impl Database {
     }
 
     pub fn list_block_lists(&self) -> Result<Vec<BlockList>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|e| FocuserError::Database(e.to_string()))?;
+        Ok(self.block_lists_snapshot()?.to_vec())
+    }
+
+    pub(crate) fn block_lists_snapshot(&self) -> Result<Arc<[BlockList]>> {
+        let conn = self.conn_lock()?;
+        // Read before selecting the rows. A commit racing the SELECT cannot
+        // cause an older snapshot to be marked with a newer version.
+        let version = data_version(&conn).ok();
+        let mut cached = self.block_lists.lock().unwrap();
+        if let Some(snapshot) = &*cached
+            && version == Some(snapshot.data_version)
+        {
+            return Ok(Arc::clone(&snapshot.lists));
+        }
         let mut stmt = conn
-            .prepare("SELECT data FROM block_lists ORDER BY created_at")
+            .prepare_cached("SELECT data FROM block_lists ORDER BY created_at")
             .map_err(|e| FocuserError::Database(e.to_string()))?;
-        let lists = stmt
-            .query_map([], |row| {
-                let json: String = row.get(0)?;
-                Ok(json)
-            })
-            .map_err(|e| FocuserError::Database(e.to_string()))?
-            .filter_map(|r| r.ok())
-            .filter_map(|json| serde_json::from_str::<BlockList>(&json).ok())
-            .collect();
+        let error = |e: rusqlite::Error| FocuserError::Database(e.to_string());
+        let mut rows = stmt.query([]).map_err(error)?;
+        let mut lists = Vec::new();
+        while let Some(row) = rows.next().map_err(error)? {
+            if let Ok(rusqlite::types::ValueRef::Text(json)) = row.get_ref(0)
+                && let Ok(list) = serde_json::from_slice(json)
+            {
+                lists.push(list);
+            }
+        }
+        let lists: Arc<[BlockList]> = lists.into();
+        *cached = version.map(|data_version| BlockListSnapshot {
+            data_version,
+            lists: Arc::clone(&lists),
+        });
         Ok(lists)
     }
 
@@ -504,7 +547,10 @@ impl Database {
         )
         .map_err(|error| FocuserError::Database(error.to_string()))?;
         tx.commit()
-            .map_err(|error| FocuserError::Database(error.to_string()))
+            .map_err(|error| FocuserError::Database(error.to_string()))?;
+        self.block_lists_changed();
+        self.invalidate_active_session();
+        Ok(())
     }
 
     /// Get blocked attempt count for a specific domain/app today.

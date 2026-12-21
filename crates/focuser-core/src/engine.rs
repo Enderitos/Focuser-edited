@@ -3,6 +3,7 @@ use focuser_common::extension::ExtensionRuleSet;
 use focuser_common::host::{hosts_entries, name_patterns, website_wildcard_for_matching};
 use focuser_common::ipc::ProtectionInfo;
 use focuser_common::types::{BlockList, EntityId, ExceptionType, WebsiteMatchType};
+use std::sync::Arc;
 use tracing::{debug, info, warn};
 
 use crate::db::Database;
@@ -14,7 +15,7 @@ pub struct BlockEngine {
     pub(crate) override_challenges: crate::intentional_override::OverrideChallenges,
     db: Database,
     /// Cached block lists for fast evaluation (refreshed periodically).
-    cached_lists: Vec<BlockList>,
+    cached_lists: Arc<[BlockList]>,
     /// The list of a focus session that is locked, and its rounds to go.
     locked_session: Option<(EntityId, u32)>,
 }
@@ -22,7 +23,7 @@ pub struct BlockEngine {
 impl BlockEngine {
     pub fn new(db: Database) -> Result<Self> {
         upgrade_exceptions(&db)?;
-        let cached_lists = db.list_block_lists()?;
+        let cached_lists = db.block_lists_snapshot()?;
         let locked_session = locked_session(&db)?;
         info!(count = cached_lists.len(), "Block engine initialized");
         Ok(Self {
@@ -33,16 +34,20 @@ impl BlockEngine {
         })
     }
 
-    /// Reload block lists from the database.
+    /// Refresh list data after a commit. Time-dependent enforcement is
+    /// evaluated by the callers even when the stored lists are unchanged.
     pub fn refresh(&mut self) -> Result<()> {
-        self.cached_lists = self.db.list_block_lists()?;
-        self.override_challenges.retain(|(id, _), challenge| {
-            self.cached_lists.iter().any(|list| {
-                list.id == *id && list.intentional_override.as_ref() == Some(&challenge.config)
-            })
-        });
+        let lists = self.db.block_lists_snapshot()?;
+        if !Arc::ptr_eq(&self.cached_lists, &lists) {
+            self.cached_lists = lists;
+            self.override_challenges.retain(|(id, _), challenge| {
+                self.cached_lists.iter().any(|list| {
+                    list.id == *id && list.intentional_override.as_ref() == Some(&challenge.config)
+                })
+            });
+            debug!(count = self.cached_lists.len(), "Refreshed block lists");
+        }
         self.locked_session = locked_session(&self.db)?;
-        debug!(count = self.cached_lists.len(), "Refreshed block lists");
         Ok(())
     }
 
@@ -54,7 +59,7 @@ impl BlockEngine {
     /// Check if a domain should be blocked.
     /// Returns the name of the first matching block list, or None.
     pub fn check_domain(&self, domain: &str) -> Option<&str> {
-        for list in &self.cached_lists {
+        for list in self.cached_lists.iter() {
             if list.should_block_domain(domain)
                 && !self.db.shared_permits_at(list, chrono::Local::now())
             {
@@ -72,7 +77,7 @@ impl BlockEngine {
         exe_path: Option<&str>,
         window_title: Option<&str>,
     ) -> Option<&str> {
-        for list in &self.cached_lists {
+        for list in self.cached_lists.iter() {
             if list.should_block_app(process_name, exe_path, window_title)
                 && !(focuser_common::session::app_usage_measurable()
                     && self.db.shared_permits_at(list, chrono::Local::now()))
@@ -115,7 +120,7 @@ impl BlockEngine {
     /// Collect all domains that need to be blocked (for hosts file generation).
     pub fn collect_blocked_domains(&self) -> Vec<String> {
         let mut domains = Vec::new();
-        for list in &self.cached_lists {
+        for list in self.cached_lists.iter() {
             if !list.is_effectively_active() {
                 continue;
             }
@@ -181,7 +186,7 @@ impl BlockEngine {
                 .iter()
                 .any(|l| l.is_modification_protected());
 
-        for list in &self.cached_lists {
+        for list in self.cached_lists.iter() {
             if !list.is_effectively_active_at(now) {
                 continue;
             }
@@ -493,6 +498,52 @@ fn locked_session(db: &Database) -> Result<Option<(EntityId, u32)>> {
 mod tests {
     use super::*;
     use focuser_common::types::{AppRule, BlockList, WebsiteRule};
+
+    #[test]
+    fn refresh_reuses_lists_until_local_or_external_configuration_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lists.db");
+        let mut engine = BlockEngine::new(Database::open(&path).unwrap()).unwrap();
+        let cli = Database::open(&path).unwrap();
+
+        let mut list = BlockList::new("Games");
+        list.applications.push(AppRule::executable("game.exe"));
+        cli.create_block_list(&list).unwrap();
+        engine.refresh().unwrap();
+        assert_eq!(engine.check_app("game.exe", None, None), Some("Games"));
+
+        let snapshot = Arc::clone(&engine.cached_lists);
+        engine.record_blocked("game.exe").unwrap();
+        engine.refresh().unwrap();
+        assert!(Arc::ptr_eq(&snapshot, &engine.cached_lists));
+
+        list.enabled = false;
+        // Some writes leave the timestamp untouched. Invalidation follows commits.
+        engine.db().update_block_list(&list).unwrap();
+        engine.refresh().unwrap();
+        assert_eq!(engine.check_app("game.exe", None, None), None);
+        assert!(!Arc::ptr_eq(&snapshot, &engine.cached_lists));
+
+        list.enabled = true;
+        cli.update_block_list(&list).unwrap();
+        engine.refresh().unwrap();
+        assert_eq!(engine.check_app("game.exe", None, None), Some("Games"));
+
+        engine.db().delete_block_list(list.id).unwrap();
+        engine.refresh().unwrap();
+        assert!(engine.block_lists().is_empty());
+
+        engine
+            .db()
+            .restore_configuration(&[list], None, None, &[], |_, _| Ok(()))
+            .unwrap();
+        engine.refresh().unwrap();
+        assert_eq!(engine.check_app("game.exe", None, None), Some("Games"));
+
+        engine.db().delete_all_data().unwrap();
+        engine.refresh().unwrap();
+        assert!(engine.block_lists().is_empty());
+    }
 
     fn setup_engine() -> BlockEngine {
         let db = Database::open_in_memory().unwrap();

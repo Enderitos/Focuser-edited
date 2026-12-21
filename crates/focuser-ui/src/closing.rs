@@ -130,10 +130,10 @@ impl Warner {
     ///
     /// Paths and titles are only read when a block that is coming has a rule
     /// that needs them.
-    pub fn check(
+    pub fn check<'a>(
         &mut self,
         eng: &BlockEngine,
-        procs: &[Process],
+        processes: impl FnOnce() -> &'a [Process],
         now: DateTime<Local>,
         mut exe_path: impl FnMut(u32) -> Option<String>,
         titles: impl FnOnce() -> HashMap<u32, Vec<String>>,
@@ -149,6 +149,7 @@ impl Warner {
         if soon.is_empty() {
             return None;
         }
+        let procs = processes();
         let wants_titles = soon.iter().any(|s| match s.closes {
             Closes::List(list) => has_rule(list, |m| matches!(m, AppMatchType::WindowTitle(_))),
             Closes::Program(_) => false,
@@ -246,6 +247,7 @@ fn upcoming(eng: &BlockEngine, now: DateTime<Local>) -> Vec<Soon<'_>> {
             .block_lists()
             .iter()
             .find(|l| l.id == session.block_list_id)
+        && has_rule(list, |_| true)
         && !active_at(list, now)
     {
         let at = now_utc + chrono::Duration::seconds(session.remaining_secs(now_utc).into());
@@ -591,7 +593,7 @@ mod tests {
         procs: &[Process],
         now: DateTime<Local>,
     ) -> Option<ClosingSoon> {
-        warner.check(eng, procs, now, |_| None, HashMap::new)
+        warner.check(eng, || procs, now, |_| None, HashMap::new)
     }
 
     #[test]
@@ -600,25 +602,26 @@ mod tests {
         let mut warner = Warner::default();
         let procs = open(&["game.exe", "notepad.exe"]);
 
+        let unused = || panic!("no warning needs a process snapshot");
         assert_eq!(
-            check(&mut warner, &eng, &procs, monday(8, 50)),
+            warner.check(&eng, unused, monday(8, 50), |_| None, HashMap::new),
             None,
             "too early"
         );
         assert_eq!(
-            check(&mut warner, &eng, &procs, monday(8, 57)),
+            warner.check(&eng, || &procs, monday(8, 57), |_| None, HashMap::new),
             Some(ClosingSoon {
                 apps: vec!["game".into()],
                 minutes: 3
             })
         );
         assert_eq!(
-            check(&mut warner, &eng, &procs, monday(8, 58)),
+            warner.check(&eng, unused, monday(8, 58), |_| None, HashMap::new),
             None,
             "said twice"
         );
         assert_eq!(
-            check(&mut warner, &eng, &procs, monday(9, 30)),
+            warner.check(&eng, unused, monday(9, 30), |_| None, HashMap::new),
             None,
             "already blocking"
         );
@@ -663,7 +666,7 @@ mod tests {
                 (101, vec!["Minecraft - YouTube".to_string()]),
             ])
         };
-        let warned = Warner::default().check(&eng, &procs, monday(8, 57), |_| None, titles);
+        let warned = Warner::default().check(&eng, || &procs, monday(8, 57), |_| None, titles);
         assert_eq!(warned.map(|w| w.apps), Some(vec!["Minecraft".to_string()]));
     }
 

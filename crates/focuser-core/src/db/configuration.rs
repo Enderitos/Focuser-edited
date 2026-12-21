@@ -115,7 +115,9 @@ impl Database {
         // Staged writes are invisible until commit. A failed recovery write
         // aborts the transaction, even after all SQLite statements succeeded.
         backup(existing, tx.path().filter(|p| !p.is_empty()).map(Path::new))?;
-        tx.commit().map_err(db_error)
+        tx.commit().map_err(db_error)?;
+        self.block_lists_changed();
+        Ok(())
     }
 }
 

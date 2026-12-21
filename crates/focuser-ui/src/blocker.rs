@@ -1,12 +1,17 @@
 //! Background blocking loop — syncs hosts file, closes blocked processes,
 //! and enforces browser extension installation.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use focuser_app::execute::{
+    DEFAULT_GRACE_PERIOD_SECS, SETTING_CLOSE_BROWSERS, SETTING_GRACE_PERIOD,
+    SETTING_SPARE_AUTOMATION,
+};
 use focuser_common::browser::identify_browser;
 use focuser_common::extension::BrowserType;
 use focuser_common::host::any_host_matches;
@@ -86,12 +91,14 @@ pub fn run_blocking_loop(state: Arc<AppState>, stop: Option<Arc<AtomicBool>>) {
             continue;
         }
 
-        // Refresh engine cache (every ~3s)
+        let mut processes = OnceCell::new();
+        let mut apps_closing = false;
         let mut watch_uninstalls = false;
         let mut enforce_browsers = None;
         #[cfg(all(windows, not(feature = "desktop")))]
         let mut overrides_changed = false;
         if let Ok(mut eng) = state.engine.lock() {
+            // Refresh stored configuration at the existing enforcement cadence.
             let _ = eng.refresh();
             #[cfg(all(windows, not(feature = "desktop")))]
             {
@@ -139,13 +146,15 @@ pub fn run_blocking_loop(state: Arc<AppState>, stop: Option<Arc<AtomicBool>>) {
             }
 
             // Close blocked apps, and those over today's allowance.
-            let procs = process::list();
-            let by_lists = blocked_by_lists(&eng, &state.allowance_tracker, &procs);
+            let snapshot = || processes.get_or_init(process::list).as_slice();
+            let by_lists = blocked_by_lists(&eng, &state.allowance_tracker, snapshot);
             let mut blocked: Vec<(u32, String)> = by_lists
                 .iter()
                 .map(|(pid, name, _)| (*pid, name.clone()))
                 .collect();
-            blocked.extend(over_allowance(&state.allowance_tracker, &eng, &procs));
+            let exhausted = exhausted_app_allowances(&state.allowance_tracker, &eng);
+            blocked.extend(over_allowance(&exhausted, snapshot));
+            apps_closing = !blocked.is_empty();
             let stopped = closer.close(
                 &blocked,
                 Instant::now(),
@@ -160,7 +169,7 @@ pub fn run_blocking_loop(state: Arc<AppState>, stop: Option<Arc<AtomicBool>>) {
             }
             if let Some(soon) = warner.check(
                 &eng,
-                &procs,
+                snapshot,
                 chrono::Local::now(),
                 process::exe_path,
                 process::window_titles,
@@ -173,10 +182,12 @@ pub fn run_blocking_loop(state: Arc<AppState>, stop: Option<Arc<AtomicBool>>) {
 
             // Browser extension enforcement. Settings are read on every heavy
             // tick so a change in the UI applies without restarting the app.
-            let settings = enforcement_settings(eng.db());
-            if settings.enabled {
-                let has_active_blocks = eng.block_lists().iter().any(|l| l.is_effectively_active());
-                enforce_browsers = Some((has_active_blocks, settings));
+            if enforcement_flag(eng.db(), SETTING_CLOSE_BROWSERS, true) {
+                if eng.block_lists().iter().any(|l| l.is_effectively_active()) {
+                    enforce_browsers = Some(enforcement_settings(eng.db()));
+                } else {
+                    grace_periods.clear();
+                }
             }
         }
 
@@ -185,40 +196,42 @@ pub fn run_blocking_loop(state: Arc<AppState>, stop: Option<Arc<AtomicBool>>) {
             crate::platform::tray::notify_overrides_changed();
         }
 
-        // After the engine lock is released, never inside it. Every command
-        // from the window and every request from the extension waits for that
-        // lock, and reading command lines is the one step here whose cost
-        // depends on what else the machine is running.
-        if let Some((has_active_blocks, settings)) = enforce_browsers {
-            enforce_browser_extension(has_active_blocks, &settings, &mut grace_periods);
+        // A close may have changed the process tree.
+        // Read browser and uninstall command lines outside the engine lock,
+        // which is also needed by desktop commands and extension requests.
+        if apps_closing {
+            processes.take();
+        }
+        if let Some(settings) = enforce_browsers
+            && enforce_browser_extension(
+                processes.get_or_init(process::list),
+                &settings,
+                &mut grace_periods,
+            )
+        {
+            processes.take();
         }
         if watch_uninstalls {
-            block_uninstall_attempts(&mut cleared_processes);
+            block_uninstall_attempts(processes.get_or_init(process::list), &mut cleared_processes);
         }
     }
 }
 
 /// How browsers without the extension are treated.
 struct Enforcement {
-    /// Closed at all.
-    enabled: bool,
     grace: Duration,
     /// Browsers a test tool started are left open (#45).
     spare_automation: bool,
 }
 
-fn enforcement_settings(db: &focuser_core::db::Database) -> Enforcement {
-    use focuser_app::execute::{
-        DEFAULT_GRACE_PERIOD_SECS, SETTING_CLOSE_BROWSERS, SETTING_GRACE_PERIOD,
-        SETTING_SPARE_AUTOMATION,
-    };
-    let flag = |key, default: bool| {
-        db.get_setting_or_default(key, if default { "true" } else { "false" })
-            .ok()
-            .and_then(|v| v.parse::<bool>().ok())
-            .unwrap_or(default)
-    };
+fn enforcement_flag(db: &focuser_core::db::Database, key: &str, default: bool) -> bool {
+    db.get_setting_or_default(key, if default { "true" } else { "false" })
+        .ok()
+        .and_then(|v| v.parse::<bool>().ok())
+        .unwrap_or(default)
+}
 
+fn enforcement_settings(db: &focuser_core::db::Database) -> Enforcement {
     let grace = db
         .get_setting(SETTING_GRACE_PERIOD)
         .ok()
@@ -227,9 +240,8 @@ fn enforcement_settings(db: &focuser_core::db::Database) -> Enforcement {
         .unwrap_or(DEFAULT_GRACE_PERIOD_SECS);
 
     Enforcement {
-        enabled: flag(SETTING_CLOSE_BROWSERS, true),
         grace: Duration::from_secs(grace),
-        spare_automation: flag(SETTING_SPARE_AUTOMATION, false),
+        spare_automation: enforcement_flag(db, SETTING_SPARE_AUTOMATION, false),
     }
 }
 
@@ -323,8 +335,8 @@ fn sync_hosts_file(domains: &[String]) {
 /// Only reached while a lock has `prevent_uninstall` set. The detection is
 /// deliberately narrow — see [`focuser_common::uninstall`] — because the
 /// alternative is killing an uninstaller the user aimed at other software.
-fn block_uninstall_attempts(cleared: &mut HashSet<(u32, String)>) {
-    for pid in uninstall_attempts(&process::list(), cleared, process::cmdline) {
+fn block_uninstall_attempts(procs: &[process::Process], cleared: &mut HashSet<(u32, String)>) {
+    for pid in uninstall_attempts(procs, cleared, process::cmdline) {
         if process::terminate(pid) {
             warn!(pid, "Closed an uninstall attempt — a lock is active");
         }
@@ -354,22 +366,23 @@ fn uninstall_attempts(
 }
 
 /// The running processes an app rule on an active block list blocks.
-fn blocked_by_lists(
+fn blocked_by_lists<'a>(
     eng: &focuser_core::BlockEngine,
     tracker: &focuser_core::allowance::AllowanceTracker,
-    procs: &[process::Process],
+    processes: impl FnOnce() -> &'a [process::Process],
 ) -> Vec<(u32, String, String)> {
+    let mut rules = active_app_rules(eng).peekable();
+    if rules.peek().is_none() {
+        return Vec::new();
+    }
+    let procs = processes();
     // An app still inside its daily quota is exempt. Blocking it here would
     // defeat the allowance, which exists precisely to permit some use.
-    let exempt: HashSet<String> = tracker
-        .active_allowance_apps(eng)
-        .into_iter()
-        .map(|s| s.to_ascii_lowercase())
-        .collect();
+    let exempt: HashSet<String> = tracker.active_allowance_apps(eng).into_iter().collect();
 
     // ponytail: inside the engine lock, but only when a list has such a rule:
     // one window sweep and one path query per process, a few milliseconds.
-    let titles = if active_app_rules(eng).any(|r| matches!(r, AppMatchType::WindowTitle(_))) {
+    let titles = if rules.any(|r| matches!(r, AppMatchType::WindowTitle(_))) {
         process::window_titles()
     } else {
         HashMap::new()
@@ -381,7 +394,7 @@ fn blocked_by_lists(
 fn active_app_rules(eng: &focuser_core::BlockEngine) -> impl Iterator<Item = &AppMatchType> {
     eng.block_lists()
         .iter()
-        .filter(|l| l.is_effectively_active())
+        .filter(|l| !l.applications.is_empty() && l.is_effectively_active())
         .flat_map(|l| &l.applications)
         .filter(|r| r.enabled)
         .map(|r| &r.match_type)
@@ -402,7 +415,9 @@ fn blocked_processes(
     let wants_paths = active_app_rules(eng).any(|r| matches!(r, AppMatchType::ExecutablePath(_)));
     let mut blocked = Vec::new();
     for proc in procs {
-        if !proc.is_killable() || exempt.contains(&proc.name.to_ascii_lowercase()) {
+        if !proc.is_killable()
+            || (!exempt.is_empty() && exempt.contains(&proc.name.to_ascii_lowercase()))
+        {
             continue;
         }
         let path = if wants_paths {
@@ -427,19 +442,30 @@ fn blocked_processes(
     blocked
 }
 
-/// The running processes whose allowance is used up for today.
-fn over_allowance(
+/// Apps over their daily limit and outside a shared allowance.
+fn exhausted_app_allowances(
     tracker: &focuser_core::allowance::AllowanceTracker,
     eng: &focuser_core::BlockEngine,
-    procs: &[process::Process],
-) -> Vec<(u32, String)> {
-    let exhausted: HashSet<String> = tracker
+) -> HashSet<String> {
+    tracker
         .blocked_apps()
         .into_iter()
         .filter(|exe| !eng.shared_covers_app(exe))
-        .map(|s| s.to_ascii_lowercase())
-        .collect();
-    procs
+        .map(|mut exe| {
+            exe.make_ascii_lowercase();
+            exe
+        })
+        .collect()
+}
+
+fn over_allowance<'a>(
+    exhausted: &HashSet<String>,
+    processes: impl FnOnce() -> &'a [process::Process],
+) -> Vec<(u32, String)> {
+    if exhausted.is_empty() {
+        return Vec::new();
+    }
+    processes()
         .iter()
         .filter(|p| p.is_killable() && exhausted.contains(&p.name.to_ascii_lowercase()))
         .map(|p| (p.pid, p.name.clone()))
@@ -455,19 +481,14 @@ fn over_allowance(
 /// call is the only signal we get, so a browser is judged by whether its
 /// extension has been in touch, not by asking the browser anything.
 fn enforce_browser_extension(
-    has_active_blocks: bool,
+    processes: &[process::Process],
     settings: &Enforcement,
     grace_periods: &mut HashMap<BrowserType, Grace>,
-) {
+) -> bool {
     let grace_duration = settings.grace;
-    if !has_active_blocks {
-        grace_periods.clear();
-        return;
-    }
-
     let now = Instant::now();
-
-    let mut running = browser_main_processes(&process::list(), process::cmdline);
+    let mut closing = false;
+    let mut running = browser_main_processes(processes, process::cmdline);
     if settings.spare_automation {
         spare_automation_browsers(&mut running, process::cmdline);
     }
@@ -552,6 +573,7 @@ fn enforce_browser_extension(
             reason = ?reason,
             "Grace period expired — terminating browser without full extension coverage"
         );
+        closing = true;
         for &pid in pids {
             process::terminate(pid);
         }
@@ -569,6 +591,7 @@ fn enforce_browser_extension(
     }
 
     grace_periods.retain(|browser, _| running.contains_key(browser));
+    closing
 }
 
 /// Leave out the browsers a test tool started (#45). A browser type with
@@ -778,6 +801,42 @@ mod tests {
             pid,
             name: name.into(),
         }
+    }
+
+    #[test]
+    fn app_rules_and_exhausted_allowances_only_scan_when_needed() {
+        use focuser_common::types::AppRule;
+        use std::cell::Cell;
+
+        let mut rule = AppRule::executable("game.exe");
+        rule.enabled = false;
+        let mut eng = engine_with_app_rules(vec![rule]);
+        let tracker = focuser_core::allowance::AllowanceTracker::new();
+        let scans = Cell::new(0);
+        let snapshot = OnceCell::new();
+        let processes = || {
+            snapshot
+                .get_or_init(|| {
+                    scans.set(scans.get() + 1);
+                    vec![proc(10, "game.exe"), proc(11, "allowed.exe")]
+                })
+                .as_slice()
+        };
+
+        assert!(blocked_by_lists(&eng, &tracker, processes).is_empty());
+        assert!(over_allowance(&HashSet::new(), processes).is_empty());
+        assert_eq!(scans.get(), 0);
+
+        let mut list = eng.block_lists()[0].clone();
+        list.applications[0].enabled = true;
+        eng.db().update_block_list(&list).unwrap();
+        eng.refresh().unwrap();
+        assert_eq!(blocked_by_lists(&eng, &tracker, processes)[0].0, 10);
+        assert_eq!(
+            over_allowance(&HashSet::from(["allowed.exe".into()]), processes),
+            vec![(11, "allowed.exe".into())]
+        );
+        assert_eq!(scans.get(), 1);
     }
 
     /// Both kinds were offered on the Applications page and never blocked

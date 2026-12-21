@@ -365,6 +365,42 @@ mod tests {
     }
 
     #[test]
+    fn idle_tick_detects_external_start_and_local_focus_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("focus.db");
+        let db = Database::open(&path).unwrap();
+        let cli = Database::open(&path).unwrap();
+        let mut eng = BlockEngine::new(db).unwrap();
+        let mut runtime = PomodoroRuntime::new();
+
+        assert_eq!(tick(&mut eng, &mut runtime).unwrap(), TickOutcome::Idle);
+        let mut session = mk_session();
+        cli.create_pomodoro_session(&session).unwrap();
+        assert_eq!(tick(&mut eng, &mut runtime).unwrap(), TickOutcome::NoChange);
+
+        session.paused_remaining_secs = Some(17);
+        eng.db().update_pomodoro_session(&session).unwrap();
+        assert_eq!(
+            eng.db()
+                .get_active_pomodoro_session()
+                .unwrap()
+                .unwrap()
+                .paused_remaining_secs,
+            Some(17)
+        );
+        eng.db()
+            .end_pomodoro_session(session.id, Utc::now())
+            .unwrap();
+        assert_eq!(tick(&mut eng, &mut runtime).unwrap(), TickOutcome::Idle);
+
+        let session = mk_session();
+        eng.db().create_pomodoro_session(&session).unwrap();
+        assert_eq!(tick(&mut eng, &mut runtime).unwrap(), TickOutcome::NoChange);
+        eng.db().delete_all_data().unwrap();
+        assert_eq!(tick(&mut eng, &mut runtime).unwrap(), TickOutcome::Idle);
+    }
+
+    #[test]
     fn no_advance_before_timer_elapses() {
         let mut s = mk_session();
         let now = s.phase_started_at + chrono::Duration::seconds(30);
