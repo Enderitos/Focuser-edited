@@ -47,7 +47,7 @@ jobs:
           if ($watchdog) {
             if ($env:GITHUB_REPOSITORY -cne 'Enderitos/Focuser-edited' -or
                 $env:NATIVE_VARIANT -cne 'native-slint' -or
-                $env:SOURCE_SHA -cne 'ad514312ca0473c1dc141854c5c47c42d6701b89') {
+                $env:SOURCE_SHA -cne '3de59e1c0e9a598aff833b1df86336d488dc5c49') {
               throw 'Watchdog packaging is approved only for the reviewed Slint source in Enderitos/Focuser-edited'
             }
             $env:SOURCE_BRANCH = 'native-win32-watchdog'
@@ -108,8 +108,8 @@ jobs:
               'Test safe application data deletion',
               'Test preservation of unrelated hosts entries'
             )
-            $previewRunId = 50855462570
-            $trayRunId = 50855458061
+            $previewRunId = 50897412170
+            $trayRunId = 50897412241
           }
           if ($env:PREVIEW_BUILD -eq 'true') {
             $requiredPreview = @(
