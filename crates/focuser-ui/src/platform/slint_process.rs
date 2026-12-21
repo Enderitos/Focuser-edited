@@ -3,6 +3,7 @@ use super::{
     instance,
     slint_backend::{Backend, ClassicRequest, Reply, Request, dispatch, show_classic},
     slint_launch, slint_websites,
+    tray::grant_foreground,
 };
 use crate::AppState;
 use anyhow::{Context, Result, ensure};
@@ -102,9 +103,7 @@ impl Preview {
             && !worker.thread.is_finished()
         {
             // A blocked child never makes the tray wait and never launches a duplicate.
-            if worker.opens.try_send(request).is_err() && matches!(request, ViewRequest::Websites) {
-                let _ = show_classic(&self.classic.0, ClassicRequest::Websites);
-            }
+            let _ = worker.opens.try_send(request);
             return;
         }
 
@@ -172,10 +171,15 @@ async fn parent(
         &format!("--slint-child {id} {}", std::process::id()),
         elevated,
     )?;
+    grant_foreground(child.pid);
     let gracefully = {
         let session = async {
             wait_for_child(&mut pipe, child.pid).await?;
-            if let Err(error) = parent_session(pipe, &state, &classic, first_view, views).await {
+            if let Err(error) = parent_session(pipe, &state, &classic, first_view, views, || {
+                grant_foreground(child.pid);
+            })
+            .await
+            {
                 tracing::debug!(%error, "Focuser window channel closed");
             }
             Ok(())
@@ -224,6 +228,7 @@ async fn parent_session(
     classic: &mpsc::SyncSender<ClassicRequest>,
     first_view: ViewRequest,
     mut views: queue::Receiver<ViewRequest>,
+    grant_for_open: impl Fn(),
 ) -> Result<()> {
     let (mut read, mut write) = tokio::io::split(pipe);
     let (replies, mut outgoing) = queue::channel(1);
@@ -244,7 +249,10 @@ async fn parent_session(
             let message = tokio::select! {
                 biased;
                 reply = outgoing.recv() => reply,
-                view = views.recv() => view.map(ToChild::Open),
+                view = views.recv() => view.map(|view| {
+                    grant_for_open();
+                    ToChild::Open(view)
+                }),
             };
             let Some(message) = message else {
                 return Ok(());
@@ -596,7 +604,7 @@ mod tests {
                 let idle = tokio::task::spawn_blocking(move || requests.recv_timeout(CONNECT_TIMEOUT));
                 let (_opens, views) = queue::channel(1);
                 let session = tokio::spawn(async move {
-                    parent_session(pipe, &state, &classic, ViewRequest::Websites, views).await
+                    parent_session(pipe, &state, &classic, ViewRequest::Websites, views, || {}).await
                 });
                 assert!(matches!(idle.await.unwrap().unwrap(), ClassicRequest::Schedule(id) if id == list.id));
                 assert_official_rules(address);
@@ -685,7 +693,7 @@ mod tests {
             wait_for_child(&mut pipe, child.pid).await.expect("wait for authenticated Slint readiness");
             tracing::info!("Slint child authenticated and ready");
             let (_opens, views) = queue::channel(1);
-            let session = parent_session(pipe, &state, &classic, ViewRequest::Websites, views);
+            let session = parent_session(pipe, &state, &classic, ViewRequest::Websites, views, || {});
             let open_and_close = async {
                 let window = loop {
                     assert!(!child.exited(), "Slint child exited before showing Websites");

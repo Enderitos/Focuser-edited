@@ -2,11 +2,18 @@
 use super::{
     slint_backend::{Backend, Request},
     slint_process::ViewRequest,
+    tray::activate_window,
 };
 use focuser_common::types::EntityId;
 use slint::{
     ComponentHandle,
-    winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent},
+    winit_030::{
+        EventResult, WinitWindowAccessor,
+        winit::{
+            event::WindowEvent,
+            raw_window_handle::{HasWindowHandle, RawWindowHandle},
+        },
+    },
 };
 use std::{cell::RefCell, sync::Arc};
 
@@ -33,9 +40,13 @@ pub(super) fn open(state: Arc<Backend>, request: ViewRequest) {
 }
 
 fn focus(window: &slint::Window) {
+    window.set_minimized(false);
     window.with_winit_window(|window| {
-        window.set_minimized(false);
-        window.focus_window();
+        if let Ok(handle) = window.window_handle()
+            && let RawWindowHandle::Win32(handle) = handle.as_raw()
+        {
+            activate_window(windows::Win32::Foundation::HWND(handle.hwnd.get() as *mut _));
+        }
     });
 }
 
@@ -68,18 +79,15 @@ fn show_websites(state: Arc<Backend>, override_list: Option<EntityId>) -> anyhow
             view.invoke_show_websites();
         }
     };
-    if VIEW.with_borrow(|slot| {
-        slot.as_ref()
-            .map(|view| {
-                // A shell activation can restore an existing window. Routing it
-                // through Websites navigation would cancel the active unlock.
-                if override_list.is_some() || view.get_protection_dialog() != 2 {
-                    select(view);
-                }
-                focus(view.window());
-            })
-            .is_some()
-    }) {
+    if let Some(view) = VIEW.with_borrow(|slot| slot.as_ref().map(ComponentHandle::clone_strong)) {
+        // A plain activation preserves the current page and any unlock in progress.
+        if override_list.is_some() {
+            select(&view);
+        }
+        if !view.window().is_visible() {
+            view.show()?;
+        }
+        focus(view.window());
         return Ok(());
     }
     let view = WebsitesWindow::new()?;
@@ -93,7 +101,13 @@ fn show_websites(state: Arc<Backend>, override_list: Option<EntityId>) -> anyhow
         // Destroy the window and models after Slint has processed the hide.
         let _ = slint::invoke_from_event_loop(|| {
             VIEW.with_borrow_mut(|slot| {
-                slot.take();
+                // Another open may already have presented the window again.
+                if slot
+                    .as_ref()
+                    .is_some_and(|view| !view.window().is_visible())
+                {
+                    slot.take();
+                }
             });
             quit_if_no_windows();
         });
@@ -115,15 +129,16 @@ fn show_websites(state: Arc<Backend>, override_list: Option<EntityId>) -> anyhow
 }
 
 fn show_override(state: Arc<Backend>, sites: Vec<String>, preselect: bool) -> anyhow::Result<()> {
-    if OVERRIDE.with_borrow(|slot| {
-        slot.as_ref().is_some_and(|view| {
-            if view.get_stage() == OverrideStage::Site {
-                website_override::set_sites(view, sites.clone(), preselect);
-            }
-            focus(view.window());
-            true
-        })
-    }) {
+    let existing = OVERRIDE.with_borrow(|slot| {
+        slot.as_ref()
+            .filter(|view| view.window().is_visible())
+            .map(ComponentHandle::clone_strong)
+    });
+    if let Some(view) = existing {
+        if view.get_stage() == OverrideStage::Site {
+            website_override::set_sites(&view, sites, preselect);
+        }
+        focus(view.window());
         return Ok(());
     }
     let view = OverrideDialog::new()?;
@@ -150,7 +165,12 @@ fn show_override(state: Arc<Backend>, sites: Vec<String>, preselect: bool) -> an
 fn release_override() {
     let _ = slint::invoke_from_event_loop(|| {
         OVERRIDE.with_borrow_mut(|slot| {
-            slot.take();
+            if slot
+                .as_ref()
+                .is_some_and(|view| !view.window().is_visible())
+            {
+                slot.take();
+            }
         });
         quit_if_no_windows();
     });
@@ -230,7 +250,16 @@ mod tests {
         state.note_website_block("unrelated.test");
         state.request_website_override_offer();
         show(backend.clone(), extension).unwrap();
-        assert!(VIEW.with_borrow(Option::is_some));
+        let main = VIEW.with_borrow(|slot| slot.as_ref().unwrap().clone_strong());
+        main.set_page(1);
+        main.window().set_minimized(true);
+        assert!(main.window().is_minimized());
+        show(backend.clone(), ViewRequest::Websites).unwrap();
+        assert!(!main.window().is_minimized());
+        assert_eq!(main.get_page(), 1);
+        assert!(
+            VIEW.with_borrow(|slot| std::ptr::eq(slot.as_ref().unwrap().window(), main.window()))
+        );
         assert!(OVERRIDE.with_borrow(Option::is_none));
 
         state.note_website_block("eligible.test");
@@ -244,7 +273,7 @@ mod tests {
         show(backend.clone(), extension).unwrap();
         assert!(OVERRIDE.with_borrow(Option::is_none));
         show(
-            backend,
+            backend.clone(),
             ViewRequest::Override {
                 from_extension: false,
             },
@@ -252,6 +281,20 @@ mod tests {
         .unwrap();
         let manual = OVERRIDE.with_borrow(|slot| slot.as_ref().unwrap().clone_strong());
         assert!(manual.get_value().is_empty());
+        manual.window().set_minimized(true);
+        assert!(manual.window().is_minimized());
+        show(
+            backend.clone(),
+            ViewRequest::Override {
+                from_extension: false,
+            },
+        )
+        .unwrap();
+        assert!(!manual.window().is_minimized());
+        assert!(
+            OVERRIDE
+                .with_borrow(|slot| std::ptr::eq(slot.as_ref().unwrap().window(), manual.window()))
+        );
         manual.window().dispatch_event(WindowEvent::CloseRequested);
         let Event::Run(release) = loop_events.try_recv().unwrap() else {
             panic!("expected to release the override window");
@@ -264,6 +307,21 @@ mod tests {
         );
 
         let websites = VIEW.with_borrow(|slot| slot.as_ref().unwrap().clone_strong());
+        websites
+            .window()
+            .dispatch_event(WindowEvent::CloseRequested);
+        let Event::Run(release) = loop_events.try_recv().unwrap() else {
+            panic!("expected to release the Websites window");
+        };
+        show_websites(backend, None).unwrap();
+        release();
+        assert!(websites.window().is_visible());
+        assert!(
+            VIEW.with_borrow(|slot| std::ptr::eq(
+                slot.as_ref().unwrap().window(),
+                websites.window()
+            ))
+        );
         websites
             .window()
             .dispatch_event(WindowEvent::CloseRequested);

@@ -171,6 +171,11 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
         let foreground_state = Arc::clone(&state);
         std::thread::spawn(move || foreground_watcher::run_foreground_watcher(foreground_state));
 
+        #[cfg(feature = "native-slint")]
+        if !login {
+            // Scheduled startup and watchdog recovery both pass --autostart.
+            request_websites();
+        }
         let result = message_loop(window, &mut icon, &mut countdown, &state, elevated);
         stop.store(true, Ordering::Release);
         blocker.thread().unpark();
@@ -496,6 +501,13 @@ fn show_requested_windows(mut show: impl FnMut(WindowRequest)) {
     }
 }
 
+pub(super) fn grant_foreground(pid: u32) {
+    // Windows can refuse a handoff if this process does not own foreground
+    // permission. Grant it only to the verified process handling this open.
+    // SAFETY: Callers supply the PID of the authenticated resident or managed UI child.
+    let _ = unsafe { AllowSetForegroundWindow(pid) };
+}
+
 pub(super) fn activate_window(window: HWND) {
     // SAFETY: This is called on the thread that owns the on-demand window.
     unsafe {
@@ -515,7 +527,7 @@ pub(super) fn activate_window(window: HWND) {
         ) {
             tracing::warn!(%error, "Could not show the Focuser window");
         }
-        if !SetForegroundWindow(window).as_bool() {
+        if GetForegroundWindow() != window && !SetForegroundWindow(window).as_bool() {
             // Respect Windows' foreground policy and make the taskbar entry
             // discoverable when a browser request cannot activate the window.
             let _ = FlashWindowEx(&FLASHWINFO {

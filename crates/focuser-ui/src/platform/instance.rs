@@ -171,6 +171,7 @@ fn verify_connection(
     let request: &[u8] = if login {
         b"GET /api/status HTTP/1.0\r\n\r\n"
     } else {
+        super::tray::grant_foreground(pid);
         b"GET /api/show HTTP/1.0\r\n\r\n"
     };
     stream.write_all(request)?;
