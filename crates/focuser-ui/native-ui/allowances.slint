@@ -11,6 +11,9 @@ export struct AllowanceRow {
     focused: bool,
     enabled: bool,
     spent: bool,
+    protected: bool,
+    can-unlock: bool,
+    protection-status: string,
     shared-pause: bool,
     usage: string,
     progress: float,
@@ -46,6 +49,7 @@ component Minutes inherits Rectangle {
     in property <int> value: 30;
     in property <bool> enabled: true;
     in property <string> label;
+    in property <string> disabled-hint;
     out property <int> amount: entry.text.is-float() ? clamp(round(entry.text.to-float()), 1, 1440) : root.value;
     callback committed(int);
     width: 98px;
@@ -63,6 +67,7 @@ component Minutes inherits Rectangle {
     }
 
     changed value => { entry.text = root.value; }
+    if !root.enabled && root.disabled-hint != "": Tooltip { text: @markdown("\{root.disabled-hint}"); }
     HorizontalLayout {
         padding-left: 7px;
         spacing: 4px;
@@ -125,6 +130,10 @@ component Badge inherits Rectangle {
 component DailyCard inherits Card {
     in property <AllowanceRow> item;
     in property <bool> locked;
+    private property <bool> edit-locked: root.locked || root.item.protected;
+    private property <string> locked-hint: root.item.protected ? "Unlock this allowance to edit it."
+        : "A block list is locked.";
+    callback protection();
     callback set-minutes(int);
     callback toggle-enabled();
     callback toggle-focused();
@@ -163,8 +172,9 @@ component DailyCard inherits Card {
                     alignment: start;
                     ScheduleButton {
                         label: root.item.focused ? "Counted only while focused" : "Counted whenever open";
-                        hint: "Change counting mode for " + root.item.target;
-                        enabled: !root.locked;
+                        hint: root.edit-locked ? root.locked-hint : "Change counting mode for " + root.item.target;
+                        if root.edit-locked: Tooltip { text: @markdown("\{root.locked-hint}"); }
+                        enabled: !root.edit-locked;
                         control-height: 22px;
                         clicked => { root.toggle-focused(); }
                     }
@@ -176,7 +186,8 @@ component DailyCard inherits Card {
                 Minutes {
                     value: root.item.minutes;
                     label: "Daily limit for " + root.item.target;
-                    enabled: !root.locked;
+                    disabled-hint: root.locked-hint;
+                    enabled: !root.edit-locked;
                     committed(value) => { root.set-minutes(value); }
                 }
             }
@@ -184,20 +195,33 @@ component DailyCard inherits Card {
                 alignment: center;
                 Toggle {
                     checked: root.item.enabled;
-                    enabled: !root.locked;
-                    hint: "Enable allowance for " + root.item.target;
+                    enabled: !root.edit-locked;
+                    hint: root.edit-locked ? root.locked-hint : "Enable allowance for " + root.item.target;
+                    if root.edit-locked: Tooltip { text: @markdown("\{root.locked-hint}"); }
                     clicked => { root.toggle-enabled(); }
                 }
             }
+            lock-button := ScheduleButton {
+                icon: root.item.protected ? @image-url("lock.svg") : @image-url("lock-open.svg");
+                icon-color: root.item.protected ? Theme.violet : Theme.muted;
+                enabled: root.item.protected ? root.item.can-unlock : root.item.enabled;
+                hint: root.item.protected ? (root.item.can-unlock ? "Mindful Unlock" : root.item.protection-status)
+                    : root.item.enabled ? "Lock " + root.item.target : "Enable this allowance before locking it.";
+                Tooltip { text: @markdown("\{lock-button.hint}"); }
+                clicked => { root.protection(); }
+            }
             ScheduleButton {
                 icon: @image-url("rotate-ccw.svg");
-                hint: "Reset today's usage for " + root.item.target;
-                enabled: !root.locked;
+                hint: root.edit-locked ? root.locked-hint : "Reset today's usage for " + root.item.target;
+                if root.edit-locked: Tooltip { text: @markdown("\{root.locked-hint}"); }
+                enabled: !root.edit-locked;
                 clicked => { root.reset(); }
             }
             ScheduleButton {
                 icon: @image-url("trash-2.svg");
-                hint: "Delete allowance for " + root.item.target;
+                hint: root.item.protected ? root.locked-hint : "Delete allowance for " + root.item.target;
+                enabled: !root.item.protected;
+                if root.item.protected: Tooltip { text: @markdown("\{root.locked-hint}"); }
                 clicked => { root.remove(); }
             }
         }
@@ -216,7 +240,12 @@ component DailyCard inherits Card {
                 background: root.item.spent ? #fb7185 : root.item.progress > 0.75 ? #fbbf24 : #34d399;
             }
         }
-        Caption { text: root.item.usage; }
+        HorizontalLayout {
+            spacing: 8px;
+            Caption { text: root.item.usage; }
+            Rectangle { horizontal-stretch: 1; }
+            if root.item.protected: Caption { text: root.item.protection-status; color: #c4b5fd; }
+        }
     }
 }
 
@@ -232,6 +261,7 @@ export component AllowancesPage inherits Rectangle {
     in-out property <string> target;
     callback refresh();
     callback add(int, string, int, bool);
+    callback protection(string);
     callback set-minutes(string, int);
     callback set-enabled(string, bool);
     callback set-focused(string, bool);
@@ -333,6 +363,7 @@ export component AllowancesPage inherits Rectangle {
                                 icon: @image-url("plus.svg");
                                 primary: true;
                                 enabled: !root.locked && root.load-error == "" && root.target != "";
+                                if root.locked: Tooltip { text: @markdown("Unlock the block list before adding an allowance."); }
                                 clicked => { root.add(root.kind, root.target, limit.amount, root.focused); }
                             }
                         }
@@ -368,6 +399,7 @@ export component AllowancesPage inherits Rectangle {
                 for row in root.rows: DailyCard {
                     item: row;
                     locked: root.locked;
+                    protection => { root.protection(row.id); }
                     set-minutes(value) => { root.set-minutes(row.id, value); }
                     toggle-enabled => { root.set-enabled(row.id, !row.enabled); }
                     toggle-focused => { root.set-focused(row.id, !row.focused); }
@@ -385,19 +417,29 @@ export component AllowancesPage inherits Rectangle {
                 VerticalLayout {
                     padding: 16px;
                     spacing: 8px;
-                    Copy { text: row.name; font-weight: 600; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        if row.locked: Image {
+                            width: 14px; height: 14px; colorize: Theme.violet;
+                            source: @image-url("lock.svg");
+                        }
+                        Copy { text: row.name; font-weight: 600; wrap: word-wrap; }
+                    }
                     HorizontalLayout {
                         spacing: 10px;
                         alignment: start;
                         Toggle {
                             checked: row.minutes > 0;
                             enabled: !row.locked && (row.has-hours || self.checked);
-                            hint: "Shared allowance for " + row.name;
+                            hint: row.locked ? "Unlock the parent block list to edit this allowance."
+                                : "Shared allowance for " + row.name;
+                            if row.locked: Tooltip { text: @markdown("Unlock the parent block list to edit this allowance."); }
                             clicked => { root.set-shared(row.id, self.checked ? 0 : 30); }
                         }
                         if row.minutes > 0: Minutes {
                             value: row.minutes;
                             label: "Shared allowance for " + row.name;
+                            disabled-hint: "Unlock the parent block list to edit this allowance.";
                             enabled: !row.locked;
                             committed(value) => { root.set-shared(row.id, value); }
                         }
@@ -408,7 +450,7 @@ export component AllowancesPage inherits Rectangle {
                         Caption { text: row.status; color: #c4b5fd; vertical-alignment: center; }
                     }
                     if row.locked || !row.has-hours: Caption {
-                        text: row.locked ? "This block list is locked."
+                        text: row.locked ? "Protected by this block list."
                             : "Set hours on the Schedule page to enable a shared allowance.";
                         wrap: word-wrap;
                     }

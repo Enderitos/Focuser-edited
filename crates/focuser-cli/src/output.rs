@@ -203,6 +203,19 @@ pub fn print_human(result: &CommandResult) {
             }
         }
 
+        CommandResult::AllowanceProtectionStatus(statuses) => {
+            for status in statuses {
+                println!(
+                    "{}  {}",
+                    status.id,
+                    status.expires_at.map_or_else(
+                        || "Locked until unlocked".into(),
+                        |end| format!("Locked until {end}"),
+                    )
+                );
+            }
+        }
+
         CommandResult::AllowanceNotifications(ns) if ns.is_empty() => {
             println!("No notifications.");
         }

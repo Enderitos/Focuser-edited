@@ -222,6 +222,9 @@ fn bind_with_clock(
             page.publish_list_rows(&view);
         }
     });
+    on!(on_open_allowance_protection, |page, view, id| {
+        page.open_allowance_protection(&view, &id);
+    });
     on!(on_refresh_allowances, |page, view| {
         page.refresh_allowances(&view);
     });
@@ -1390,6 +1393,68 @@ mod tests {
             "Locked until expiry"
         );
         assert!(!view.get_block_lists().row_data(0).unwrap().can_change_lock);
+    }
+
+    #[test]
+    fn daily_allowance_lock_uses_the_centered_mindful_modal() {
+        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        let state = Arc::new(AppState::new_headless(
+            BlockEngine::new(Database::open_in_memory().unwrap()).unwrap(),
+        ));
+        let view = WebsitesWindow::new().unwrap();
+        let (sender, receiver) = mpsc::sync_channel(8);
+        let clock = Rc::new(std::cell::Cell::new(Instant::now()));
+        let time = clock.clone();
+        bind_with_clock(&view, Backend::local(state, sender), move || time.get()).unwrap();
+        view.set_page(1);
+        view.set_block_lists_tab(1);
+        view.invoke_block_lists_tab_changed();
+        view.invoke_add_allowance(0, "example.com".into(), 30, true);
+        let row = || view.get_allowance_rows().row_data(0).unwrap();
+
+        view.invoke_open_allowance_protection(row().id);
+        assert!(view.get_modal_active());
+        assert_eq!((view.get_page(), view.get_block_lists_tab()), (1, 1));
+        assert_eq!(view.get_protection_dialog(), 1);
+        view.invoke_save_protection(
+            1,
+            "".into(),
+            "16".into(),
+            "secret".into(),
+            false,
+            false,
+            false,
+        );
+        assert!(!view.get_modal_active());
+        assert!(row().protected && row().can_unlock);
+        assert_eq!(row().protection_status, "Locked until unlocked");
+        view.invoke_set_allowance_minutes(row().id, 60);
+        assert_eq!(row().minutes, 30);
+
+        view.invoke_open_allowance_protection(row().id);
+        assert_eq!(view.get_protection_dialog(), 2);
+        assert_eq!(view.get_mindful_step(), "before");
+        view.invoke_cancel_pending();
+        assert!(!view.get_modal_active());
+        assert!(row().protected);
+
+        view.invoke_open_allowance_protection(row().id);
+        view.invoke_mindful_action("rate".into(), 5);
+        clock.set(clock.get() + std::time::Duration::from_secs(20));
+        view.invoke_mindful_action("tick".into(), 0);
+        view.invoke_mindful_action("step-away".into(), 0);
+        clock.set(clock.get() + std::time::Duration::from_secs(180));
+        view.invoke_mindful_action("tick".into(), 0);
+        view.invoke_mindful_action("rate".into(), 2);
+        view.invoke_mindful_action("continue".into(), 0);
+        view.invoke_unlock_protection("secret".into());
+        assert_eq!(view.get_mindful_step(), "confirm");
+        assert!(row().protected);
+        view.invoke_confirm_unlock("".into(), true);
+        assert!(!view.get_modal_active());
+        assert!(view.get_showing_allowances());
+        assert!(!row().protected);
+        assert!(receiver.try_recv().is_err());
     }
 
     #[test]

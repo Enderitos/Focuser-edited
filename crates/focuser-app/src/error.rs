@@ -44,7 +44,7 @@ pub enum CommandError {
     #[error("allowance not found: {0}")]
     AllowanceNotFound(EntityId),
 
-    #[error("block list is protected and cannot be modified")]
+    #[error("this configuration is protected and cannot be modified")]
     Protected,
 
     #[error("that password or text did not match")]

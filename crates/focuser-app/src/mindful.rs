@@ -1,21 +1,21 @@
 //! Two-phase unlock for the native window. Only a confirmed edit window is durable.
 use super::{
-    AppContext, BlockEngine, BlockList, CommandError, CommandOutcome, CommandResult, EntityId,
-    Lock, Protection, verify_native_unlock,
+    AllowanceProtection, AppContext, BlockEngine, BlockList, CommandError, CommandOutcome,
+    CommandResult, EntityId, Lock, Protection, verify_native_unlock,
 };
 use chrono::{DateTime, Local, Utc};
 use focuser_common::types::new_id;
 use std::time::{Duration, Instant};
 
 #[derive(PartialEq, Eq)]
-struct Target {
+struct ListTarget {
     list_id: EntityId,
     scheduled: bool,
     protection: Protection,
     lock: Lock,
 }
 
-impl Target {
+impl ListTarget {
     fn current(list: &BlockList) -> CommandOutcome<Self> {
         if !list.enabled {
             return Err(CommandError::Protected);
@@ -43,6 +43,14 @@ impl Target {
     }
 }
 
+enum Target {
+    List(ListTarget),
+    Allowance {
+        id: EntityId,
+        scope: AllowanceProtection,
+    },
+}
+
 // The resident owner serves one settings window. Never persist an unconfirmed
 // ticket or keep the password or typing response around for the duration picker.
 pub(crate) struct Authorization {
@@ -66,11 +74,31 @@ pub(super) fn authorize(
     response: &str,
 ) -> CommandOutcome<CommandResult> {
     let list = engine.db().get_block_list(list_id)?;
-    let target = Target::current(&list)?;
+    let target = ListTarget::current(&list)?;
     if target.scheduled != scheduled || target.protection.started_at != started_at {
         return Err(CommandError::Protected);
     }
     verify_native_unlock(engine.db(), list_id, Some(&target.lock), response)?;
+    issue_ticket(ctx, Target::List(target))
+}
+
+pub(super) fn authorize_allowance(
+    ctx: &AppContext,
+    engine: &BlockEngine,
+    id: EntityId,
+    scope: AllowanceProtection,
+    response: &str,
+) -> CommandOutcome<CommandResult> {
+    verify_native_unlock(
+        engine.db(),
+        scope.challenge_id,
+        scope.lock.as_ref(),
+        response,
+    )?;
+    issue_ticket(ctx, Target::Allowance { id, scope })
+}
+
+fn issue_ticket(ctx: &AppContext, target: Target) -> CommandOutcome<CommandResult> {
     let ticket = new_id();
     *pending(ctx)? = Some(Authorization {
         ticket,
@@ -101,26 +129,37 @@ pub(super) fn confirm(
         .take_if(|auth| auth.ticket == ticket)
         .filter(|auth| auth.issued.elapsed() < Duration::from_secs(300))
         .ok_or_else(|| CommandError::Validation("Authorization expired. Start again.".into()))?;
-    let mut list = engine.db().get_block_list(auth.target.list_id)?;
-    if Target::current(&list)? != auth.target {
+    let target = match auth.target {
+        Target::Allowance { id, scope } => {
+            if !permanent {
+                return Err(CommandError::Validation(
+                    "Confirm removal of the allowance lock.".into(),
+                ));
+            }
+            engine.db().unlock_allowance(id, &scope)?;
+            return Ok(CommandResult::Unit);
+        }
+        Target::List(target) => target,
+    };
+    let mut list = engine.db().get_block_list(target.list_id)?;
+    if ListTarget::current(&list)? != target {
         return Err(CommandError::Protected);
     }
     let now = Utc::now();
     if let Some(minutes) = minutes {
         let requested = now + chrono::Duration::minutes(i64::from(minutes));
-        let end = auth
-            .target
+        let end = target
             .protection
             .expires_at
             .map_or(requested, |end| end.min(requested));
-        if auth.target.scheduled {
+        if target.scheduled {
             list.scheduled_edit_until = Some(end);
         } else {
             list.manual_edit_until = Some(end);
         }
-    } else if auth.target.scheduled {
+    } else if target.scheduled {
         // Even the full unlock applies to this occurrence alone.
-        list.schedule_unlocked_until = auth.target.protection.expires_at;
+        list.schedule_unlocked_until = target.protection.expires_at;
     } else {
         list.protection = None;
         list.lock = None;

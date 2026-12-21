@@ -53,6 +53,14 @@ export type AllowanceNotificationDto = {
 
 export type AllowancePeriod = "PerHour" | "PerDay";
 
+export type AllowanceProtectionStatus = {
+	id: string,
+	started_at: string,
+	expires_at: string | null,
+	can_unlock: boolean,
+	typing_challenge: boolean,
+};
+
 /**  A snapshot of an allowance with today's usage, for the UI. */
 export type AllowanceStatus = {
 	paused_by_shared?: boolean,
@@ -208,6 +216,11 @@ export type Command =
 { cmd: "list_block_lists" } | 
 /**  Create an empty block list. Returns the created list. */
 { cmd: "create_block_list"; args: {
+	name: string,
+} } | 
+/**  Rename a block list without replacing its rules or protection. */
+{ cmd: "rename_block_list"; args: {
+	id: string,
 	name: string,
 } } | 
 /**
@@ -405,7 +418,18 @@ export type Command =
 /**  Take and clear buffered phase-change / tamper events. */
 { cmd: "pomodoro_drain_events" } | { cmd: "pomodoro_history"; args: {
 	days: number,
-} } | { cmd: "allowance_list" } | 
+} } | { cmd: "allowance_list" } | { cmd: "get_allowance_protection_status" } | { cmd: "protect_allowance"; args: {
+	id: string,
+	duration_minutes: number | null,
+	lock: LockSetup | null,
+} } | { cmd: "request_allowance_unlock_challenge"; args: {
+	id: string,
+	started_at: string,
+} } | { cmd: "authorize_allowance_unlock"; args: {
+	id: string,
+	started_at: string,
+	response: string,
+} } | 
 /**  The target carries its own kind, so there is no separate `kind: String`. */
 { cmd: "allowance_create"; args: {
 	target: AllowanceMatch,
@@ -433,9 +457,7 @@ export type Command =
  *  frontend's business (a save dialog in the GUI, a path in the CLI).
  */
 { cmd: "export_configuration" } | 
-/**
- *  Validate and atomically restore configuration after saving a local recovery copy.
- */
+/**  Validate and atomically restore configuration after saving a local recovery copy. */
 { cmd: "import_configuration"; args: {
 	json: string,
 } } | 
@@ -489,7 +511,7 @@ export type CommandResult =
 /**  A yes/no outcome — e.g. "was a session actually paused". */
 { kind: "flag"; data: boolean } | 
 /**  Current Pomodoro session, or `None` when idle. */
-{ kind: "pomodoro_status"; data: PomodoroStatus | null } | { kind: "pomodoro_session"; data: PomodoroSession } | { kind: "pomodoro_events"; data: PomodoroEventDto[] } | { kind: "pomodoro_history"; data: PomodoroHistoryEntry[] } | { kind: "pomodoro_presets"; data: PomodoroPreset[] } | { kind: "allowance"; data: Allowance } | { kind: "allowances"; data: AllowanceStatus[] } | { kind: "allowance_notifications"; data: AllowanceNotificationDto[] } | { kind: "allowance_history"; data: AllowanceUsageEntry[] } | 
+{ kind: "pomodoro_status"; data: PomodoroStatus | null } | { kind: "pomodoro_session"; data: PomodoroSession } | { kind: "pomodoro_events"; data: PomodoroEventDto[] } | { kind: "pomodoro_history"; data: PomodoroHistoryEntry[] } | { kind: "pomodoro_presets"; data: PomodoroPreset[] } | { kind: "allowance"; data: Allowance } | { kind: "allowances"; data: AllowanceStatus[] } | { kind: "allowance_protection_status"; data: AllowanceProtectionStatus[] } | { kind: "allowance_notifications"; data: AllowanceNotificationDto[] } | { kind: "allowance_history"; data: AllowanceUsageEntry[] } | 
 /**  Free text — an exported configuration document, or a version string. */
 { kind: "text"; data: string } | { kind: "browser_status"; data: BrowserStatus[] } | { kind: "app_icons"; data: AppIcon[] };
 

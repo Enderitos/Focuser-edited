@@ -4,7 +4,7 @@ use specta::Type;
 
 use crate::types::{EntityId, new_id};
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SharedAllowanceConfig {
     pub minutes: u32,
 }

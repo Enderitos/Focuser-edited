@@ -1,4 +1,5 @@
 mod allowance;
+pub use allowance::AllowanceProtection;
 mod configuration;
 pub use configuration::Configuration;
 mod intentional_override;
@@ -87,6 +88,17 @@ impl Database {
                 _ => FocuserError::Database(e.to_string()),
             })?;
         let old: BlockList = serde_json::from_str(&old_json)?;
+        if (old.shared_allowance != list.shared_allowance
+            || (old.shared_allowance.is_some() && old.schedule != list.schedule))
+            && (old.is_modification_protected()
+                || pomodoro::active_session(&tx)?.is_some_and(|session| {
+                    session.block_list_id == old.id && session.locked_rounds_left() > 0
+                }))
+        {
+            return Err(FocuserError::ProtectionActive(
+                "shared allowance is protected".into(),
+            ));
+        }
         if old.intentional_override != list.intentional_override {
             tx.execute(
                 "DELETE FROM intentional_overrides WHERE list_id = ?1",
@@ -474,6 +486,7 @@ impl Database {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| FocuserError::Database(error.to_string()))?;
         configuration::ensure_replaceable(&tx, &configuration::read_lists(&tx)?)?;
+        allowance::ensure_no_active_protection(&tx)?;
         tx.execute_batch(
             "DELETE FROM statistics;
              DELETE FROM blocked_events;

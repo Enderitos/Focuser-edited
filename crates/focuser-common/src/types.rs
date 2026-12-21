@@ -773,7 +773,7 @@ impl Lock {
 // ─── Schedules ──────────────────────────────────────────────────────
 
 /// Weekly recurring schedule.
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Schedule {
     pub id: EntityId,
     pub name: String,
@@ -782,7 +782,7 @@ pub struct Schedule {
 }
 
 /// A time range on a specific day of the week.
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TimeSlot {
     pub day: Weekday,
     pub start: NaiveTime,

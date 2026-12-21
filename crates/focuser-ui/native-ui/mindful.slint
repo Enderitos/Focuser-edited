@@ -138,6 +138,7 @@ export component BlockBoard inherits Rectangle {
 export component MindfulUnlock inherits VerticalLayout {
     in property <string> step;
     in property <bool> scheduled;
+    in property <bool> allowance;
     in property <int> seconds;
     in property <int> before;
     in property <int> after;
@@ -166,7 +167,7 @@ export component MindfulUnlock inherits VerticalLayout {
     if root.rating: VerticalLayout {
         spacing: 12px;
         Prompt { text: root.step == "before" ? "How strong is the urge to unlock?" : "How strong is the urge now?"; }
-        Detail { text: root.step == "before" ? "Take a moment before you decide. Your list stays protected throughout the break." : "Choose the number that fits this moment."; }
+        Detail { text: root.step == "before" ? "Take a moment before you decide. Protection stays active throughout the break." : "Choose the number that fits this moment."; }
         HorizontalLayout {
             spacing: 4px;
             for score in 11: ActionButton {
@@ -237,7 +238,7 @@ export component MindfulUnlock inherits VerticalLayout {
         spacing: 12px;
         Prompt { text: "Before   \{root.before}    →    \{root.after}   Now"; }
         Detail { text: root.history; }
-        Detail { text: "Your list is still protected. Would you like to leave it that way?"; }
+        Detail { text: "Protection is still active. Would you like to leave it that way?"; }
         ActionButton { primary: true; label: "Keep protection"; clicked => { root.cancel(); } }
         ActionButton { outlined: true; label: "Continue unlocking"; clicked => { root.action("continue", 0); } }
     }
@@ -257,14 +258,14 @@ export component MindfulUnlock inherits VerticalLayout {
         Prompt { text: root.scheduled ? "Unlock this occurrence?" : "Remove manual protection?"; }
         Detail { text: root.scheduled ? "The list will be editable until this occurrence ends. Future schedules stay protected."
             : "This removes the manual lock and its unlock method. You’ll need to set it up again to restore it."; }
-        ActionButton { outlined: true; label: "Back to temporary unlock"; clicked => { root.action("back", 0); } }
+        if !root.allowance: ActionButton { outlined: true; label: "Back to temporary unlock"; clicked => { root.action("back", 0); } }
         ActionButton {
             primary: true;
             label: root.scheduled ? "Confirm for this occurrence" : "Confirm permanent unlock";
             clicked => { root.confirm("", true); }
         }
     }
-    if root.step == "duration" || root.step == "confirm": Detail { text: "Blocking stays on. Other locks still apply."; }
+    if root.step == "duration" || root.step == "confirm": Detail { text: root.allowance ? "Your allowance keeps its current limit and usage." : "Blocking stays on. Other locks still apply."; }
     if root.step != "results" && root.step != "verify": ActionButton {
         label: "Cancel and keep protection"; clicked => { root.cancel(); }
     }

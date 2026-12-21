@@ -301,6 +301,21 @@ pub enum Command {
 
     // ─── Allowances ───────────────────────────────────────────────
     AllowanceList,
+    GetAllowanceProtectionStatus,
+    ProtectAllowance {
+        id: EntityId,
+        duration_minutes: Option<u32>,
+        lock: Option<LockSetup>,
+    },
+    RequestAllowanceUnlockChallenge {
+        id: EntityId,
+        started_at: chrono::DateTime<chrono::Utc>,
+    },
+    AuthorizeAllowanceUnlock {
+        id: EntityId,
+        started_at: chrono::DateTime<chrono::Utc>,
+        response: String,
+    },
     /// The target carries its own kind, so there is no separate `kind: String`.
     AllowanceCreate {
         target: AllowanceMatch,
@@ -448,6 +463,15 @@ pub struct ProtectionInfo {
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct AllowanceProtectionStatus {
+    pub id: EntityId,
+    pub started_at: chrono::DateTime<chrono::Utc>,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub can_unlock: bool,
+    pub typing_challenge: bool,
+}
+
 /// The result of a successful [`Command`].
 ///
 /// Deliberately typed — the old command layer returned `serde_json::Value` from
@@ -483,6 +507,7 @@ pub enum CommandResult {
     PomodoroPresets(Vec<PomodoroPreset>),
     Allowance(Box<Allowance>),
     Allowances(Vec<AllowanceStatus>),
+    AllowanceProtectionStatus(Vec<AllowanceProtectionStatus>),
     AllowanceNotifications(Vec<AllowanceNotificationDto>),
     AllowanceHistory(Vec<AllowanceUsageEntry>),
     /// Free text — an exported configuration document, or a version string.

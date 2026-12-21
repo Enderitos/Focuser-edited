@@ -461,6 +461,7 @@ export component WebsitesWindow inherits Window {
 
     callback refresh-allowances();
     callback add-allowance(int, string, int, bool);
+    callback open-allowance-protection(string);
     callback set-allowance-minutes(string, int);
     callback set-allowance-enabled(string, bool);
     callback set-allowance-focused(string, bool);
@@ -493,6 +494,7 @@ export component WebsitesWindow inherits Window {
         triggered => { root.mindful-action("tick", 0); }
     }
     in property <int> protection-dialog;
+    in property <bool> protection-allowance;
     in property <string> protection-title;
     in property <string> protection-challenge;
     in property <string> protection-response;
@@ -967,6 +969,7 @@ export component WebsitesWindow inherits Window {
                             target <=> root.allowance-target;
                             refresh => { root.refresh-allowances(); }
                             add(kind, value, minutes, focused) => { root.add-allowance(kind, value, minutes, focused); }
+                            protection(id) => { root.open-allowance-protection(id); }
                             set-minutes(id, minutes) => { root.set-allowance-minutes(id, minutes); }
                             set-enabled(id, enabled) => { root.set-allowance-enabled(id, enabled); }
                             set-focused(id, focused) => { root.set-allowance-focused(id, focused); }
@@ -990,13 +993,16 @@ export component WebsitesWindow inherits Window {
                 VerticalLayout {
                     alignment: center;
                     Image {
-                        width: 18px; height: 18px; colorize: #fbbf24;
+                        width: 18px; height: 18px; colorize: root.protection-allowance ? Theme.violet : #fbbf24;
                         source: root.protection-dialog == 1 ? @image-url("lock.svg") : @image-url("lock-open.svg");
                     }
                 }
                 Copy { text: root.protection-title; font-size: 19px; font-weight: 600; wrap: word-wrap; }
             }
             if root.protection-dialog == 1: TimedProtection {
+                list-guards: !root.protection-allowance;
+                default-indefinite: true;
+                show-cancel: true;
                 protect(method, duration, length, password, uninstall, service, editing) => {
                     root.save-protection(method, duration, length, password, uninstall, service, editing);
                 }
@@ -1005,6 +1011,7 @@ export component WebsitesWindow inherits Window {
             if root.protection-dialog == 2: MindfulUnlock {
                 step: root.mindful-step;
                 scheduled: root.mindful-scheduled;
+                allowance: root.protection-allowance;
                 seconds: root.mindful-seconds;
                 before: root.mindful-before;
                 after: root.mindful-after;

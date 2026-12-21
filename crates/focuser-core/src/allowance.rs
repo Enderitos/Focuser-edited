@@ -377,6 +377,69 @@ mod tests {
     }
 
     #[test]
+    fn locked_daily_allowance_rolls_over_and_timed_protection_expires() {
+        let db = mk_db();
+        let allowance =
+            Allowance::new(AllowanceMatch::AppExecutable("steam.exe".into()), 10, false);
+        db.create_allowance(&allowance).unwrap();
+        let now = chrono::Utc::now();
+        db.protect_allowance(
+            allowance.id,
+            &crate::db::AllowanceProtection {
+                challenge_id: focuser_common::types::new_id(),
+                started_at: now,
+                expires_at: Some(now + chrono::Duration::minutes(20)),
+                lock: None,
+            },
+        )
+        .unwrap();
+        let tracker = AllowanceTracker::new();
+        tracker
+            .ingest_tick(
+                &db,
+                &AllowanceTick {
+                    url: None,
+                    hostname: None,
+                    app_exe: Some("steam.exe".into()),
+                    shared_active: false,
+                    shared_only: false,
+                    active: true,
+                    source: "test".into(),
+                    increment_secs: Some(10),
+                },
+            )
+            .unwrap();
+        assert!(tracker.is_app_blocked("steam.exe"));
+        // Simulate the previous day's cache and usage without changing the system clock.
+        let yesterday = Local::now().date_naive().pred_opt().unwrap();
+        db.conn_lock()
+            .unwrap()
+            .execute(
+                "UPDATE allowance_usage SET usage_date = ?1",
+                [yesterday.to_string()],
+            )
+            .unwrap();
+        tracker.inner.lock().unwrap().tracked_date = Some(yesterday);
+        assert!(!tracker.is_app_blocked("steam.exe"));
+        assert_eq!(db.get_allowance_used_today(allowance.id).unwrap(), 0);
+        assert!(db.allowance_protection(allowance.id).unwrap().is_some());
+        assert!(db.delete_allowance(allowance.id).is_err());
+
+        // Advance the stored clock boundary to test a wait-only lock without sleeping.
+        let mut expired = db.allowance_protection(allowance.id).unwrap().unwrap();
+        expired.started_at = now - chrono::Duration::minutes(30);
+        expired.expires_at = Some(now - chrono::Duration::minutes(10));
+        db.conn_lock()
+            .unwrap()
+            .execute(
+                "UPDATE allowances SET protection = ?1",
+                [serde_json::to_string(&expired).unwrap()],
+            )
+            .unwrap();
+        db.delete_allowance(allowance.id).unwrap();
+    }
+
+    #[test]
     fn tick_increments_usage() {
         let db = mk_db();
         let a = Allowance::new(AllowanceMatch::Domain("youtube.com".into()), 60, false);

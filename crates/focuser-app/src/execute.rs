@@ -11,11 +11,12 @@ use focuser_common::types::{
     AppRule, BlockList, EntityId, ExceptionRule, ExceptionType, Lock, Protection, Schedule,
     WebsiteMatchType, WebsiteRule,
 };
-use focuser_core::{BlockEngine, pomodoro};
+use focuser_core::{BlockEngine, db::AllowanceProtection, pomodoro};
 
 use crate::command::{
-    AllowanceNotificationDto, AllowanceUsageEntry, AppIcon, BlockingHealth, BrowserStatus, Command,
-    CommandResult, LockSetup, PomodoroEventDto, PomodoroHistoryEntry, ProtectionInfo,
+    AllowanceNotificationDto, AllowanceProtectionStatus, AllowanceUsageEntry, AppIcon,
+    BlockingHealth, BrowserStatus, Command, CommandResult, LockSetup, PomodoroEventDto,
+    PomodoroHistoryEntry, ProtectionInfo,
 };
 #[path = "configuration.rs"]
 mod configuration;
@@ -670,6 +671,9 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
             }
             if loosens_enforcement(&engine, &key, &value)? {
                 ensure_nothing_protected(&engine)?;
+                if engine.db().has_active_allowance_protection()? {
+                    return Err(CommandError::Protected);
+                }
             }
             engine.db().set_setting(&key, &value)?;
             Ok(CommandResult::Unit)
@@ -677,6 +681,9 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
 
         Command::ResetSettings => {
             ensure_nothing_protected(&engine)?;
+            if engine.db().has_active_allowance_protection()? {
+                return Err(CommandError::Protected);
+            }
             engine.db().clear_settings()?;
             Ok(CommandResult::Unit)
         }
@@ -803,6 +810,59 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
         Command::AllowanceList => Ok(CommandResult::Allowances(
             engine.db().allowance_statuses_with_shared()?,
         )),
+
+        Command::GetAllowanceProtectionStatus => Ok(CommandResult::AllowanceProtectionStatus(
+            engine
+                .db()
+                .allowance_protections()?
+                .into_iter()
+                .filter(|(_, scope)| scope.is_active())
+                .map(|(id, scope)| AllowanceProtectionStatus {
+                    id,
+                    started_at: scope.started_at,
+                    expires_at: scope.expires_at,
+                    can_unlock: scope.lock.is_some(),
+                    typing_challenge: matches!(scope.lock, Some(Lock::RandomText { .. })),
+                })
+                .collect(),
+        )),
+
+        Command::ProtectAllowance {
+            id,
+            duration_minutes,
+            lock,
+        } => {
+            validate_protection_duration(duration_minutes, lock.as_ref())?;
+            if engine.db().get_allowance(id)?.is_none() {
+                return Err(CommandError::AllowanceNotFound(id));
+            }
+            let now = chrono::Utc::now();
+            engine.db().protect_allowance(
+                id,
+                &AllowanceProtection {
+                    challenge_id: focuser_common::types::new_id(),
+                    started_at: now,
+                    expires_at: duration_minutes
+                        .map(|minutes| now + chrono::Duration::minutes(i64::from(minutes))),
+                    lock: prepare_lock(lock)?,
+                },
+            )?;
+            Ok(CommandResult::Unit)
+        }
+
+        Command::RequestAllowanceUnlockChallenge { id, started_at } => {
+            let scope = active_allowance_protection(&engine, id, started_at)?;
+            request_native_challenge(engine.db(), scope.challenge_id, scope.lock.as_ref())
+        }
+
+        Command::AuthorizeAllowanceUnlock {
+            id,
+            started_at,
+            response,
+        } => {
+            let scope = active_allowance_protection(&engine, id, started_at)?;
+            mindful::authorize_allowance(ctx, &engine, id, scope, &response)
+        }
 
         Command::AllowanceCreate {
             target,
@@ -997,6 +1057,18 @@ fn ensure_focus_unlocked(engine: &BlockEngine) -> CommandOutcome<()> {
     }
 }
 
+fn active_allowance_protection(
+    engine: &BlockEngine,
+    id: EntityId,
+    started_at: chrono::DateTime<chrono::Utc>,
+) -> CommandOutcome<AllowanceProtection> {
+    engine
+        .db()
+        .allowance_protection(id)?
+        .filter(|scope| scope.started_at == started_at)
+        .ok_or(CommandError::Protected)
+}
+
 fn active_override_protection(
     list: &BlockList,
 ) -> CommandOutcome<&focuser_common::types::IntentionalOverrideProtection> {
@@ -1034,9 +1106,7 @@ fn request_native_challenge(
     let fresh = match lock {
         Some(Lock::RandomText { length }) => Lock::random_text_of_length(*length),
         Some(Lock::Password { .. }) => {
-            return Err(CommandError::Validation(
-                "this list is locked with a password, not a typing challenge".into(),
-            ));
+            return Err(CommandError::Validation("this lock uses a password".into()));
         }
         None => return Err(CommandError::Protected),
     };
@@ -2680,10 +2750,8 @@ mod tests {
                 source: "test".into(),
                 increment_secs: Some(20),
             };
-            engine
-                .db()
-                .ingest_shared_at(&tick, chrono::Local::now())
-                .unwrap();
+            let now = chrono::Local::now();
+            engine.db().ingest_shared_at(&tick, now).unwrap();
             assert!(engine.is_block_list_protected(list.id));
             assert!(
                 engine
@@ -2693,29 +2761,51 @@ mod tests {
                     .schedule_unlocked_until
                     .is_none()
             );
+            let parent = engine.db().get_block_list(list.id).unwrap();
             assert_eq!(
                 engine
                     .db()
-                    .shared_status_at(
-                        &engine.db().get_block_list(list.id).unwrap(),
-                        chrono::Local::now()
-                    )
+                    .shared_status_at(&parent, now)
                     .unwrap()
                     .unwrap()
                     .remaining_secs,
                 40
             );
+            let next_week = now.checked_add_days(chrono::Days::new(7)).unwrap();
+            assert!(parent.scheduled_protection_at(next_week).is_some());
+            assert_eq!(
+                engine
+                    .db()
+                    .shared_status_at(&parent, next_week)
+                    .unwrap()
+                    .unwrap()
+                    .remaining_secs,
+                60
+            );
+
+            let mut changed = parent;
+            changed.shared_allowance.as_mut().unwrap().minutes = 2;
+            assert!(matches!(
+                engine.db().update_block_list(&changed),
+                Err(focuser_common::FocuserError::ProtectionActive(_))
+            ));
         }
-        assert!(
-            execute(
-                &ctx,
-                Command::ConfigureSharedAllowance {
-                    list_id: list.id,
-                    minutes: None
-                }
-            )
-            .is_err()
-        );
+        for minutes in [None, Some(2)] {
+            assert!(matches!(
+                execute(
+                    &ctx,
+                    Command::ConfigureSharedAllowance {
+                        list_id: list.id,
+                        minutes
+                    }
+                ),
+                Err(CommandError::Protected)
+            ));
+        }
+        assert!(matches!(
+            execute(&ctx, Command::DeleteBlockList { id: list.id }),
+            Err(CommandError::Protected)
+        ));
     }
 
     #[test]
@@ -4261,6 +4351,204 @@ mod tests {
             // Deleting one only takes an exemption away.
             execute(&ctx, Command::AllowanceDelete { id: existing.id }).unwrap();
         }
+    }
+
+    #[test]
+    fn daily_allowance_lock_survives_restart_and_rejects_weakening() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("focuser.db");
+        let open =
+            || AppContext::new_headless(BlockEngine::new(Database::open(&path).unwrap()).unwrap());
+        let ctx = open();
+        let CommandResult::Allowance(site) = execute(
+            &ctx,
+            Command::AllowanceCreate {
+                target: AllowanceMatch::Domain("example.com".into()),
+                daily_limit_secs: 90,
+                strict_mode: true,
+            },
+        )
+        .unwrap() else {
+            panic!("expected allowance")
+        };
+        let CommandResult::Allowance(app) = execute(
+            &ctx,
+            Command::AllowanceCreate {
+                target: AllowanceMatch::AppExecutable("steam.exe".into()),
+                daily_limit_secs: 120,
+                strict_mode: false,
+            },
+        )
+        .unwrap() else {
+            panic!("expected allowance")
+        };
+        let CommandResult::Text(unlocked_backup) =
+            execute(&ctx, Command::ExportConfiguration).unwrap()
+        else {
+            panic!("expected export")
+        };
+        let protect = || Command::ProtectAllowance {
+            id: site.id,
+            duration_minutes: None,
+            lock: Some(LockSetup::Password {
+                password: "secret".into(),
+            }),
+        };
+        execute(&ctx, protect()).unwrap();
+        execute(
+            &ctx,
+            Command::ProtectAllowance {
+                id: app.id,
+                duration_minutes: Some(60),
+                lock: Some(LockSetup::RandomText { length: 12 }),
+            },
+        )
+        .unwrap();
+        let CommandResult::Text(locked_backup) =
+            execute(&ctx, Command::ExportConfiguration).unwrap()
+        else {
+            panic!("expected export")
+        };
+        {
+            let engine = ctx.engine.lock().unwrap();
+            ctx.allowance_tracker
+                .ingest_tick(
+                    engine.db(),
+                    &focuser_common::allowance::AllowanceTick {
+                        url: None,
+                        hostname: Some("www.example.com".into()),
+                        app_exe: None,
+                        shared_active: false,
+                        shared_only: false,
+                        active: true,
+                        source: "test".into(),
+                        increment_secs: Some(25),
+                    },
+                )
+                .unwrap();
+        }
+        drop(ctx);
+
+        let ctx = open();
+        for command in [
+            protect(),
+            Command::AllowanceUpdate {
+                id: site.id,
+                daily_limit_secs: 120,
+                strict_mode: true,
+                enabled: true,
+            },
+            Command::AllowanceUpdate {
+                id: site.id,
+                daily_limit_secs: 90,
+                strict_mode: false,
+                enabled: true,
+            },
+            Command::AllowanceUpdate {
+                id: site.id,
+                daily_limit_secs: 90,
+                strict_mode: true,
+                enabled: false,
+            },
+            Command::AllowanceResetToday { id: site.id },
+            Command::AllowanceDelete { id: site.id },
+            Command::AllowanceDelete { id: app.id },
+            Command::ImportConfiguration {
+                json: unlocked_backup.clone(),
+            },
+            Command::ImportConfiguration {
+                json: locked_backup.clone(),
+            },
+            Command::DeleteAllData,
+        ] {
+            assert!(matches!(
+                execute(&ctx, command),
+                Err(CommandError::Protected)
+            ));
+        }
+        let CommandResult::Allowances(statuses) = execute(&ctx, Command::AllowanceList).unwrap()
+        else {
+            panic!("expected usage")
+        };
+        let status = statuses
+            .iter()
+            .find(|row| row.allowance.id == site.id)
+            .unwrap();
+        assert_eq!((status.used_today_secs, status.remaining_secs), (25, 65));
+        {
+            let engine = ctx.engine.lock().unwrap();
+            let mut changed = *site;
+            changed.target = AllowanceMatch::Domain("elsewhere.test".into());
+            assert!(matches!(
+                engine.db().update_allowance(&changed),
+                Err(focuser_common::FocuserError::ProtectionActive(_))
+            ));
+        }
+        let CommandResult::AllowanceProtectionStatus(scopes) =
+            execute(&ctx, Command::GetAllowanceProtectionStatus).unwrap()
+        else {
+            panic!("expected protection status")
+        };
+        let scope = |id| scopes.iter().find(|scope| scope.id == id).unwrap();
+        let site_id = status.allowance.id;
+        assert!(scope(site_id).expires_at.is_none());
+        assert!(scope(app.id).expires_at.is_some());
+        let authorize = |id, response: String| {
+            execute(
+                &ctx,
+                Command::AuthorizeAllowanceUnlock {
+                    id,
+                    started_at: scope(id).started_at,
+                    response,
+                },
+            )
+        };
+        assert!(matches!(
+            authorize(site_id, "wrong".into()),
+            Err(CommandError::WrongUnlockResponse)
+        ));
+        let CommandResult::Text(ticket) = authorize(site_id, "secret".into()).unwrap() else {
+            panic!("expected authorization")
+        };
+        execute(&ctx, confirm_unlock(ticket.parse().unwrap(), None)).unwrap();
+        let CommandResult::Text(challenge) = execute(
+            &ctx,
+            Command::RequestAllowanceUnlockChallenge {
+                id: app.id,
+                started_at: scope(app.id).started_at,
+            },
+        )
+        .unwrap() else {
+            panic!("expected typing challenge")
+        };
+        let CommandResult::Text(ticket) = authorize(app.id, challenge).unwrap() else {
+            panic!("expected authorization")
+        };
+        execute(&ctx, confirm_unlock(ticket.parse().unwrap(), None)).unwrap();
+        execute(
+            &ctx,
+            Command::ImportConfiguration {
+                json: locked_backup,
+            },
+        )
+        .unwrap();
+        let engine = ctx.engine.lock().unwrap();
+        let db = engine.db();
+        assert_eq!(db.get_allowance_used_today(site_id).unwrap(), 25);
+        assert!(
+            db.allowance_protection(site_id)
+                .unwrap()
+                .unwrap()
+                .expires_at
+                .is_none()
+        );
+        assert!(
+            db.allowance_protection(app.id)
+                .unwrap()
+                .unwrap()
+                .expires_at
+                .is_some()
+        );
     }
 
     #[test]

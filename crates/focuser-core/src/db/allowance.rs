@@ -1,10 +1,27 @@
 use chrono::{DateTime, Local, Utc};
 use focuser_common::allowance::{Allowance, AllowanceMatch, AllowanceStatus};
 use focuser_common::error::{FocuserError, Result};
-use focuser_common::types::EntityId;
-use rusqlite::{Connection, OptionalExtension, params};
+use focuser_common::types::{EntityId, Lock};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use super::Database;
+
+/// Stored with the allowance, outside its browser-facing representation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AllowanceProtection {
+    pub challenge_id: EntityId,
+    pub started_at: DateTime<Utc>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub lock: Option<Lock>,
+}
+
+impl AllowanceProtection {
+    pub fn is_active(&self) -> bool {
+        self.expires_at.is_none_or(|end| Utc::now() < end)
+    }
+}
 
 impl Database {
     pub fn create_allowance(&self, a: &Allowance) -> Result<()> {
@@ -13,8 +30,12 @@ impl Database {
     }
 
     pub fn update_allowance(&self, a: &Allowance) -> Result<()> {
-        let conn = self.conn_lock()?;
-        let rows = conn
+        let mut conn = self.conn_lock()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        ensure_unprotected(&tx, a.id)?;
+        let rows = tx
             .execute(
                 "UPDATE allowances SET
                     match_type = ?1,
@@ -39,22 +60,106 @@ impl Database {
                 a.id
             )));
         }
-        Ok(())
+        tx.commit().map_err(db_error)
     }
 
     pub fn delete_allowance(&self, id: EntityId) -> Result<()> {
-        let conn = self.conn_lock()?;
-        conn.execute(
+        let mut conn = self.conn_lock()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        ensure_unprotected(&tx, id)?;
+        if let Some(scope) = read_protection(&tx, id)? {
+            tx.execute(
+                "DELETE FROM unlock_challenges WHERE block_list_id = ?1",
+                [scope.challenge_id.to_string()],
+            )
+            .map_err(db_error)?;
+        }
+        tx.execute(
             "DELETE FROM allowance_usage WHERE allowance_id = ?1",
             params![id.to_string()],
         )
         .map_err(|e| FocuserError::Database(e.to_string()))?;
-        conn.execute(
+        tx.execute(
             "DELETE FROM allowances WHERE id = ?1",
             params![id.to_string()],
         )
         .map_err(|e| FocuserError::Database(e.to_string()))?;
-        Ok(())
+        tx.commit().map_err(db_error)
+    }
+
+    pub fn allowance_protection(&self, id: EntityId) -> Result<Option<AllowanceProtection>> {
+        let conn = self.conn_lock()?;
+        Ok(read_protection(&conn, id)?.filter(AllowanceProtection::is_active))
+    }
+
+    pub fn allowance_protections(&self) -> Result<BTreeMap<EntityId, AllowanceProtection>> {
+        let conn = self.conn_lock()?;
+        read_protections(&conn)
+    }
+
+    pub fn has_active_allowance_protection(&self) -> Result<bool> {
+        Ok(self
+            .allowance_protections()?
+            .values()
+            .any(AllowanceProtection::is_active))
+    }
+
+    pub fn protect_allowance(&self, id: EntityId, protection: &AllowanceProtection) -> Result<()> {
+        let mut conn = self.conn_lock()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        let previous = read_protection(&tx, id)?;
+        if previous
+            .as_ref()
+            .is_some_and(AllowanceProtection::is_active)
+        {
+            return Err(protected());
+        }
+        let updated = tx
+            .execute(
+                "UPDATE allowances SET protection = ?1 WHERE id = ?2 AND enabled != 0",
+                params![serde_json::to_string(protection)?, id.to_string()],
+            )
+            .map_err(db_error)?;
+        if updated == 0 {
+            return Err(FocuserError::InvalidConfig(
+                "enable the allowance before locking it".into(),
+            ));
+        }
+        if let Some(previous) = previous {
+            tx.execute(
+                "DELETE FROM unlock_challenges WHERE block_list_id = ?1",
+                [previous.challenge_id.to_string()],
+            )
+            .map_err(db_error)?;
+        }
+        tx.commit().map_err(db_error)
+    }
+
+    /// Confirm only the commitment that was verified, even if a different
+    /// process replaced the configuration between authorization and confirmation.
+    pub fn unlock_allowance(&self, id: EntityId, expected: &AllowanceProtection) -> Result<()> {
+        let mut conn = self.conn_lock()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        if !expected.is_active() || read_protection(&tx, id)?.as_ref() != Some(expected) {
+            return Err(protected());
+        }
+        tx.execute(
+            "UPDATE allowances SET protection = NULL WHERE id = ?1",
+            [id.to_string()],
+        )
+        .map_err(db_error)?;
+        tx.execute(
+            "DELETE FROM unlock_challenges WHERE block_list_id = ?1",
+            [expected.challenge_id.to_string()],
+        )
+        .map_err(db_error)?;
+        tx.commit().map_err(db_error)
     }
 
     pub fn list_allowances(&self) -> Result<Vec<Allowance>> {
@@ -127,15 +232,19 @@ impl Database {
     }
 
     pub fn reset_allowance_usage_today(&self, id: EntityId) -> Result<()> {
-        let conn = self.conn_lock()?;
+        let mut conn = self.conn_lock()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        ensure_unprotected(&tx, id)?;
         let today = Local::now().date_naive().to_string();
-        conn.execute(
+        tx.execute(
             "DELETE FROM allowance_usage
              WHERE allowance_id = ?1 AND usage_date = ?2",
             params![id.to_string(), today],
         )
         .map_err(|e| FocuserError::Database(e.to_string()))?;
-        Ok(())
+        tx.commit().map_err(db_error)
     }
 
     pub fn list_allowance_statuses(&self) -> Result<Vec<AllowanceStatus>> {
@@ -188,6 +297,66 @@ impl Database {
             .collect();
         Ok(rows)
     }
+}
+
+fn read_protection(conn: &Connection, id: EntityId) -> Result<Option<AllowanceProtection>> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT protection FROM allowances WHERE id = ?1",
+            [id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db_error)?
+        .flatten();
+    raw.map(|raw| serde_json::from_str(&raw).map_err(Into::into))
+        .transpose()
+}
+
+pub(super) fn read_protections(
+    conn: &Connection,
+) -> Result<BTreeMap<EntityId, AllowanceProtection>> {
+    let mut stmt = conn
+        .prepare("SELECT id, protection FROM allowances WHERE protection IS NOT NULL")
+        .map_err(db_error)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(db_error)?;
+    rows.map(|row| {
+        let (id, raw) = row.map_err(db_error)?;
+        let id = id
+            .parse()
+            .map_err(|error: uuid::Error| FocuserError::Database(error.to_string()))?;
+        Ok((id, serde_json::from_str(&raw)?))
+    })
+    .collect()
+}
+
+pub(super) fn ensure_no_active_protection(conn: &Connection) -> Result<()> {
+    if read_protections(conn)?
+        .values()
+        .any(AllowanceProtection::is_active)
+    {
+        return Err(protected());
+    }
+    Ok(())
+}
+
+fn ensure_unprotected(conn: &Connection, id: EntityId) -> Result<()> {
+    if read_protection(conn, id)?.is_some_and(|scope| scope.is_active()) {
+        return Err(protected());
+    }
+    Ok(())
+}
+
+fn protected() -> FocuserError {
+    FocuserError::ProtectionActive("daily allowance is protected".into())
+}
+
+fn db_error(error: rusqlite::Error) -> FocuserError {
+    FocuserError::Database(error.to_string())
 }
 
 pub(super) fn insert_allowance(conn: &Connection, a: &Allowance) -> Result<()> {

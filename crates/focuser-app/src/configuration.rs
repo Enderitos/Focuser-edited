@@ -10,7 +10,10 @@ use focuser_common::{
     error::{FocuserError, Result},
     types::{AppMatchType, BlockList, EntityId, ExceptionType, Lock, WebsiteMatchType, new_id},
 };
-use focuser_core::{Database, db::Configuration};
+use focuser_core::{
+    Database,
+    db::{AllowanceProtection, Configuration},
+};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -20,7 +23,7 @@ use super::{
 };
 use crate::error::{CommandError, CommandOutcome};
 
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 const PREFERENCES: &[&str] = &[
     SETTING_CLOSE_BROWSERS,
     SETTING_GRACE_PERIOD,
@@ -41,6 +44,8 @@ struct Document {
     // Version 1 contained only lists. Importing it keeps current preferences
     // and individual allowances.
     allowances: Option<Vec<Allowance>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    allowance_protections: BTreeMap<EntityId, AllowanceProtection>,
     preferences: Option<BTreeMap<String, String>>,
 }
 
@@ -52,12 +57,19 @@ impl From<Configuration> for Document {
             list.manual_edit_until = None;
             list.scheduled_edit_until = None;
         }
+        let mut allowance_protections = config.allowance_protections;
+        allowance_protections.retain(|_, scope| scope.is_active());
         Self {
-            version: FORMAT,
+            version: if allowance_protections.is_empty() {
+                2
+            } else {
+                FORMAT
+            },
             app: "Focuser".into(),
             exported_at: chrono::Utc::now(),
             block_lists,
             allowances: Some(config.allowances),
+            allowance_protections,
             preferences: Some(config.preferences),
         }
     }
@@ -94,13 +106,21 @@ pub(super) fn restore(db: &Database, json: &str) -> CommandOutcome<u32> {
         &document.allowances,
         &document.preferences,
     ) {
-        (1, None, None) | (FORMAT, Some(_), Some(_)) => {}
+        (1, None, None) | (2..=FORMAT, Some(_), Some(_)) => {}
         _ => return Err(invalid("the configuration file is incomplete")),
+    }
+    if document.version < FORMAT && !document.allowance_protections.is_empty() {
+        return Err(invalid(
+            "daily allowance protection requires configuration format 3",
+        ));
     }
     validate(&mut document)?;
     db.restore_configuration(
         &document.block_lists,
-        document.allowances.as_deref(),
+        document
+            .allowances
+            .as_deref()
+            .map(|items| (items, &document.allowance_protections)),
         document.preferences.as_ref(),
         PREFERENCES,
         backup,
@@ -185,9 +205,26 @@ fn validate(document: &mut Document) -> CommandOutcome<()> {
         list.scheduled_edit_until = None;
     }
     let mut ids = HashSet::new();
+    let mut enabled_ids = HashSet::new();
     for item in document.allowances.iter().flatten() {
         unique(&mut ids, item.id, "allowance")?;
         item.validate().map_err(invalid)?;
+        if item.enabled {
+            enabled_ids.insert(item.id);
+        }
+    }
+    for (id, scope) in &mut document.allowance_protections {
+        if !enabled_ids.contains(id)
+            || scope.expires_at.is_some_and(|end| end <= scope.started_at)
+            || (scope.expires_at.is_none() && scope.lock.is_none())
+        {
+            return Err(invalid("invalid daily allowance protection"));
+        }
+        if let Some(lock) = &scope.lock {
+            validate_lock(lock)?;
+        }
+        // Challenges and pending authorization are local to the original lock.
+        scope.challenge_id = new_id();
     }
     for (key, value) in document.preferences.iter().flatten() {
         let valid = match key.as_str() {

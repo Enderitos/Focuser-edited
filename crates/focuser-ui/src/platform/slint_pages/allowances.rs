@@ -1,6 +1,6 @@
 use super::{Page, WebsitesWindow, monogram, schedule, tile_tint};
 use crate::platform::slint_backend::{Request, execute};
-use focuser_app::{Command, CommandResult};
+use focuser_app::{Command, CommandResult, command::AllowanceProtectionStatus};
 use focuser_common::{
     allowance::{AllowanceMatch, AllowanceStatus},
     types::{BlockList, EntityId},
@@ -81,8 +81,22 @@ impl Page {
         }
     }
 
+    pub(super) fn daily_protection_statuses(
+        &self,
+    ) -> anyhow::Result<Vec<AllowanceProtectionStatus>> {
+        match execute(&self.state, Command::GetAllowanceProtectionStatus)? {
+            CommandResult::AllowanceProtectionStatus(rows) => Ok(rows),
+            _ => anyhow::bail!("Unexpected allowance protection response."),
+        }
+    }
+
     fn publish_allowances(&self, view: &WebsitesWindow) -> anyhow::Result<()> {
         let rows = self.daily_allowances()?;
+        let protections: HashMap<_, _> = self
+            .daily_protection_statuses()?
+            .into_iter()
+            .map(|scope| (scope.id, scope))
+            .collect();
         let (locked, mut shared, shared_sites, shared_apps) = {
             let lists: Vec<(BlockList, bool)> = self
                 .state
@@ -158,7 +172,9 @@ impl Page {
 
         publish_rows(
             &self.allowances.rows,
-            rows.iter().map(daily_row).collect(),
+            rows.iter()
+                .map(|row| daily_row(row, protections.get(&row.allowance.id)))
+                .collect(),
             |a, b| a.id == b.id,
         );
         publish_rows(
@@ -273,7 +289,7 @@ fn limit_seconds(minutes: i32) -> anyhow::Result<u32> {
     Ok(minutes as u32 * 60)
 }
 
-fn daily_row(row: &AllowanceStatus) -> AllowanceRow {
+fn daily_row(row: &AllowanceStatus, scope: Option<&AllowanceProtectionStatus>) -> AllowanceRow {
     let allowance = &row.allowance;
     let target = allowance.target.display();
     let limit = allowance.daily_limit_secs;
@@ -286,6 +302,17 @@ fn daily_row(row: &AllowanceStatus) -> AllowanceRow {
         focused: allowance.strict_mode,
         enabled: allowance.enabled,
         spent: row.exhausted,
+        protected: scope.is_some(),
+        can_unlock: scope.is_some_and(|scope| scope.can_unlock),
+        protection_status: scope
+            .map_or_else(String::new, |scope| match scope.expires_at {
+                None => "Locked until unlocked".into(),
+                Some(end) => format!(
+                    "Locked until {}",
+                    end.with_timezone(&chrono::Local).format("%b %-d, %H:%M")
+                ),
+            })
+            .into(),
         shared_pause: row.paused_by_shared,
         usage: if row.exhausted {
             format!(

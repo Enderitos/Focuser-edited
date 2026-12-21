@@ -109,6 +109,8 @@ component ProtectionGuard inherits HorizontalLayout {
 
 export component TimedProtection inherits VerticalLayout {
     in property <bool> list-guards: true;
+    in property <bool> default-indefinite: root.list-guards;
+    in property <bool> show-cancel: root.list-guards;
     in property <string> action: "Lock";
     callback protect(int, string, string, string, bool, bool, bool);
     callback cancel;
@@ -128,7 +130,7 @@ export component TimedProtection inherits VerticalLayout {
         Copy { text: "min"; color: Theme.muted; vertical-alignment: center; }
         Rectangle { horizontal-stretch: 1; }
     }
-    until-unlocked := ProtectionGuard { label: "Until I unlock it"; checked: root.list-guards; }
+    until-unlocked := ProtectionGuard { label: "Until I unlock it"; checked: root.default-indefinite; }
     if until-unlocked.checked: Copy {
         text: "Choose a password or random text to end the lock.";
         color: Theme.muted; font-size: 12px; wrap: word-wrap;
@@ -139,7 +141,7 @@ export component TimedProtection inherits VerticalLayout {
     method := UnlockMethod {}
     HorizontalLayout {
         alignment: end; spacing: 8px;
-        if root.list-guards: ActionButton { label: "Cancel"; clicked => { root.cancel(); } }
+        if root.show-cancel: ActionButton { label: "Cancel"; clicked => { root.cancel(); } }
         ActionButton {
             primary: true;
             label: root.list-guards ? (until-unlocked.checked ? "Lock until unlocked" : "Lock for \{minutes.text} min") : root.action;

@@ -84,6 +84,19 @@ fn add_pomodoro_lock(conn: &Connection) -> Result<()> {
     .map_err(|e| FocuserError::Database(e.to_string()))
 }
 
+// The schema version is recorded separately. Retrying after an interrupted
+// migration must keep any protection already written to the new column.
+fn add_allowance_protection(conn: &Connection) -> Result<()> {
+    if conn
+        .prepare("SELECT protection FROM allowances LIMIT 0")
+        .is_ok()
+    {
+        return Ok(());
+    }
+    conn.execute_batch("ALTER TABLE allowances ADD COLUMN protection TEXT;")
+        .map_err(|error| FocuserError::Database(error.to_string()))
+}
+
 /// Run all database migrations.
 pub fn run_all(conn: &Connection) -> Result<()> {
     conn.execute_batch(
@@ -269,6 +282,10 @@ pub fn run_all(conn: &Connection) -> Result<()> {
                     END;",
             ),
         ),
+        (
+            "v11: daily allowance protection",
+            Step::Code(add_allowance_protection),
+        ),
     ];
 
     for (i, (name, step)) in migrations.iter().enumerate() {
@@ -298,6 +315,28 @@ pub fn run_all(conn: &Connection) -> Result<()> {
 mod tests {
     use super::*;
     use focuser_common::types::{WebsiteMatchType, WebsiteRule};
+
+    #[test]
+    fn allowance_protection_migration_preserves_legacy_usage_and_configuration() {
+        use crate::Database;
+        use focuser_common::allowance::{Allowance, AllowanceMatch};
+
+        let db = Database::open_in_memory().unwrap();
+        let allowance = Allowance::new(AllowanceMatch::Domain("example.com".into()), 125, true);
+        db.create_allowance(&allowance).unwrap();
+        db.increment_allowance_usage(allowance.id, 55).unwrap();
+        let conn = db.conn_lock().unwrap();
+        conn.execute_batch("ALTER TABLE allowances DROP COLUMN protection; DELETE FROM schema_version WHERE version = 11;")
+            .unwrap();
+        run_all(&conn).unwrap();
+        drop(conn);
+        let status = &db.list_allowance_statuses().unwrap()[0];
+        assert_eq!(status.allowance.id, allowance.id);
+        assert_eq!(status.allowance.target.display(), "example.com");
+        assert!(status.allowance.strict_mode);
+        assert_eq!((status.used_today_secs, status.remaining_secs), (55, 70));
+        assert!(db.allowance_protection(allowance.id).unwrap().is_none());
+    }
 
     /// Just the `block_lists` table, as it looked before migration v8 —
     /// enough to exercise [`reclassify_mistyped_website_rules`] on its own,

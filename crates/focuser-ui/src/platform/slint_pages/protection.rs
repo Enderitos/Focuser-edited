@@ -3,6 +3,7 @@ use super::{Page, WebsitesWindow, feedback, model, schedule};
 use crate::platform::slint_backend::execute;
 use focuser_app::{Command, CommandResult, command::LockSetup};
 use focuser_common::types::{BlockList, EntityId, Lock, new_id};
+use slint::Model;
 use std::time::{Duration, Instant};
 
 pub(super) fn lock_setup(
@@ -45,7 +46,8 @@ const PROMPTS: [&str; 6] = [
 ];
 
 pub(super) struct Session {
-    list_id: EntityId,
+    id: EntityId,
+    allowance: bool,
     started_at: chrono::DateTime<chrono::Utc>,
     scheduled: bool,
     stage: Stage,
@@ -154,6 +156,42 @@ impl Page {
         }
     }
 
+    pub(super) fn open_allowance_protection(&mut self, view: &WebsitesWindow, id: &str) {
+        let Ok(id) = id.parse::<EntityId>() else {
+            return;
+        };
+        if !view.get_showing_allowances() || view.get_modal_active() {
+            return;
+        }
+        let key = id.to_string();
+        let row = view
+            .get_allowance_rows()
+            .iter()
+            .find(|row| row.id.as_str() == key);
+        let Some(row) = row.filter(|row| row.enabled) else {
+            return;
+        };
+        let protection = match self.daily_protection_statuses() {
+            Ok(scopes) => scopes.into_iter().find(|scope| scope.id == id),
+            Err(error) => {
+                view.set_allowance_action_error(error.to_string().into());
+                return;
+            }
+        };
+        if protection.as_ref().is_some_and(|scope| !scope.can_unlock) {
+            self.refresh_allowances(view);
+            return;
+        }
+        self.protection_target = Some(id);
+        view.set_protection_allowance(true);
+        if let Some(scope) = protection {
+            self.begin_mindful(view, id, &row.target, scope.started_at, false);
+        } else {
+            view.set_protection_title(format!("Lock {}", row.target).into());
+            view.set_protection_dialog(1);
+        }
+    }
+
     pub(super) fn start_mindful(&mut self, view: &WebsitesWindow) {
         let Some(list) = self
             .lists
@@ -172,16 +210,29 @@ impl Page {
         else {
             return;
         };
-        view.set_protection_title(format!("Mindful Unlock · {}", list.name).into());
-        view.set_mindful_scheduled(manual.is_none());
+        let (id, name, scheduled) = (list.id, list.name.clone(), manual.is_none());
+        self.begin_mindful(view, id, &name, protection.started_at, scheduled);
+    }
+
+    fn begin_mindful(
+        &mut self,
+        view: &WebsitesWindow,
+        id: EntityId,
+        name: &str,
+        started_at: chrono::DateTime<chrono::Utc>,
+        scheduled: bool,
+    ) {
+        view.set_protection_title(format!("Mindful Unlock · {name}").into());
+        view.set_mindful_scheduled(scheduled);
         view.set_mindful_step(Stage::Before.name().into());
         view.set_protection_notice("".into());
         view.set_protection_dialog(2);
-        self.protection_target = Some(list.id);
+        self.protection_target = Some(id);
         self.mindful = Some(Session {
-            list_id: list.id,
-            started_at: protection.started_at,
-            scheduled: manual.is_none(),
+            id,
+            allowance: view.get_protection_allowance(),
+            started_at,
+            scheduled,
             stage: Stage::Before,
             before: 0,
             ticket: None,
@@ -199,7 +250,7 @@ impl Page {
         let Some(session) = self.mindful.as_mut() else {
             return;
         };
-        if self.protection_target != Some(session.list_id) {
+        if self.protection_target != Some(session.id) {
             return;
         }
         match (session.stage, action) {
@@ -253,42 +304,68 @@ impl Page {
                 view.set_protection_notice("".into());
                 session.set_stage(view, Stage::Confirm);
             }
-            (Stage::Confirm, "back") => session.set_stage(view, Stage::Duration),
+            (Stage::Confirm, "back") if !session.allowance => {
+                session.set_stage(view, Stage::Duration)
+            }
             _ => {}
         }
     }
 
     fn prepare_protection_unlock(&mut self, view: &WebsitesWindow) {
-        let Some(list) = self
-            .lists
-            .iter()
-            .find(|list| Some(list.id) == self.protection_target)
-        else {
-            return;
-        };
-        // A short commitment can end during the break. Don't ask for a
-        // password for an expired lock or switch silently to the next lock.
         let Some(session) = &self.mindful else { return };
-        let manual = list.manual_protection();
-        let started_at = manual.map(|p| p.started_at).or_else(|| {
-            list.scheduled_protection_at(chrono::Local::now())
-                .map(|p| p.started_at)
-        });
-        if session.list_id != list.id
-            || started_at != Some(session.started_at)
-            || manual.is_none() != session.scheduled
-        {
+        let request = if session.allowance {
+            let scopes = match self.daily_protection_statuses() {
+                Ok(scopes) => scopes,
+                Err(error) => {
+                    view.set_protection_notice(error.to_string().into());
+                    return;
+                }
+            };
+            scopes
+                .into_iter()
+                .find(|scope| {
+                    scope.id == session.id
+                        && scope.started_at == session.started_at
+                        && scope.can_unlock
+                })
+                .map(|scope| {
+                    scope
+                        .typing_challenge
+                        .then_some(Command::RequestAllowanceUnlockChallenge {
+                            id: session.id,
+                            started_at: session.started_at,
+                        })
+                })
+        } else {
+            self.lists
+                .iter()
+                .find(|list| list.id == session.id)
+                .and_then(|list| {
+                    let manual = list.manual_protection();
+                    let started_at = manual.map(|p| p.started_at).or_else(|| {
+                        list.scheduled_protection_at(chrono::Local::now())
+                            .map(|p| p.started_at)
+                    });
+                    if started_at != Some(session.started_at)
+                        || manual.is_none() != session.scheduled
+                    {
+                        return None;
+                    }
+                    list.effective_lock().map(|lock| {
+                        matches!(lock, Lock::RandomText { .. })
+                            .then_some(Command::RequestUnlockChallenge { list_id: list.id })
+                    })
+                })
+        };
+        let Some(request) = request else {
             view.set_protection_notice(
                 "This lock has changed or ended. Close and refresh to see current protection."
                     .into(),
             );
             return;
-        }
-        let challenge = match list.effective_lock() {
-            Some(Lock::RandomText { .. }) => match execute(
-                &self.state,
-                Command::RequestUnlockChallenge { list_id: list.id },
-            ) {
+        };
+        let challenge = match request {
+            Some(command) => match execute(&self.state, command) {
                 Ok(CommandResult::Text(challenge)) => challenge,
                 Err(error) => {
                     view.set_protection_notice(error.to_string().into());
@@ -299,8 +376,7 @@ impl Page {
                     return;
                 }
             },
-            Some(Lock::Password { .. }) => String::new(),
-            None => return,
+            None => String::new(),
         };
         if let Some(session) = self.mindful.as_mut() {
             session.set_stage(view, Stage::Verify);
@@ -328,21 +404,38 @@ impl Page {
         else {
             return;
         };
+        let allowance = view.get_protection_allowance();
         let result = (|| {
-            execute(
-                &self.state,
+            let duration_minutes = duration_minutes(duration)?;
+            let lock = lock?;
+            let command = if allowance {
+                Command::ProtectAllowance {
+                    id: list_id,
+                    duration_minutes,
+                    lock,
+                }
+            } else {
                 Command::EnableProtection {
                     list_id,
-                    duration_minutes: duration_minutes(duration)?,
+                    duration_minutes,
                     prevent_uninstall,
                     prevent_service_stop,
                     prevent_modification,
-                    lock: lock?,
-                },
-            )?;
+                    lock,
+                }
+            };
+            execute(&self.state, command)?;
             Ok(())
         })();
-        self.finish_protection(view, result, "Block list locked.");
+        self.finish_protection(
+            view,
+            result,
+            if allowance {
+                "Allowance locked."
+            } else {
+                "Block list locked."
+            },
+        );
     }
 
     pub(super) fn type_protection_challenge(&self, view: &WebsitesWindow, key: &str) {
@@ -360,7 +453,7 @@ impl Page {
             return;
         };
         let challenge = view.get_protection_challenge();
-        if self.protection_target != Some(session.list_id)
+        if self.protection_target != Some(session.id)
             || !matches!(session.stage, Stage::Verify)
             || response.is_empty()
             || (!challenge.is_empty()
@@ -369,15 +462,21 @@ impl Page {
         {
             return;
         }
-        let result = execute(
-            &self.state,
+        let command = if session.allowance {
+            Command::AuthorizeAllowanceUnlock {
+                id: session.id,
+                started_at: session.started_at,
+                response: response.into(),
+            }
+        } else {
             Command::AuthorizeProtectionUnlock {
-                list_id: session.list_id,
+                list_id: session.id,
                 scheduled: session.scheduled,
                 started_at: session.started_at,
                 response: response.into(),
-            },
-        );
+            }
+        };
+        let result = execute(&self.state, command);
         match result {
             Ok(CommandResult::Text(ticket)) => {
                 let Ok(ticket) = ticket.parse() else {
@@ -388,7 +487,14 @@ impl Page {
                 view.set_protection_notice("".into());
                 view.set_protection_response("".into());
                 view.set_protection_challenge("".into());
-                session.set_stage(view, Stage::Duration);
+                session.set_stage(
+                    view,
+                    if session.allowance {
+                        Stage::Confirm
+                    } else {
+                        Stage::Duration
+                    },
+                );
             }
             Err(error) => {
                 if !challenge.is_empty() {
@@ -411,7 +517,7 @@ impl Page {
         let Some(session) = self.mindful.as_mut() else {
             return;
         };
-        if self.protection_target != Some(session.list_id) {
+        if self.protection_target != Some(session.id) {
             return;
         }
         let minutes = match (session.stage, permanent) {
@@ -456,9 +562,14 @@ impl Page {
     ) {
         match result {
             Ok(()) => {
+                let allowance = view.get_protection_allowance();
                 self.close_protection(view);
-                feedback(view, message, false);
-                self.refresh(view);
+                if allowance {
+                    self.refresh_allowances(view);
+                } else {
+                    feedback(view, message, false);
+                    self.refresh(view);
+                }
             }
             Err(error) if view.get_protection_dialog() != 0 => {
                 view.set_protection_notice(error.to_string().into());
@@ -482,6 +593,7 @@ impl Page {
         view.set_mindful_pieces(model(Vec::new()));
         view.set_mindful_legal(model(Vec::new()));
         view.set_protection_dialog(0);
+        view.set_protection_allowance(false);
         view.set_protection_title("".into());
         view.set_protection_response("".into());
         view.set_protection_challenge("".into());

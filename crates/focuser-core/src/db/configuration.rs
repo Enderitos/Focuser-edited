@@ -6,15 +6,16 @@ use std::{
 use focuser_common::{
     allowance::Allowance,
     error::{FocuserError, Result},
-    types::BlockList,
+    types::{BlockList, EntityId},
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
-use super::{Database, allowance, insert_block_list, pomodoro};
+use super::{AllowanceProtection, Database, allowance, insert_block_list, pomodoro};
 
 pub struct Configuration {
     pub block_lists: Vec<BlockList>,
     pub allowances: Vec<Allowance>,
+    pub allowance_protections: BTreeMap<EntityId, AllowanceProtection>,
     pub preferences: BTreeMap<String, String>,
 }
 
@@ -30,7 +31,7 @@ impl Database {
     pub fn restore_configuration(
         &self,
         lists: &[BlockList],
-        allowances: Option<&[Allowance]>,
+        allowances: Option<(&[Allowance], &BTreeMap<EntityId, AllowanceProtection>)>,
         preferences: Option<&BTreeMap<String, String>>,
         keys: &[&str],
         backup: impl FnOnce(Configuration, Option<&Path>) -> Result<()>,
@@ -41,6 +42,15 @@ impl Database {
             .map_err(db_error)?;
         let existing = read_configuration(&tx, keys)?;
         ensure_replaceable(&tx, &existing.block_lists)?;
+        if existing
+            .allowance_protections
+            .values()
+            .any(AllowanceProtection::is_active)
+        {
+            return Err(FocuserError::ProtectionActive(
+                "daily allowance is protected".into(),
+            ));
+        }
         let previous: HashMap<_, _> = existing
             .block_lists
             .iter()
@@ -66,7 +76,7 @@ impl Database {
              DELETE FROM shared_allowance_occurrences WHERE block_list_id NOT IN (SELECT id FROM block_lists);",
         ).map_err(db_error)?;
 
-        if let Some(allowances) = allowances {
+        if let Some((allowances, protections)) = allowances {
             // Retain locally consumed time only for the same allowance and target.
             tx.execute_batch(
                 "CREATE TEMP TABLE restored_allowances AS SELECT id, match_type, match_value FROM allowances;
@@ -74,6 +84,13 @@ impl Database {
             ).map_err(db_error)?;
             for item in allowances {
                 allowance::insert_allowance(&tx, item)?;
+                if let Some(scope) = protections.get(&item.id) {
+                    tx.execute(
+                        "UPDATE allowances SET protection = ?1 WHERE id = ?2",
+                        params![serde_json::to_string(scope)?, item.id.to_string()],
+                    )
+                    .map_err(db_error)?;
+                }
             }
             tx.execute_batch(
                 "DELETE FROM allowance_usage WHERE allowance_id NOT IN (
@@ -149,6 +166,7 @@ fn read_configuration(conn: &Connection, keys: &[&str]) -> Result<Configuration>
     Ok(Configuration {
         block_lists,
         allowances,
+        allowance_protections: allowance::read_protections(conn)?,
         preferences,
     })
 }
@@ -194,7 +212,7 @@ mod tests {
 
         let result = db.restore_configuration(
             &[BlockList::new("Replacement")],
-            Some(&[]),
+            Some((&[], &BTreeMap::new())),
             Some(&BTreeMap::from([(
                 "preference".into(),
                 "replacement".into(),

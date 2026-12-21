@@ -228,7 +228,12 @@ pub(super) fn dispatch(
                     .block_lists()
                     .iter()
                     .any(|list| engine.is_block_list_protected(list.id));
-                let restore_locked = locked
+                let allowance_locked = engine
+                    .db()
+                    .has_active_allowance_protection()
+                    .map_err(|error| error.to_string())?;
+                let restore_locked = allowance_locked
+                    || locked
                     || engine.has_any_active_protection()
                     || engine.locked_focus_session().is_some()
                     || engine.block_lists().iter().any(|list| {
@@ -238,7 +243,11 @@ pub(super) fn dispatch(
                                 .as_ref()
                                 .is_some_and(|scope| scope.is_active())
                     });
-                (locked, engine.has_service_protection(), restore_locked)
+                (
+                    locked || allowance_locked,
+                    engine.has_service_protection(),
+                    restore_locked,
+                )
             };
             reply(SettingsStatus {
                 locked,
@@ -310,6 +319,10 @@ fn allowed(command: &Command) -> bool {
         | Command::PomodoroSkip
         | Command::PomodoroStop
         | Command::AllowanceList
+        | Command::GetAllowanceProtectionStatus
+        | Command::ProtectAllowance { .. }
+        | Command::RequestAllowanceUnlockChallenge { .. }
+        | Command::AuthorizeAllowanceUnlock { .. }
         | Command::AllowanceCreate { .. }
         | Command::AllowanceUpdate { .. }
         | Command::AllowanceDelete { .. }
