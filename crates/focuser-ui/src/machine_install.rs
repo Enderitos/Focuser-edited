@@ -156,15 +156,27 @@ fn run_native_setup(image: &std::path::Path) -> anyhow::Result<()> {
             let pid = arguments.next().context("missing resident PID")?.parse()?;
             return crate::platform::startup_recovery::verify_setup_enrollment(pid);
         }
-        Some("--native-setup-shutdown") => {
+        Some("--native-setup-shutdown" | "--native-setup-upgrade-shutdown") => {
             let pid = arguments.next().context("missing resident PID")?.parse()?;
-            return crate::platform::maintenance::request_shutdown(pid);
+            let transaction = arguments.next();
+            ensure!(
+                transaction.is_some()
+                    == (command.as_deref() == Some("--native-setup-upgrade-shutdown"))
+                    && arguments.next().is_none(),
+                "Invalid setup shutdown arguments"
+            );
+            return crate::platform::maintenance::request_shutdown(pid, transaction.as_deref());
         }
         Some("--native-setup-authorized-exit") => {
             return crate::platform::startup_recovery::verify_setup_exit();
         }
+        Some("--native-setup-upgrade-exit") => {
+            let transaction = arguments.next().context("Missing upgrade transaction")?;
+            return crate::platform::startup_recovery::verify_upgrade_exit(&transaction);
+        }
         Some("--native-setup-ready") => {
-            return crate::platform::startup_recovery::verify_setup_resident();
+            let pid = arguments.next().map(|arg| arg.parse()).transpose()?;
+            return crate::platform::startup_recovery::verify_setup_resident(pid);
         }
         Some("--native-setup-remove-hosts") => {
             ensure!(

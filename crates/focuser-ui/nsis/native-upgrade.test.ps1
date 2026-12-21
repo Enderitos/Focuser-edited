@@ -210,11 +210,18 @@ try {
     function Assert-RegisteredHosts {}
     function Get-NativeProcesses {}
     function Invoke-SetupCheck { $true }
-    function Invoke-SetupProbe($Action, $Argument, $TimeoutMs) {
+    function Invoke-SetupProbe($Action, $Argument, $TimeoutMs, $Upgrade) {
         if ($Action -ceq '--native-setup-remove-hosts') { return @{ Success = $true } }
-        if ($Action -cne '--native-setup-shutdown' -or $Argument -ne 123 -or
-            !$taskModel[$taskName].Enabled -or $taskModel[$recoveryTaskName].Enabled) {
-            throw 'Setup did not request shutdown with the original task settings.'
+        if (!$taskModel[$taskName].Enabled -or $taskModel[$recoveryTaskName].Enabled) {
+            throw 'Setup requested shutdown without the original task settings.'
+        }
+        if ($record.Schema -eq 2) {
+            if ($Action -cne '--native-setup-upgrade-shutdown' -or $Argument -cne "123 $newMarker" -or
+                $Upgrade.PriorInstance -cne $oldMarker -or $Upgrade.NextEntry.SourceSHA -cne $newSource) {
+                throw 'Setup did not bind authorization to the upgrade transaction.'
+            }
+        } elseif ($Action -cne '--native-setup-shutdown' -or $Argument -ne 123 -or $Upgrade) {
+            throw 'A repair or uninstall requested protected upgrade authorization.'
         }
         $state.ShutdownRequests++
         if ($state.RefuseShutdown) {
@@ -222,21 +229,26 @@ try {
         }
         return @{ Success = $true; Reason = '' }
     }
-    function Restore-Resident([bool] $ShouldRun) {
-        if ($state.FailRestore) { throw 'Injected finalization failure' }
+    function Restore-Resident([bool] $ShouldRun, [string] $UpgradeId, $Trial) {
+        if ($state.FailRestore -and $Trial) { throw 'Injected finalization failure' }
         $state.ResidentStarted = $ShouldRun
     }
 
     $record = [pscustomobject] @{
-        Schema = 1; Sid = $sid; Id = $newMarker; Operation = 'Install'
+        Schema = 2; Sid = $sid; Id = $newMarker; Operation = 'Install'
         Clean = $false; Baseline = $false; WasRunning = $true; ResidentPid = 123
         Tasks = $saved; PriorEntry = $iconEntry; NextEntry = New-NativeEntry $newIdentity
         Prior = [pscustomobject] (Get-Inventory $directory)
         Next = [pscustomobject] (Get-Inventory $payload)
-        UninstallCommitted = $false
+        PriorInstance = $oldMarker; InstallCommitted = $false; UninstallCommitted = $false
     }
 
     Save-SetupJournal $record
+    [IO.File]::AppendAllText($hostPath, 'tampered')
+    Assert-Rejected { Invoke-NativeReplacement $record $payload } 'Verification failed'
+    if ($state.ShutdownRequests -ne 0) { throw 'Setup requested shutdown for a changed payload.' }
+    [IO.File]::WriteAllText($hostPath, 'focuser-native.exe new')
+
     $state.RefuseShutdown = $true
     Assert-Rejected { Invoke-NativeReplacement $record $payload } 'Deep Work is locked'
     if (!$taskModel[$taskName].Enabled -or $taskModel[$recoveryTaskName].Enabled -or (Test-Path -LiteralPath $previous)) {
@@ -261,11 +273,21 @@ try {
     Save-SetupJournal $record
     Invoke-NativeReplacement $record $payload
     $state.FailRestore = $true
-    Assert-Rejected { Complete-Setup $record } 'Injected finalization failure'
-    Assert-Inventory $directory $record.Next
-    if (!(Test-Path -LiteralPath $journalFile)) { throw 'Failed finalization lost the journal.' }
+    if ((Complete-PublishedUpgrade $record) -cne 'Injected finalization failure') {
+        throw 'Expected readiness failure and automatic rollback after publication.'
+    }
+    Assert-Inventory $directory $record.Prior
+    Assert-Entry $record.PriorEntry
+    if (!$state.ResidentStarted -or (Test-Path -LiteralPath $journalFile) -or
+        (Test-Path -LiteralPath "$previous.rejected")) { throw 'Failed readiness did not restore enforcement.' }
+
     $state.FailRestore = $false
-    $null = Repair-PendingSetup
+    $state.ResidentStarted = $false
+    New-Build $payload $newSource $newMarker 'new'
+    Save-SetupJournal $record
+    Invoke-NativeReplacement $record $payload
+    if ((Get-SetupDisposition $record) -cne 'Published') { throw 'Upgrade committed before readiness verification.' }
+    if ((Repair-PendingSetup) -cne 'Committed') { throw 'The verified replacement failed to commit.' }
     Assert-Entry $record.NextEntry
     Assert-Inventory $directory $record.Next
     if (!$state.ResidentStarted -or !$taskModel[$taskName].Enabled -or $taskModel[$recoveryTaskName].Enabled) {
@@ -274,6 +296,7 @@ try {
 
     # A repair of the same build is still a separate transaction. The
     # existing installed marker must never be mistaken for this repair.
+    $record.Schema = 1
     $record.Id = '3' * 32
     $record.Prior = $record.Next
     $record.PriorEntry = $record.NextEntry

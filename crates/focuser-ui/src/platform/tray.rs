@@ -163,14 +163,14 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
             let _ = SetTimer(window, TRAY_RETRY_TIMER, 2_000, None);
         }
 
-        let api_state = Arc::clone(&state);
-        std::thread::spawn(move || api::serve(listener, api_state));
         let blocking_state = Arc::clone(&state);
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
         let blocker = std::thread::spawn(move || {
             blocker::run_blocking_loop(blocking_state, Some(worker_stop))
         });
+        let api_state = Arc::clone(&state);
+        std::thread::spawn(move || api::serve(listener, api_state));
         let foreground_state = Arc::clone(&state);
         std::thread::spawn(move || foreground_watcher::run_foreground_watcher(foreground_state));
 
@@ -183,13 +183,17 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
         stop.store(true, Ordering::Release);
         blocker.thread().unpark();
         let _ = blocker.join();
-        if let Err(error) = blocker::remove_hosts_blocks() {
+        // Leave any active hosts-file blocks in place during the handoff.
+        // The next resident reconciles them with the current rules.
+        if !matches!(result, Ok(true))
+            && let Err(error) = blocker::remove_hosts_blocks()
+        {
             tracing::warn!(%error, "Could not clean up the hosts file");
         }
         RECEIVER.store(0, Ordering::Relaxed);
         let _ = Shell_NotifyIconW(NIM_DELETE, &icon);
         let _ = DestroyWindow(window);
-        result
+        result.map(|_| ())
     }
 }
 
@@ -308,7 +312,7 @@ unsafe fn message_loop(
     countdown: &mut TrayCountdown,
     state: &Arc<AppState>,
     #[cfg_attr(not(feature = "native-slint"), allow(unused_variables))] elevated: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     #[cfg(not(feature = "native-slint"))]
     let mut dialog = None::<super::website_override::OverrideWindow>;
     #[cfg(not(feature = "native-slint"))]
@@ -355,18 +359,26 @@ unsafe fn message_loop(
                 -1 => return Err(windows::core::Error::from_win32().into()),
                 0 => {
                     super::startup_recovery::note_exit();
-                    return Ok(());
+                    return Ok(false);
                 }
                 _ => {}
             }
             match message.message {
-                super::maintenance::SHUTDOWN if message.hwnd == window && elevated => {
-                    match super::maintenance::receive_shutdown(message.wParam.0, state, || {
-                        #[cfg(feature = "native-slint")]
-                        window_process.close_for_upgrade()?;
-                        Ok(())
-                    }) {
-                        Ok(true) => return Ok(()),
+                super::maintenance::SHUTDOWN | super::maintenance::UPGRADE_SHUTDOWN
+                    if message.hwnd == window && elevated =>
+                {
+                    let upgrade = message.message == super::maintenance::UPGRADE_SHUTDOWN;
+                    match super::maintenance::receive_shutdown(
+                        message.wParam.0,
+                        upgrade,
+                        state,
+                        || {
+                            #[cfg(feature = "native-slint")]
+                            window_process.close_for_upgrade()?;
+                            Ok(())
+                        },
+                    ) {
+                        Ok(true) => return Ok(upgrade),
                         Ok(false) => {}
                         Err(error) => {
                             tracing::warn!(%error, "Ignored Focuser upgrade shutdown request")
@@ -395,7 +407,7 @@ unsafe fn message_loop(
                                 );
                             } else {
                                 super::startup_recovery::note_exit();
-                                return Ok(());
+                                return Ok(false);
                             }
                         }
                         _ => {}

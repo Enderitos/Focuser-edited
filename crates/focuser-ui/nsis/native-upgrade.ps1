@@ -278,22 +278,65 @@ function Get-NativeProcesses {
     }
 }
 
-function Invoke-SetupProbe([string] $Action, [string] $Argument, [int] $TimeoutMs = 6000) {
+function Open-UpgradeAuthorizationKey {
+    $key = $machineRegistry.OpenSubKey('SOFTWARE\FocuserMachine\Startup', $true)
+    if ($null -eq $key) { throw 'Missing protected startup configuration.' }
+    try {
+        $acl = $key.GetAccessControl()
+        $sidType = [Security.Principal.SecurityIdentifier]
+        if ($acl.GetOwner($sidType).Value -notin $setupOwners) { throw 'Unsafe startup registry owner.' }
+        foreach ($rule in $acl.GetAccessRules($true, $true, $sidType)) {
+            if ($rule.AccessControlType -eq 'Allow' -and !($rule.PropagationFlags -band 2) -and
+                ($rule.RegistryRights -band 0x500D0026) -and $rule.IdentityReference.Value -notin $setupOwners) {
+                throw 'Unsafe startup registry write permissions.'
+            }
+        }
+        return $key
+    } catch { $key.Dispose(); throw }
+}
+
+function Invoke-SetupProbe([string] $Action, [string] $Argument, [int] $TimeoutMs = 6000, $Upgrade = $null) {
     $start = [Diagnostics.ProcessStartInfo]::new($bootstrap)
     $start.Arguments = if ($Argument) { "$Action $Argument" } else { $Action }
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardError = $true
     $start.StandardErrorEncoding = [Text.Encoding]::UTF8
-    $start.RedirectStandardInput = $Action -ceq '--native-setup-shutdown'
-    $process = [Diagnostics.Process]::Start($start)
+    $start.RedirectStandardInput = $Action -cin '--native-setup-shutdown', '--native-setup-upgrade-shutdown'
+    $authorization = $null
+    $process = $null
     try {
+        if ($Upgrade) { $authorization = Open-UpgradeAuthorizationKey }
+        $process = [Diagnostics.Process]::Start($start)
         $diagnostic = $process.StandardError.ReadToEndAsync()
+        if ($authorization) {
+            # The operation lock serializes ticket issue and withdrawal. The
+            # resident also verifies the pipe peer, its process creation time,
+            # and both installation markers before accepting the ticket.
+            $created = $process.StartTime.ToFileTimeUtc()
+            $coordinator = [Diagnostics.Process]::GetCurrentProcess()
+            try {
+                $ticket = '{0}:{1}:{2}:{3}:{4}|{5}:{6}' -f $Upgrade.Id, $process.Id, $created,
+                    $Upgrade.ResidentPid, $Upgrade.PriorInstance, $PID, $coordinator.StartTime.ToFileTimeUtc()
+            } finally { $coordinator.Dispose() }
+            $authorization.SetValue('UpgradeAuthorization', $ticket, 'String')
+            $process.StandardInput.BaseStream.WriteByte(10)
+            $process.StandardInput.BaseStream.Flush()
+        }
         if (!$process.WaitForExit($TimeoutMs)) { throw "Focuser did not finish the $Action check. Close any open Focuser menus or dialogs and retry setup." }
         return @{ Success = $process.ExitCode -eq 0; Reason = $diagnostic.GetAwaiter().GetResult().Trim() }
     } finally {
-        if ($start.RedirectStandardInput) { $process.StandardInput.Close() }
-        $process.Dispose()
+        try {
+            if ($process) {
+                if ($start.RedirectStandardInput) { $process.StandardInput.Close() }
+                $process.Dispose()
+            }
+        } finally {
+            if ($authorization) {
+                try { $authorization.DeleteValue('UpgradeAuthorization', $false) }
+                finally { $authorization.Dispose() }
+            }
+        }
     }
 }
 
@@ -301,10 +344,13 @@ function Invoke-SetupCheck([string] $Action, [string] $Argument) {
     (Invoke-SetupProbe $Action $Argument).Success
 }
 
-function Restore-Resident([bool] $ShouldRun) {
+function Restore-Resident([bool] $ShouldRun, [string] $UpgradeId, $Trial) {
     if (!$ShouldRun) { return }
+    $process = $null
     if (!(Invoke-SetupCheck '--native-setup-ready')) {
-        if (Invoke-SetupCheck '--native-setup-authorized-exit') {
+        $exited = if ($UpgradeId) { Invoke-SetupCheck '--native-setup-upgrade-exit' $UpgradeId }
+            else { Invoke-SetupCheck '--native-setup-authorized-exit' }
+        if ($exited) {
             Wait-Bounded 15 {
                 (Invoke-SetupCheck '--native-setup-ready') -or
                     @(Get-NativeProcesses | Where-Object ExecutablePath -ieq $installed).Count -eq 0
@@ -314,9 +360,23 @@ function Restore-Resident([bool] $ShouldRun) {
         if (!$processes.Count) {
             # Same verified interactive account. The previous resident was
             # enrolled and elevated, or this is the normal first clean start.
-            Start-Process -FilePath $installed -ArgumentList '--recovery-consent' -WorkingDirectory $directory
+            $launchArgs = @('--recovery-consent')
+            if ($UpgradeId) { $launchArgs += '--autostart' }
+            $process = Start-Process -FilePath $installed -ArgumentList $launchArgs -WorkingDirectory $directory -PassThru
+            if ($Trial) {
+                $Trial.Process = $process
+                # Retain the process handle through any rollback.
+                $null = $process.Handle
+            }
         }
-        Wait-Bounded 20 { Invoke-SetupCheck '--native-setup-ready' } 'The protected Focuser resident did not become ready.'
+        try {
+            Wait-Bounded 20 {
+                if ($process -and $process.HasExited) { throw 'The replacement Focuser resident exited before becoming ready.' }
+                Invoke-SetupCheck '--native-setup-ready' $(if ($process) { $process.Id })
+            } 'The protected Focuser resident did not become ready.'
+        } finally {
+            if ($process -and !$Trial) { $process.Dispose() }
+        }
     }
 }
 
@@ -360,7 +420,7 @@ function Remove-CleanTasks {
     $key = $machineRegistry.OpenSubKey('SOFTWARE\FocuserMachine\Startup', $true)
     if ($null -ne $key) {
         try {
-            foreach ($name in 'RecoveryStartupAcl', 'RecoveryCheckAcl', 'RecoveryPrincipal') {
+            foreach ($name in 'RecoveryStartupAcl', 'RecoveryCheckAcl', 'RecoveryPrincipal', 'UpgradeAuthorization') {
                 $key.DeleteValue($name, $false)
             }
             $key.DeleteSubKey('RecoverySession', $false)
@@ -391,16 +451,18 @@ function Get-SetupDisposition($Record) {
         if ($Record.UninstallCommitted) { return 'Committed' }
         return 'Rollback'
     }
+    if ($Record.Schema -eq 2 -and $Record.InstallCommitted) { return 'Committed' }
     if (Get-SafeItem $directory) {
         $marker = Get-SafeItem ([IO.Path]::Combine($directory, $instanceFile))
         if ($marker -is [IO.FileInfo] -and [IO.File]::ReadAllText($marker.FullName) -ceq $Record.Id) {
+            if ($Record.Schema -eq 2) { return 'Published' }
             return 'Committed'
         }
     }
     return 'Rollback'
 }
 
-function Complete-Setup($Record) {
+function Complete-Setup($Record, $Trial) {
     if ($Record.Operation -eq 'Uninstall') {
         if (Get-SafeItem $directory) { throw 'The retired installation path is still occupied.' }
         Remove-CleanTasks
@@ -422,9 +484,17 @@ function Complete-Setup($Record) {
                 [pscustomobject] @{ Name = $name; Enabled = $true; Definition = Get-TaskDefinition $task }
             })
         }
-        Restore-TaskStates $tasks
-        Restore-Resident ($Record.WasRunning -or $Record.Clean)
-        if (!$Record.Clean) { Restore-TaskStates $tasks }
+        if ($Trial) {
+            Restore-Resident $true $Record.Id $Trial
+            Restore-TaskStates $tasks
+            $Record.InstallCommitted = $true
+            try { Save-SetupJournal $Record }
+            catch { $Record.InstallCommitted = $false; throw }
+        } else {
+            Restore-TaskStates $tasks
+            Restore-Resident ($Record.WasRunning -or $Record.Clean)
+            if (!$Record.Clean) { Restore-TaskStates $tasks }
+        }
     }
     Remove-SetupTree $previous
     [IO.File]::Delete($journalFile)
@@ -452,14 +522,45 @@ function Undo-Setup($Record) {
         # An upgrade never writes the verified machine host defaults. The
         # previous directory contains the original manifest bytes.
         Assert-RegisteredHosts
-        Restore-TaskStates $Record.Tasks
-        Restore-Resident $Record.WasRunning
+        if ($Record.Schema -eq 2) {
+            Restore-Resident $Record.WasRunning $Record.Id
+        } else {
+            Restore-TaskStates $Record.Tasks
+            Restore-Resident $Record.WasRunning
+        }
         Restore-TaskStates $Record.Tasks
         if (!$Record.WasRunning -and (Invoke-SetupCheck '--native-setup-ready')) {
             throw 'A Focuser resident started during restoration of a stopped installation.'
         }
     }
+    if ($Record.Schema -eq 2) { Remove-SetupTree "$previous.rejected" }
     [IO.File]::Delete($journalFile)
+}
+
+function Complete-PublishedUpgrade($Record) {
+    $trial = @{ Process = $null }
+    try { Complete-Setup $Record $trial }
+    catch {
+        if ($Record.InstallCommitted) { throw }
+        $failure = $_.Exception.Message
+        Suspend-NativeTasks $Record.Tasks
+        # Only stop the replacement started and held by this transaction.
+        # An unknown process at the live path must never be terminated.
+        if ($trial.Process -and !$trial.Process.HasExited) {
+            try { $trial.Process.Kill() }
+            catch { if (!$trial.Process.HasExited) { throw } }
+            if (!$trial.Process.WaitForExit(5000)) { throw 'The failed replacement did not exit.' }
+        }
+        if (@(Get-NativeProcesses).Count) { throw "Could not roll back the unverified replacement while it is in use. $failure" }
+        if ((Get-SetupDisposition $Record) -cne 'Published') { throw 'The published upgrade marker changed.' }
+        $null = Get-ProtectedDirectory $previous
+        Assert-Inventory $previous $Record.Prior
+        [IO.Directory]::Move($directory, "$previous.rejected")
+        Undo-Setup $Record
+        return $failure
+    } finally {
+        if ($trial.Process) { $trial.Process.Dispose() }
+    }
 }
 
 function Repair-PendingSetup {
@@ -469,11 +570,22 @@ function Repair-PendingSetup {
         return
     }
     $record = [IO.File]::ReadAllText($file.FullName) | ConvertFrom-Json
-    if ($record.Schema -ne 1 -or $record.Sid -cne $sid -or $record.Id -cnotmatch '\A[0-9a-f]{32}\z' -or
-        $record.Operation -cnotin 'Install', 'Uninstall') {
+    if ($record.Schema -notin 1, 2 -or $record.Sid -cne $sid -or $record.Id -cnotmatch '\A[0-9a-f]{32}\z' -or
+        $record.Operation -cnotin 'Install', 'Uninstall' -or
+        ($record.Schema -eq 2 -and ($record.Operation -cne 'Install' -or $record.Clean -or $record.Baseline))) {
         throw 'The pending transaction is unrecognized or belongs to another Windows account.'
     }
-    if ((Get-SetupDisposition $record) -eq 'Committed') {
+    $disposition = Get-SetupDisposition $record
+    if ($disposition -eq 'Published') {
+        $failure = Complete-PublishedUpgrade $record
+        if ($failure) {
+            [Console]::WriteLine("The prior installation state was restored and verified. $failure")
+            return 'RolledBack'
+        }
+        [Console]::WriteLine('Finished and verified the previously published Focuser upgrade.')
+        return 'Committed'
+    }
+    if ($disposition -eq 'Committed') {
         Complete-Setup $record
         [Console]::WriteLine('Finished and verified the previously committed Focuser transaction.')
         return 'Committed'
@@ -549,10 +661,24 @@ function Assert-NoMachineHosts {
     }
 }
 
-function Stop-NativeForReplacement($Record) {
+function Stop-NativeForReplacement($Record, [string] $Payload) {
+    $protected = $Record.Schema -eq 2
     $manual = $false
+    if ($protected) {
+        Write-Output 'Close browsers using Focuser and any Focuser CLI commands before the replacement.'
+        Wait-Bounded 90 {
+            @(Get-NativeProcesses | Where-Object ExecutablePath -ine $installed).Count -eq 0
+        } 'A browser host or other process is using the installation. Close it and retry setup.'
+        $priorMarker = Get-ProtectedFile ([IO.Path]::Combine($directory, $instanceFile))
+        if ([IO.File]::ReadAllText($priorMarker.FullName) -cne $Record.PriorInstance) {
+            throw 'The installed Focuser identity changed before shutdown.'
+        }
+        Assert-Inventory $Payload $Record.Next
+    }
     if ($Record.WasRunning) {
-        $reply = Invoke-SetupProbe '--native-setup-shutdown' $Record.ResidentPid 25000
+        $reply = if ($protected) {
+            Invoke-SetupProbe '--native-setup-upgrade-shutdown' "$($Record.ResidentPid) $($Record.Id)" 25000 $Record
+        } else { Invoke-SetupProbe '--native-setup-shutdown' $Record.ResidentPid 25000 }
         if (!$reply.Success) {
             if ($reply.Reason -cne 'Installed Focuser does not support automatic upgrade shutdown.') {
                 if (!$reply.Reason) { throw 'Focuser did not authorize shutdown. Save the setup details and retry once the resident is ready.' }
@@ -565,10 +691,13 @@ function Stop-NativeForReplacement($Record) {
     if ($manual) {
         Write-Output 'Close any Focuser window, then use Quit from the tray. If Focuser is locked, wait for its protection to end or unlock it through Focuser.'
     }
-    Write-Output 'If a browser or a Focuser CLI command is holding the installation, close it. Setup will wait up to 90 seconds.'
-    Wait-Bounded 90 { @(Get-NativeProcesses).Count -eq 0 } 'An installation process or browser host is still running. Close the Focuser window, browsers using Focuser, and Focuser CLI commands, then retry setup.'
-    if ($Record.WasRunning -and !(Invoke-SetupCheck '--native-setup-authorized-exit')) {
-        throw 'Focuser did not record an authorized exit. Start Focuser normally and retry setup.'
+    $seconds = if ($protected -and !$manual) { 8 } else { 90 }
+    Write-Output "If a browser or a Focuser CLI command is holding the installation, close it. Setup will wait up to $seconds seconds."
+    Wait-Bounded $seconds { @(Get-NativeProcesses).Count -eq 0 } 'An installation process or browser host is still running. Close the Focuser window, browsers using Focuser, and Focuser CLI commands, then retry setup.'
+    if ($Record.WasRunning) {
+        $exited = if ($protected) { Invoke-SetupCheck '--native-setup-upgrade-exit' $Record.Id }
+            else { Invoke-SetupCheck '--native-setup-authorized-exit' }
+        if (!$exited) { throw 'Focuser did not record an authorized exit. Start Focuser normally and retry setup.' }
     }
     # A refusal leaves both tasks untouched. The durable authorized exit
     # suppresses crash recovery until both verified tasks can be suspended.
@@ -599,7 +728,7 @@ function Invoke-NativeReplacement($Record, [string] $Payload) {
         Invoke-MachineStartup -PrepareDisabledTasks
     } else {
         Write-Output 'Waiting for authorized Focuser maintenance shutdown.'
-        Stop-NativeForReplacement $Record
+        Stop-NativeForReplacement $Record $Payload
         Assert-TasksQuiesced $Record.Tasks
         Assert-Entry $Record.PriorEntry
         Assert-RegisteredHosts
@@ -620,9 +749,8 @@ function Invoke-NativeReplacement($Record, [string] $Payload) {
         Assert-Entry $Record.NextEntry
         Assert-RegisteredHosts
         Assert-Inventory $Payload $Record.Next
-        # Atomic publication is the commit point. Before this move, no new
-        # binary can open the live database. Recovery never rolls it back
-        # once the journal's unique marker is at the live path.
+        # The marker distinguishes an atomic publication from an interrupted
+        # move. A protected upgrade commits only after verification.
         [IO.Directory]::Move($Payload, $directory)
     }
 }
@@ -700,6 +828,12 @@ function Invoke-NativeSetup([string] $Mode, [string] $IdentityDigest, [bool] $Re
                 [IO.File]::WriteAllText([IO.Path]::Combine($payload, $instanceFile), $record.Id)
                 $record.Next = [pscustomobject] (Get-Inventory $payload)
                 $record.NextEntry = New-NativeEntry $identity
+                if (!$record.Clean -and !$record.Baseline -and $record.PriorEntry.SourceSHA -cne $identity.sourceSha) {
+                    $record.Schema = 2
+                    $priorMarker = Get-ProtectedFile ([IO.Path]::Combine($directory, $instanceFile))
+                    $record | Add-Member NoteProperty PriorInstance ([IO.File]::ReadAllText($priorMarker.FullName))
+                    $record | Add-Member NoteProperty InstallCommitted $false
+                }
                 $action = if ($record.Clean) { 'Installing' } elseif ($record.PriorEntry.SourceSHA -ceq $identity.sourceSha) { 'Repairing' } else { 'Upgrading to' }
                 Write-Output "$action Focuser $($identity.applicationVersion) ($($identity.sourceSha))."
             }
@@ -707,7 +841,11 @@ function Invoke-NativeSetup([string] $Mode, [string] $IdentityDigest, [bool] $Re
             try {
                 Invoke-NativeReplacement $record $payload
                 Write-Output 'Verifying registration and restoring normal operation.'
-                Complete-Setup $record
+                if ($record.Schema -eq 2) {
+                    $failure = Complete-PublishedUpgrade $record
+                    if ($failure) { throw $failure }
+                }
+                else { Complete-Setup $record }
             } catch {
                 $failure = $_.Exception.Message
                 try { $recovery = Repair-PendingSetup }

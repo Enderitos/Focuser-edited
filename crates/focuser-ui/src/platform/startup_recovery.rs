@@ -52,21 +52,35 @@ struct Enrollment {
     scheduled_run: Option<u64>,
 }
 
+#[derive(Deserialize, Serialize)]
+struct UpgradeExit {
+    transaction: String,
+    coordinator: Enrollment,
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct RecoveryState {
     logon: u64,
     enrolled: Option<Enrollment>,
     authorized_exit: bool,
+    upgrade_exit: Option<UpgradeExit>,
     attempts: u8,
     missed_probes: u8,
     last_request_utc: Option<i64>,
 }
 
 impl RecoveryState {
+    fn upgrade_in_progress(&self) -> bool {
+        self.upgrade_exit
+            .as_ref()
+            .is_some_and(|exit| matches!(exit.coordinator.open_process(), Ok(Some(_))))
+    }
+
     fn enroll(&mut self, enrollment: Enrollment) {
         self.enrolled = Some(enrollment);
         self.authorized_exit = false;
+        self.upgrade_exit = None;
         self.missed_probes = 0;
     }
 
@@ -85,6 +99,7 @@ impl RecoveryState {
     fn clear(&mut self) {
         self.enrolled = None;
         self.authorized_exit = true;
+        self.upgrade_exit = None;
         self.missed_probes = 0;
     }
 
@@ -109,6 +124,7 @@ impl RecoveryState {
             return false;
         }
         self.enrolled = None;
+        self.upgrade_exit = None;
         self.missed_probes = 0;
         self.attempts += 1;
         true
@@ -497,7 +513,10 @@ fn setup_recovery_state() -> Result<RecoveryState> {
 
 fn setup_enrollment() -> Result<Enrollment> {
     let state = setup_recovery_state()?;
-    ensure!(!state.authorized_exit, "Focuser already authorized Quit");
+    ensure!(
+        !state.authorized_exit && state.upgrade_exit.is_none(),
+        "Focuser already authorized shutdown"
+    );
     let enrollment = state
         .enrolled
         .context("Missing active resident enrollment")?;
@@ -530,10 +549,33 @@ pub(crate) fn verify_setup_exit() -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn verify_setup_resident() -> Result<()> {
+pub(crate) fn verify_upgrade_exit(transaction: &str) -> Result<()> {
+    let state = setup_recovery_state()?;
+    // Older versions record a normal exit after their lock-aware check.
+    ensure!(
+        state
+            .upgrade_exit
+            .as_ref()
+            .is_some_and(|exit| exit.transaction == transaction)
+            || (state.authorized_exit && state.enrolled.is_none()),
+        "Focuser did not authorize this upgrade shutdown."
+    );
+    Ok(())
+}
+
+pub(crate) fn upgrade_ticket() -> Result<String> {
+    Key::open(HKEY_LOCAL_MACHINE, CONFIG_KEY, false)?
+        .context("Missing recovery configuration")?
+        .string(w!("UpgradeAuthorization"))
+        .context("No active in-place upgrade authorization")
+}
+
+pub(crate) fn verify_setup_resident(expected_pid: Option<u32>) -> Result<()> {
+    let enrollment = setup_enrollment()?;
     let endpoint = SocketAddrV4::new(Ipv4Addr::LOCALHOST, crate::api::API_PORT);
     ensure!(
-        status_responds(setup_enrollment()?.pid, endpoint),
+        expected_pid.is_none_or(|pid| pid == enrollment.pid)
+            && status_responds(enrollment.pid, endpoint),
         "The enrolled Focuser resident is not ready"
     );
     Ok(())
@@ -688,6 +730,48 @@ pub(super) fn record_setup_exit() -> Result<()> {
     mark_exit(true)
 }
 
+fn upgrade_coordinator((pid, created): (u32, u64)) -> Result<Enrollment> {
+    let coordinator = Enrollment {
+        pid,
+        created,
+        session: current_session()?,
+        image: focuser_common::windows_paths::system_directory()?
+            .join(r"WindowsPowerShell\v1.0\powershell.exe"),
+        scheduled_run: None,
+    };
+    ensure!(
+        coordinator.open_process()?.is_some(),
+        "The verified upgrade coordinator has exited."
+    );
+    Ok(coordinator)
+}
+
+pub(super) fn verify_upgrade_coordinator(coordinator: (u32, u64)) -> Result<()> {
+    upgrade_coordinator(coordinator).map(drop)
+}
+
+pub(super) fn record_upgrade_exit(transaction: &str, coordinator: (u32, u64)) -> Result<()> {
+    let enrollment = setup_enrollment()?;
+    ensure!(enrollment.pid == std::process::id(), "Unexpected resident");
+    let config = Key::open(HKEY_LOCAL_MACHINE, CONFIG_KEY, false)?
+        .context("Missing recovery configuration")?;
+    let key = Key::open(config.0, STATE_KEY, true)?.context("Missing recovery session")?;
+    let lock = state_lock_file()?;
+    ensure!(
+        try_lock_state(&lock)?,
+        "The Focuser recovery check is busy. Retry setup."
+    );
+    let mut state = key.state(logon_id()?)?;
+    ensure!(state.enrolled.as_ref() == Some(&enrollment) && state.upgrade_exit.is_none());
+    // Keep the enrollment so the watchdog can recover a departed resident
+    // if setup disappears before it suspends the tasks.
+    state.upgrade_exit = Some(UpgradeExit {
+        transaction: transaction.to_owned(),
+        coordinator: upgrade_coordinator(coordinator)?,
+    });
+    key.save(&state)
+}
+
 fn current_session() -> Result<u32> {
     let mut session = 0;
     // SAFETY: The output points to storage for the Windows session ID.
@@ -756,6 +840,9 @@ fn check(elevated: bool) -> Result<()> {
     {
         return Ok(());
     }
+    if state.upgrade_in_progress() {
+        return Ok(());
+    }
 
     let server = SocketAddrV4::new(Ipv4Addr::LOCALHOST, crate::api::API_PORT);
     if let Some(_process) = instance.open_process()? {
@@ -792,7 +879,8 @@ fn check(elevated: bool) -> Result<()> {
     // SAFETY: Task properties are read on the connected COM thread. A
     // documented scheduler Stop for this specific run is intentional.
     let stopped_by_scheduler = unsafe {
-        instance.scheduled_run == Some(startup.LastRunTime()?.to_bits())
+        state.upgrade_exit.is_none()
+            && instance.scheduled_run == Some(startup.LastRunTime()?.to_bits())
             && startup.LastTaskResult()? == SCHED_S_TASK_TERMINATED.0
     };
     if !stopped_by_scheduler
@@ -808,7 +896,7 @@ fn check(elevated: bool) -> Result<()> {
         return Ok(());
     }
     let mut latest = key.state(logon)?;
-    if latest.enrolled.as_ref() != Some(instance) {
+    if latest.enrolled.as_ref() != Some(instance) || latest.upgrade_in_progress() {
         return Ok(());
     }
     if stopped_by_scheduler {
@@ -823,6 +911,7 @@ fn check(elevated: bool) -> Result<()> {
         // for after that replacement later quits.
         if verified_replacement(&stream, server, instance).unwrap_or(false) {
             latest.enrolled = None;
+            latest.upgrade_exit = None;
             latest.missed_probes = 0;
             key.save(&latest)?;
         }
