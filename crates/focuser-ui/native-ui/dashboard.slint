@@ -25,7 +25,9 @@ component MetricGrid inherits HorizontalLayout {
         min-width: 0px;
         preferred-width: 1px;
         height: 112px;
-        background: index == 0 ? @linear-gradient(180deg, #2b2045, Theme.card) : Theme.card;
+        background: index == 0
+            ? @linear-gradient(180deg, Theme.desktop-acrylic ? #2b2045b8 : #2b2045, Theme.card-surface)
+            : Theme.card-surface;
         accessible-role: groupbox;
         accessible-label: metric.label + " " + metric.value;
         VerticalLayout {
@@ -381,7 +383,9 @@ export component DashboardPage inherits VerticalLayout {
             }
             Card {
                 border-color: root.dashboard-focus-running ? #493465 : Theme.border;
-                background: root.dashboard-focus-running ? @linear-gradient(180deg, #211a33, Theme.card) : Theme.card;
+                background: root.dashboard-focus-running
+                    ? @linear-gradient(180deg, Theme.desktop-acrylic ? #211a33b8 : #211a33, Theme.card-surface)
+                    : Theme.card-surface;
                 VerticalLayout {
                     padding: 16px;
                     spacing: 12px;

@@ -1,6 +1,7 @@
 import { Button as StandardButton, ComboBox as StandardComboBox, LineEdit as StandardLineEdit } from "std-widgets.slint";
 
 export global Theme {
+    in-out property <bool> desktop-acrylic;
     // Logical sizes. The window backend applies the operating system scale.
     out property <length> body-size: 16px;
     out property <length> secondary-size: 14px;
@@ -18,6 +19,7 @@ export global Theme {
     out property <color> canvas: #0b0b11;
     out property <color> sidebar: #14141c;
     out property <color> card: #14141c;
+    out property <color> card-surface: desktop-acrylic ? #21182ea6 : card;
     out property <color> border: #292934;
     out property <color> ink: #f2f2f7;
     out property <color> muted: #a9a9bd;
@@ -25,7 +27,7 @@ export global Theme {
 }
 
 export component Card inherits Rectangle {
-    background: Theme.card;
+    background: Theme.card-surface;
     border-color: Theme.border;
     border-width: 1px;
     border-radius: 14px;

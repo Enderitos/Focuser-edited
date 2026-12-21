@@ -24,7 +24,10 @@ native-tray = [
 
 native-slint = [
     "native-tray", "dep:slint", "dep:slint-build",
+    "windows/UI_ViewManagement",
+    "windows/Win32_Graphics_Dwm",
     "windows/Win32_Security_Authorization",
+    "windows/Win32_System_Power",
     "windows/Win32_System_Variant",
     "windows/Win32_UI_Controls_Dialogs",
 ]

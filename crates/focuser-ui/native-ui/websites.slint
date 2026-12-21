@@ -7,6 +7,7 @@ import { DashboardPage, DashboardStat, DashboardRank, ChartDay, ChartLine } from
 export { DashboardStat, DashboardRank, ChartDay, ChartLine }
 
 import { Theme, Card, Copy, ActionButton, Toggle, TabButton, EmptyState, Button, ComboBox, LineEdit } from "theme.slint";
+export { Theme }
 import { MindfulUnlock } from "mindful.slint";
 import { TimedProtection } from "protection.slint";
 import { OverrideSettings } from "override-settings.slint";
@@ -264,7 +265,7 @@ export component WebsitesWindow inherits Window {
     min-height: 460px;
     default-font-family: "Inter Variable";
     default-font-size: Theme.body-size;
-    background: Theme.canvas;
+    background: Theme.desktop-acrylic ? transparent : Theme.canvas;
 
     in-out property <int> page: 0;
     in-out property <int> dashboard-tab: 0;
@@ -579,7 +580,7 @@ export component WebsitesWindow inherits Window {
         height: root.height;
         Rectangle {
             width: clamp(root.width * 0.19, 164px, 224px);
-            background: Theme.sidebar;
+            background: Theme.desktop-acrylic ? #181123c4 : Theme.sidebar;
             VerticalLayout {
                 padding: 14px;
                 spacing: 3px;
@@ -633,7 +634,9 @@ export component WebsitesWindow inherits Window {
         }
         Rectangle {
             horizontal-stretch: 1;
-            background: @linear-gradient(135deg, #171326 0%, Theme.canvas 38%, #0d1218 100%);
+            background: Theme.desktop-acrylic
+                ? @linear-gradient(135deg, #1d1431b8 0%, #0b0b11a6 38%, #0d1218b0 100%)
+                : @linear-gradient(135deg, #171326 0%, Theme.canvas 38%, #0d1218 100%);
             if root.page == 2: SchedulePage {
                 lists: root.lists;
                 selected: root.selected;

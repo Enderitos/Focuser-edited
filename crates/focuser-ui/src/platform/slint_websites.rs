@@ -11,11 +11,19 @@ use slint::{
         winit::{
             event::WindowEvent,
             raw_window_handle::{HasWindowHandle, RawWindowHandle},
+            window::Window as WinitWindow,
         },
     },
 };
-use std::{cell::RefCell, sync::Arc};
+use std::{
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
+use windows::Win32::Foundation::HWND;
 
+#[path = "slint_acrylic.rs"]
+mod acrylic;
 #[path = "slint_pages.rs"]
 mod pages;
 #[path = "slint_override.rs"]
@@ -36,20 +44,25 @@ pub(super) fn open(state: Arc<Backend>, request: ViewRequest) {
     }
 }
 
+fn win32_hwnd(window: &WinitWindow) -> Option<HWND> {
+    let handle = window.window_handle().ok()?;
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return None;
+    };
+    Some(HWND(handle.hwnd.get() as *mut _))
+}
+
 fn focus(window: &slint::Window) {
     window.set_minimized(false);
     window.with_winit_window(|window| {
-        if let Ok(handle) = window.window_handle()
-            && let RawWindowHandle::Win32(handle) = handle.as_raw()
-        {
-            activate_window(windows::Win32::Foundation::HWND(handle.hwnd.get() as *mut _));
+        if let Some(hwnd) = win32_hwnd(window) {
+            activate_window(hwnd);
         }
     });
 }
 
 fn fit_initial_window(window: &slint::Window) {
     use windows::Win32::{
-        Foundation::HWND,
         Graphics::Gdi::{
             GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
         },
@@ -57,17 +70,13 @@ fn fit_initial_window(window: &slint::Window) {
     };
 
     window.with_winit_window(|window| {
-        let Ok(handle) = window.window_handle() else {
-            return;
-        };
-        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        let Some(hwnd) = win32_hwnd(window) else {
             return;
         };
         let Ok(position) = window.outer_position() else {
             return;
         };
         let size = window.outer_size();
-        let hwnd = HWND(handle.hwnd.get() as *mut _);
         let mut monitor = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -168,7 +177,16 @@ fn show_websites(state: Arc<Backend>) -> anyhow::Result<()> {
         slint::CloseRequestResponse::HideWindow
     });
     let weak = view.as_weak();
+    let backdrop_request = Rc::new(OnceCell::new());
+    let event_backdrop_request = backdrop_request.clone();
     view.window().on_winit_window_event(move |_, event| {
+        if matches!(
+            event,
+            WindowEvent::Focused(true) | WindowEvent::ThemeChanged(_)
+        ) && let Some(view) = weak.upgrade()
+        {
+            acrylic::refresh(&view, &event_backdrop_request);
+        }
         if let WindowEvent::Focused(active) = event
             && let Some(view) = weak.upgrade()
         {
@@ -182,6 +200,7 @@ fn show_websites(state: Arc<Backend>) -> anyhow::Result<()> {
         EventResult::Propagate
     });
     view.show()?;
+    acrylic::refresh(&view, &backdrop_request);
     fit_initial_window(view.window());
     focus(view.window());
     VIEW.with_borrow_mut(|slot| *slot = Some(view));
