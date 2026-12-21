@@ -287,6 +287,7 @@ mod tests {
     use crate::AppState;
     use focuser_common::types::{BlockList, IntentionalOverride, WebsiteRule};
     use focuser_core::{BlockEngine, Database};
+    use slint::Model;
     use slint::platform::{
         EventLoopProxy, Platform, WindowAdapter, WindowEvent,
         software_renderer::MinimalSoftwareWindow,
@@ -375,6 +376,15 @@ mod tests {
         );
         assert!(initial_rules == main.get_rules());
 
+        focuser_app::execute(
+            &state,
+            focuser_app::Command::AddWebsiteRule {
+                list_id: list.id,
+                rule: focuser_common::types::WebsiteMatchType::Domain("focus-refresh.test".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(initial_rules.row_count(), 2);
         refresh_on_focus(&main, &focus_state, false);
         refresh_on_focus(&main, &focus_state, true);
         refresh_on_focus(&main, &focus_state, true);
@@ -382,7 +392,8 @@ mod tests {
             panic!("expected a refresh on regained focus");
         };
         refresh();
-        assert!(initial_rules != main.get_rules());
+        assert!(initial_rules == main.get_rules());
+        assert_eq!(initial_rules.row_count(), 3);
         assert!(
             loop_events.try_recv().is_err(),
             "one refresh per focus gain"

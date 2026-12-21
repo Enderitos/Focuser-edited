@@ -139,7 +139,7 @@ impl From<&BlockList> for ListSummary {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct ListRules {
     pub websites: Vec<WebsiteRule>,
     pub exceptions: Vec<ExceptionRule>,

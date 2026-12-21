@@ -39,6 +39,8 @@ fn bind_with_clock(
         state,
         lists: Vec::new(),
         rules: ListRules::default(),
+        rules_dirty: false,
+        models: ListModels::default(),
         focus_lock: None,
         selected: None,
         query: String::new(),
@@ -65,6 +67,8 @@ fn bind_with_clock(
         }};
     }
     page.borrow().allowances.bind_model(view);
+    page.borrow().models.bind(view);
+    view.set_filter_kinds(rule_kinds(false));
     let presets = focuser_common::pomodoro::presets();
     view.set_dashboard_focus_presets(labels(
         presets
@@ -217,7 +221,7 @@ fn bind_with_clock(
                 view.set_schedule_remaining(remaining.into());
             }
         } else if page.load_list_status(&view, false) {
-            page.publish_list_rows(&view);
+            page.publish_list_rows();
         }
     });
     on!(on_open_allowance_protection, |page, view, id| {
@@ -487,19 +491,30 @@ fn bind_with_clock(
         page.select(&view, id);
     });
     on!(on_change_tab, |page, view, tab| {
+        if (page.tab == 1) != (tab == 1) {
+            view.set_filter_kinds(rule_kinds(tab == 1));
+        }
+        page.rules_dirty |= page.tab != tab || page.filter != 0;
         page.tab = tab;
         page.filter = 0;
         view.set_kind_filter(0);
         page.cancel(&view);
-        page.publish(&view);
+        page.publish_rules(&view);
     });
     on!(on_filter, |page, view, query| {
-        page.query = query.trim().to_lowercase();
-        page.publish(&view);
+        let query = query.trim().to_lowercase();
+        if page.query != query {
+            page.query = query;
+            page.rules_dirty = true;
+            page.publish_rules(&view);
+        }
     });
     on!(on_filter_kind, |page, view, index| {
-        page.filter = index;
-        page.publish(&view);
+        if page.filter != index {
+            page.filter = index;
+            page.rules_dirty = true;
+            page.publish_rules(&view);
+        }
     });
     on!(on_refresh, |page, view| {
         page.cancel(&view);
@@ -662,6 +677,23 @@ fn bind_with_clock(
     Ok(())
 }
 
+#[derive(Default)]
+struct ListModels {
+    names: Rc<VecModel<slint::SharedString>>,
+    rules: Rc<VecModel<RuleRow>>,
+    lists: Rc<VecModel<ListRow>>,
+    sorted_lists: Rc<VecModel<ListRow>>,
+}
+
+impl ListModels {
+    fn bind(&self, view: &WebsitesWindow) {
+        view.set_lists(self.names.clone().into());
+        view.set_rules(self.rules.clone().into());
+        view.set_block_lists(self.lists.clone().into());
+        view.set_sorted_block_lists(self.sorted_lists.clone().into());
+    }
+}
+
 struct Page {
     mindful: Option<protection::Session>,
     protection_target: Option<EntityId>,
@@ -669,6 +701,8 @@ struct Page {
     state: Arc<Backend>,
     lists: Vec<ListSummary>,
     rules: ListRules,
+    rules_dirty: bool,
+    models: ListModels,
     focus_lock: Option<EntityId>,
     selected: Option<EntityId>,
     query: String,
@@ -724,17 +758,38 @@ impl Page {
                 return false;
             }
         };
-        if self.selected != snapshot.selected {
-            if self.selected.is_some() {
-                self.close_protection(view);
-            }
-            self.rules = ListRules::default();
+        let selection_changed = self.selected != snapshot.selected;
+        if selection_changed && self.selected.is_some() {
+            self.close_protection(view);
         }
         self.selected = snapshot.selected;
-        self.lists = snapshot.lists;
-        if let Some(rules) = snapshot.rules {
-            self.rules = rules;
+        if self.lists.len() == snapshot.lists.len() {
+            for (index, (old, new)) in self.lists.iter().zip(&snapshot.lists).enumerate() {
+                if old.list.name != new.list.name {
+                    self.models
+                        .names
+                        .set_row_data(index, new.list.name.as_str().into());
+                }
+            }
+        } else {
+            let names = snapshot
+                .lists
+                .iter()
+                .map(|summary| summary.list.name.as_str().into())
+                .collect();
+            sync_rows(&self.models.names, names, |a, b| a == b);
         }
+        self.lists = snapshot.lists;
+        match snapshot.rules {
+            Some(rules) => self.update_rules(rules),
+            None if selection_changed => self.update_rules(ListRules::default()),
+            None => {}
+        }
+        let index = self
+            .lists
+            .iter()
+            .position(|summary| Some(summary.list.id) == self.selected);
+        view.set_selected(index.map_or(-1, |index| index as i32));
         self.focus_lock = match execute(&self.state, Command::PomodoroStatus) {
             Ok(CommandResult::PomodoroStatus(Some(status))) if status.locked_rounds_left > 0 => {
                 Some(status.block_list_id)
@@ -748,12 +803,6 @@ impl Page {
         if !self.load_list_status(view, true) {
             return;
         }
-        view.set_lists(model(
-            self.lists
-                .iter()
-                .map(|summary| summary.list.name.as_str().into())
-                .collect(),
-        ));
         let warning = match execute(&self.state, Command::GetBlockingHealth) {
             Ok(CommandResult::BlockingHealth(health)) if health.is_failing() => {
                 "Blocking is unavailable. Check the browser extension or hosts-file access."
@@ -769,7 +818,8 @@ impl Page {
             _ => "",
         };
         view.set_warning(warning.into());
-        self.publish(view);
+        self.publish_rules(view);
+        self.publish_list_rows();
         self.refresh_schedule(view);
         self.publish_override_settings(view);
         self.refresh_allowances(view);
@@ -788,10 +838,15 @@ impl Page {
             None => ListRules::default(),
         };
         self.selected = selected;
-        self.rules = rules;
+        self.update_rules(rules);
+        let index = self
+            .lists
+            .iter()
+            .position(|summary| Some(summary.list.id) == selected);
+        view.set_selected(index.map_or(-1, |index| index as i32));
         self.cancel(view);
         feedback(view, "", false);
-        self.publish(view);
+        self.publish_rules(view);
         self.refresh_schedule(view);
         self.publish_override_settings(view);
     }
@@ -863,26 +918,37 @@ impl Page {
         self.refresh(view);
     }
 
-    fn publish(&self, view: &WebsitesWindow) {
-        let selected = self
-            .lists
-            .iter()
-            .position(|summary| Some(summary.list.id) == self.selected);
-        view.set_selected(selected.map_or(-1, |index| index as i32));
+    fn update_rules(&mut self, rules: ListRules) {
+        if self.rules != rules {
+            self.rules = rules;
+            self.rules_dirty = true;
+        }
+    }
+
+    fn publish_rules(&mut self, view: &WebsitesWindow) {
         view.set_blocked_count(self.rules.websites.len() as i32);
         view.set_exception_count(self.rules.exceptions.len() as i32);
+        view.set_empty_message(
+            match self.selected {
+                None => "",
+                _ if !self.query.is_empty() || self.filter > 0 => "No rules match these filters.",
+                _ if self.tab == 1 => "This list has no exceptions.",
+                _ => "This list has no blocked websites.",
+            }
+            .into(),
+        );
+        if self.tab == 2 || !std::mem::take(&mut self.rules_dirty) {
+            return;
+        }
         let filter_kinds = if self.tab == 1 {
             &EXCEPTION_KINDS[..]
         } else {
             &WEBSITE_KINDS[..]
         };
-        view.set_filter_kinds(labels(
-            std::iter::once("All types").chain(filter_kinds.iter().copied()),
-        ));
+        let selected_kind = usize::try_from(self.filter - 1)
+            .ok()
+            .and_then(|index| filter_kinds.get(index).copied());
         let row = |id: EntityId, title: &str, kind: &str, paused| {
-            let selected_kind = usize::try_from(self.filter - 1)
-                .ok()
-                .and_then(|index| filter_kinds.get(index).copied());
             slint_commands::matches_rule(title, kind, &self.query, selected_kind).then(|| RuleRow {
                 id: id.to_string().into(),
                 title: title.into(),
@@ -924,20 +990,10 @@ impl Page {
                     .collect()
             }
         };
-        view.set_rules(model(rows));
-        view.set_empty_message(
-            match selected {
-                None => "",
-                _ if !self.query.is_empty() || self.filter > 0 => "No rules match these filters.",
-                _ if self.tab == 1 => "This list has no exceptions.",
-                _ => "This list has no blocked websites.",
-            }
-            .into(),
-        );
-        self.publish_list_rows(view);
+        sync_rows(&self.models.rules, rows, |a, b| a.id == b.id);
     }
 
-    fn publish_list_rows(&self, view: &WebsitesWindow) {
+    fn publish_list_rows(&self) {
         let rows: Vec<_> = self
             .lists
             .iter()
@@ -1026,17 +1082,72 @@ impl Page {
                 2
             }
         });
-        if !view
-            .get_sorted_block_lists()
+        sync_rows(&self.models.sorted_lists, sorted, |a, b| a.id == b.id);
+        sync_rows(&self.models.lists, rows, |a, b| a.id == b.id);
+    }
+}
+
+// Preserve existing items for content edits and single insertions/deletions.
+// A bulk replacement or reordering can reset the contents of the same model.
+fn sync_rows<T: Clone + PartialEq + 'static>(
+    model: &VecModel<T>,
+    rows: Vec<T>,
+    same_id: impl Fn(&T, &T) -> bool,
+) {
+    let old_len = model.row_count();
+    let unchanged = model
+        .iter()
+        .zip(&rows)
+        .take_while(|(old, new)| old == *new)
+        .count();
+    let prefix = unchanged
+        + model
             .iter()
-            .eq(sorted.iter().cloned())
+            .skip(unchanged)
+            .zip(&rows[unchanged..])
+            .take_while(|(old, new)| same_id(old, new))
+            .count();
+    match (old_len - prefix, rows.len() - prefix) {
+        (0, 0) => {}
+        (old, new)
+            if new == old + 1
+                && model
+                    .iter()
+                    .skip(prefix)
+                    .zip(&rows[prefix + 1..])
+                    .all(|(old, new)| same_id(&old, new)) =>
         {
-            view.set_sorted_block_lists(model(sorted));
+            model.insert(prefix, rows[prefix].clone());
         }
-        if !view.get_block_lists().iter().eq(rows.iter().cloned()) {
-            view.set_block_lists(model(rows));
+        (old, new)
+            if old == new + 1
+                && model
+                    .iter()
+                    .skip(prefix + 1)
+                    .zip(&rows[prefix..])
+                    .all(|(old, new)| same_id(&old, new)) =>
+        {
+            model.remove(prefix);
+        }
+        _ => {
+            model.set_vec(rows);
+            return;
         }
     }
+    for (index, row) in rows.into_iter().enumerate().skip(unchanged) {
+        if model.row_data(index).as_ref() != Some(&row) {
+            model.set_row_data(index, row);
+        }
+    }
+}
+
+fn rule_kinds(exceptions: bool) -> ModelRc<slint::SharedString> {
+    let kinds = if exceptions {
+        &EXCEPTION_KINDS[..]
+    } else {
+        &WEBSITE_KINDS[..]
+    };
+    labels(std::iter::once("All types").chain(kinds.iter().copied()))
 }
 
 fn feedback(view: &WebsitesWindow, message: &str, failed: bool) {
@@ -1883,6 +1994,99 @@ mod tests {
         assert!(view.get_failed());
         assert!(view.get_schedule_dirty());
         assert!(view.get_schedule_locked());
+    }
+
+    #[test]
+    fn individual_row_changes_avoid_resetting_the_model() {
+        use std::cell::Cell;
+
+        let mut rows: Vec<_> = (0..120).map(|id| (id, false)).collect();
+        let model = Rc::new(VecModel::from(rows.clone()));
+        let visits = Rc::new(Cell::new(0));
+        let count = visits.clone();
+        let observer = slint::FilterModel::new(model.clone(), move |_| {
+            count.set(count.get() + 1);
+            true
+        });
+        assert_eq!(observer.row_count(), 120);
+        assert_eq!(visits.replace(0), 120);
+        model.set_vec(rows.clone());
+        assert_eq!(visits.replace(0), 120);
+
+        let same_id = |old: &(i32, bool), new: &(i32, bool)| old.0 == new.0;
+        sync_rows(&model, rows.clone(), same_id);
+        assert_eq!(visits.get(), 0);
+
+        rows[60].1 = true;
+        sync_rows(&model, rows.clone(), same_id);
+        assert_eq!(visits.replace(0), 1);
+        assert_eq!(observer.row_data(60), Some((60, true)));
+
+        rows.insert(60, (120, false));
+        sync_rows(&model, rows.clone(), same_id);
+        assert_eq!(visits.replace(0), 1);
+        assert_eq!(observer.row_data(61), Some((60, true)));
+
+        rows.remove(61);
+        sync_rows(&model, rows.clone(), same_id);
+        assert_eq!(visits.get(), 0);
+        assert!(observer.iter().eq(rows));
+    }
+
+    #[test]
+    fn website_models_reuse_rows_and_apply_external_edits() {
+        use focuser_common::types::WebsiteRule;
+
+        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let mut list = BlockList::new("Reading");
+        list.websites.push(WebsiteRule::domain("first.test"));
+        list.websites.push(WebsiteRule::domain("last.test"));
+        db.create_block_list(&list).unwrap();
+        let state = Arc::new(AppState::new_headless(BlockEngine::new(db).unwrap()));
+        let view = WebsitesWindow::new().unwrap();
+        bind(&view, Backend::local(state.clone())).unwrap();
+        view.show().unwrap();
+        let rules = view.get_rules();
+        let names = view.get_lists();
+        let lists = view.get_block_lists();
+        let sorted_lists = view.get_sorted_block_lists();
+        let kinds = view.get_filter_kinds();
+        view.set_draft("unfinished.test".into());
+
+        view.invoke_window_activated();
+        assert!(rules == view.get_rules());
+        assert!(names == view.get_lists());
+        assert!(lists == view.get_block_lists());
+        assert!(sorted_lists == view.get_sorted_block_lists());
+        assert!(kinds == view.get_filter_kinds());
+        assert_eq!(view.get_draft(), "unfinished.test");
+
+        view.invoke_filter("last".into());
+        assert_eq!(rules.row_count(), 1);
+        assert_eq!(rules.row_data(0).unwrap().title, "last.test");
+        {
+            let engine = &mut *state.engine.lock().unwrap();
+            list.name = "Reading later".into();
+            list.websites[1].match_type = WebsiteMatchType::Domain("changed.test".into());
+            engine.db().update_block_list(&list).unwrap();
+            engine.refresh().unwrap();
+        }
+        view.invoke_window_activated();
+        assert_eq!(rules.row_count(), 0);
+        assert_eq!(names.row_data(0).unwrap(), "Reading later");
+        assert_eq!(view.get_selected(), 0);
+        view.invoke_filter("".into());
+        assert_eq!(rules.row_data(1).unwrap().title, "changed.test");
+        view.invoke_add_rule(0, "added.test".into());
+        assert_eq!(rules.row_count(), 3);
+        let first = rules.row_data(0).unwrap();
+        view.invoke_remove_rule(first.id, first.title);
+        view.invoke_confirm_pending();
+        assert_eq!(rules.row_count(), 2);
+        assert_eq!(rules.row_data(0).unwrap().title, "changed.test");
+        assert_eq!(rules.row_data(1).unwrap().title, "added.test");
+        assert!(rules == view.get_rules());
     }
 
     #[test]

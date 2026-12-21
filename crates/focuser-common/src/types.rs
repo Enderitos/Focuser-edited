@@ -374,7 +374,7 @@ impl WebsiteMatchType {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct WebsiteRule {
     pub id: EntityId,
     pub match_type: WebsiteMatchType,
@@ -472,7 +472,7 @@ impl AppRule {
 
 // ─── Exceptions ─────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum ExceptionType {
     /// Allow a specific domain even when other rules would block it
     Domain(String),
@@ -510,7 +510,7 @@ impl ExceptionType {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ExceptionRule {
     pub id: EntityId,
     pub exception_type: ExceptionType,

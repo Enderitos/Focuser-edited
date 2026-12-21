@@ -207,7 +207,9 @@ pub(super) fn matches_rule(
     selected_kind: Option<&str>,
 ) -> bool {
     selected_kind.is_none_or(|selected| selected == kind)
-        && (title.to_lowercase().contains(query) || kind.to_lowercase().contains(query))
+        && (query.is_empty()
+            || title.to_lowercase().contains(query)
+            || kind.to_lowercase().contains(query))
 }
 
 #[derive(Deserialize)]

@@ -1,6 +1,6 @@
 //! On-demand website management. All mutations use the shared command engine.
 use focuser_app::{Command, CommandResult, execute};
-use focuser_common::types::{BlockList, EntityId, WebsiteMatchType};
+use focuser_common::types::{BlockList, EntityId, WebsiteMatchType, WebsiteRule};
 use windows::{
     Win32::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
@@ -68,6 +68,7 @@ pub(super) struct WebsiteWindow {
     override_enabled: HWND,
     status: HWND,
     snapshot: Vec<BlockList>,
+    rendered_list: Option<EntityId>,
     policy: Option<PolicyWindow>,
 }
 
@@ -223,6 +224,7 @@ impl WebsiteWindow {
                     override_enabled,
                     status,
                     snapshot: Vec::new(),
+                    rendered_list: None,
                     policy: None,
                 })
             })();
@@ -310,43 +312,49 @@ impl WebsiteWindow {
     }
 
     fn reload(&mut self, state: &AppState, preferred: Option<EntityId>) {
-        self.snapshot.clear();
-        send(self.lists, CB_RESETCONTENT, 0);
-        let result = execute(state, Command::ListBlockLists);
-        let status = match result {
-            Ok(CommandResult::BlockLists(lists)) => {
-                let mut failed = false;
-                for list in lists {
-                    if append(self.lists, CB_ADDSTRING, &list.name).is_err() {
-                        failed = true;
-                        break;
-                    }
-                    self.snapshot.push(list);
-                }
-                let index =
-                    preferred.and_then(|id| self.snapshot.iter().position(|list| list.id == id));
-                send(self.lists, CB_SETCURSEL, index.unwrap_or(0));
-                if failed {
-                    String::from("Could not display every block list.")
-                } else {
-                    String::new()
-                }
-            }
-            Err(error) => error.to_string(),
-            _ => String::from("Unexpected block list response."),
+        let (mut lists, mut status) = match execute(state, Command::ListBlockLists) {
+            Ok(CommandResult::BlockLists(lists)) => (lists, String::new()),
+            Err(error) => (Vec::new(), error.to_string()),
+            _ => (Vec::new(), String::from("Unexpected block list response.")),
         };
-        self.render_list();
+        let previous = std::mem::take(&mut self.snapshot);
+        if lists.len() != previous.len()
+            || lists
+                .iter()
+                .zip(&previous)
+                .any(|(new, old)| new.name != old.name)
+        {
+            send(self.lists, CB_RESETCONTENT, 0);
+            if let Some(index) = lists
+                .iter()
+                .position(|list| append(self.lists, CB_ADDSTRING, &list.name).is_err())
+            {
+                lists.truncate(index);
+                status = String::from("Could not display every block list.");
+            }
+        }
+        self.snapshot = lists;
+        let index = preferred
+            .and_then(|id| self.snapshot.iter().position(|list| list.id == id))
+            .or_else(|| (!self.snapshot.is_empty()).then_some(0));
+        if index != selection(self.lists, CB_GETCURSEL) {
+            send(self.lists, CB_SETCURSEL, index.unwrap_or(usize::MAX));
+        }
+        self.render_list(
+            previous
+                .iter()
+                .find(|list| Some(list.id) == self.rendered_list),
+        );
         if !status.is_empty() {
             set_text(self.status, &status);
         }
     }
 
-    fn render_list(&self) {
-        send(self.rules, LB_RESETCONTENT, 0);
-
-        set_text(self.answer, "");
+    fn render_list(&mut self, previous: Option<&BlockList>) {
         set_text(self.status, "");
         let list = self.selected();
+        let selected = list.map(|list| list.id);
+        let previous = previous.filter(|old| Some(old.id) == selected);
         set_text(
             self.toggle,
             if list.is_some_and(|list| list.enabled) {
@@ -355,43 +363,61 @@ impl WebsiteWindow {
                 "Enable list"
             },
         );
-
-        {
-            let config = list.and_then(|list| list.intentional_override.as_ref());
+        let config = list.and_then(|list| list.intentional_override.as_ref());
+        if previous.is_none_or(|old| old.intentional_override.as_ref() != config) {
+            set_text(self.answer, "");
             set_text(self.question, config.map_or("", |config| &config.question));
             send(
                 self.override_enabled,
                 BM_SETCHECK,
-                if config.is_some_and(|config| config.enabled) {
-                    1
-                } else {
-                    0
-                },
+                usize::from(config.is_some_and(|config| config.enabled)),
             );
         }
-        if let Some(list) = list {
-            for rule in &list.websites {
-                let (kind, value) = match &rule.match_type {
-                    WebsiteMatchType::Domain(value) => ("Domain", value.as_str()),
-                    WebsiteMatchType::Keyword(value) => ("Keyword", value.as_str()),
-                    WebsiteMatchType::Wildcard(value) => ("Wildcard", value.as_str()),
-                    WebsiteMatchType::UrlPath(value) => ("URL path", value.as_str()),
-                    WebsiteMatchType::EntireInternet => ("Entire internet", ""),
-                };
-                let suffix = if rule.enabled { "" } else { " (disabled)" };
-                if append(
-                    self.rules,
-                    LB_ADDSTRING,
-                    &format!("{kind}: {value}{suffix}"),
-                )
-                .is_err()
-                {
-                    set_text(self.status, "Could not display every rule.");
-                    break;
-                }
-            }
+        if !self.render_rules(previous, list) {
+            set_text(self.status, "Could not display every rule.");
+        } else if let Some(list) = list {
             self.render_list_status(list);
         }
+        self.rendered_list = selected;
+    }
+
+    fn render_rules(&self, previous: Option<&BlockList>, list: Option<&BlockList>) -> bool {
+        let rules = list.map_or(&[][..], |list| list.websites.as_slice());
+        let previous = previous.filter(|old| self.rule_count_matches(old));
+        if let Some(added) = previous.and_then(|old| rules.strip_prefix(old.websites.as_slice())) {
+            // An unchanged list sends no listbox writes. Appends leave the
+            // existing selection and top index in place.
+            return added
+                .iter()
+                .all(|rule| append_rule(self.rules, rule).is_ok());
+        }
+
+        let selected = previous.and_then(|old| {
+            let index = selection(self.rules, LB_GETCURSEL)?;
+            old.websites.get(index).map(|rule| rule.id)
+        });
+        let top = previous.and_then(|old| {
+            let index = selection(self.rules, LB_GETTOPINDEX)?;
+            old.websites.get(index).map(|rule| (index, rule.id))
+        });
+        send(self.rules, LB_RESETCONTENT, 0);
+        if !rules
+            .iter()
+            .all(|rule| append_rule(self.rules, rule).is_ok())
+        {
+            return false;
+        }
+        if let Some(index) = rules.iter().position(|rule| Some(rule.id) == selected) {
+            send(self.rules, LB_SETCURSEL, index);
+        }
+        if let Some((index, id)) = top {
+            let new_top = rules
+                .iter()
+                .position(|rule| rule.id == id)
+                .unwrap_or_else(|| index.min(rules.len().saturating_sub(1)));
+            send(self.rules, LB_SETTOPINDEX, new_top);
+        }
+        true
     }
 
     fn render_list_status(&self, list: &BlockList) {
@@ -416,7 +442,7 @@ impl WebsiteWindow {
     fn apply(&mut self, state: &AppState, action: usize) -> Result<(), String> {
         let current = self.selected().map(|list| list.id);
         match action {
-            LIST => self.render_list(),
+            LIST => self.reload(state, current),
             RELOAD => self.reload(state, current),
             CREATE => {
                 let response = execute(
@@ -486,6 +512,8 @@ impl WebsiteWindow {
                 super::tray::notify_overrides_changed();
                 if action == ADD {
                     set_text(self.rule_value, "");
+                } else if action == SAVE_OVERRIDE {
+                    set_text(self.answer, "");
                 }
                 self.reload(state, Some(list_id));
             }
@@ -529,6 +557,18 @@ fn append(window: HWND, message: u32, text: &str) -> anyhow::Result<()> {
         unsafe { SendMessageW(window, message, WPARAM(0), LPARAM(wide.as_ptr() as isize)) };
     anyhow::ensure!(result.0 >= 0, "could not add a control entry");
     Ok(())
+}
+
+fn append_rule(window: HWND, rule: &WebsiteRule) -> anyhow::Result<()> {
+    let (kind, value) = match &rule.match_type {
+        WebsiteMatchType::Domain(value) => ("Domain", value.as_str()),
+        WebsiteMatchType::Keyword(value) => ("Keyword", value.as_str()),
+        WebsiteMatchType::Wildcard(value) => ("Wildcard", value.as_str()),
+        WebsiteMatchType::UrlPath(value) => ("URL path", value.as_str()),
+        WebsiteMatchType::EntireInternet => ("Entire internet", ""),
+    };
+    let suffix = if rule.enabled { "" } else { " (disabled)" };
+    append(window, LB_ADDSTRING, &format!("{kind}: {value}{suffix}"))
 }
 
 fn read_text(window: HWND) -> String {
@@ -583,6 +623,64 @@ unsafe extern "system" fn window_proc(
 mod tests {
     use super::*;
     use focuser_core::{BlockEngine, Database};
+
+    #[test]
+    fn native_website_reload_keeps_existing_controls_and_rule_position() {
+        let db = Database::open_in_memory().unwrap();
+        let mut list = BlockList::new("Focus");
+        list.websites
+            .extend((0..40).map(|i| WebsiteRule::domain(format!("site-{i}.test"))));
+        db.create_block_list(&list).unwrap();
+        let state = AppState::new_headless(BlockEngine::new(db).unwrap());
+        // SAFETY: This test creates and owns its controls on the current thread.
+        let instance = HINSTANCE(unsafe { GetModuleHandleW(None) }.unwrap().0);
+        register_for_test(instance);
+        let mut window = WebsiteWindow::open(HWND::default(), &state).unwrap();
+
+        // Item data is cleared by a control reset. Keep sentinels on both
+        // controls to verify that unchanged reloads do no repopulation.
+        unsafe {
+            SendMessageW(window.lists, CB_SETITEMDATA, WPARAM(0), LPARAM(31));
+            SendMessageW(window.rules, LB_SETITEMDATA, WPARAM(20), LPARAM(47));
+        }
+        send(window.rules, LB_SETCURSEL, 20);
+        send(window.rules, LB_SETTOPINDEX, 16);
+        assert_eq!(selection(window.rules, LB_GETTOPINDEX), Some(16));
+        set_text(window.question, "Unsaved question");
+        window.reload(&state, Some(list.id));
+        assert_eq!(send(window.lists, CB_GETITEMDATA, 0), 31);
+        assert_eq!(send(window.rules, LB_GETITEMDATA, 20), 47);
+        assert_eq!(selection(window.rules, LB_GETCURSEL), Some(20));
+        assert_eq!(selection(window.rules, LB_GETTOPINDEX), Some(16));
+        assert_eq!(read_text(window.question), "Unsaved question");
+
+        execute(
+            &state,
+            Command::AddWebsiteRule {
+                list_id: list.id,
+                rule: WebsiteMatchType::Domain("appended.test".into()),
+            },
+        )
+        .unwrap();
+        window.reload(&state, Some(list.id));
+        assert_eq!(send(window.rules, LB_GETCOUNT, 0), 41);
+        assert_eq!(send(window.rules, LB_GETITEMDATA, 20), 47);
+        assert_eq!(selection(window.rules, LB_GETTOPINDEX), Some(16));
+
+        execute(
+            &state,
+            Command::RemoveWebsiteRule {
+                list_id: list.id,
+                rule_id: list.websites[0].id,
+            },
+        )
+        .unwrap();
+        window.reload(&state, Some(list.id));
+        assert_eq!(send(window.rules, LB_GETCOUNT, 0), 40);
+        assert_eq!(selection(window.rules, LB_GETCURSEL), Some(19));
+        assert_eq!(selection(window.rules, LB_GETTOPINDEX), Some(15));
+        assert_eq!(send(window.lists, CB_GETITEMDATA, 0), 31);
+    }
 
     #[test]
     fn native_form_retains_an_existing_override_answer_when_blank() {
