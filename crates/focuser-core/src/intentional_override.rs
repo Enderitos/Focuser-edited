@@ -11,6 +11,7 @@ use focuser_common::types::{EntityId, IntentionalOverride, new_id};
 use serde::{Deserialize, Serialize};
 
 use crate::BlockEngine;
+use crate::engine::ExtensionRuleInputs;
 
 const CHALLENGE_LIFETIME: Duration = Duration::from_secs(5 * 60);
 
@@ -158,7 +159,8 @@ impl BlockEngine {
         let Some(site) = Site::parse(&request.url) else {
             return Ok(Unavailable);
         };
-        let baseline = self.compile_extension_rules_at(allowance_domains, &[], now);
+        let inputs = self.rule_inputs_at(now);
+        let baseline = inputs.compile(allowance_domains, &[]);
         let baseline_allows = baseline.scopes.is_empty() && site.allowed_by(&baseline);
         let report_status = matches!(request.action, OverrideAction::QuestionWithStatus);
         if baseline_allows && !report_status {
@@ -171,8 +173,8 @@ impl BlockEngine {
             }
         };
         let grants = self.db().active_site_grants(now.timestamp_millis())?;
-        let matching: Vec<_> = self
-            .website_scopes_at(now)
+        let matching: Vec<_> = inputs
+            .website_scopes()
             .filter(|(_, scope)| site.blocked_by(&scope.rules))
             .collect();
         let shared = matching
@@ -282,27 +284,47 @@ impl BlockEngine {
         spent_domains: &[String],
         now: DateTime<Local>,
     ) -> Result<ExtensionRuleSet> {
-        let mut rules = self.compile_extension_rules_at(allowance_domains, spent_domains, now);
-        if !self.block_lists().iter().any(|list| {
+        self.rule_inputs_with_overrides_at(now)?
+            .compile_with_overrides(allowance_domains, spent_domains)
+    }
+
+    pub(crate) fn rule_inputs_with_overrides_at(
+        &self,
+        now: DateTime<Local>,
+    ) -> Result<ExtensionRuleInputs> {
+        let mut inputs = self.rule_inputs_at(now);
+        if inputs.active_lists().any(|(list, _)| {
             list.intentional_override
                 .as_ref()
                 .is_some_and(|config| config.enabled)
-                && list.is_effectively_active_at(now)
         }) {
-            return Ok(rules);
+            inputs.grants = self.db().active_site_grants(now.timestamp_millis())?;
         }
-        let grants = self.db().active_site_grants(now.timestamp_millis())?;
+        Ok(inputs)
+    }
+}
+
+impl ExtensionRuleInputs {
+    pub(crate) fn compile_with_overrides(
+        &self,
+        allowance_domains: &[String],
+        spent_domains: &[String],
+    ) -> Result<ExtensionRuleSet> {
+        let mut rules = self.compile(allowance_domains, spent_domains);
+        let grants = &self.grants;
         if grants.is_empty() {
             return Ok(rules);
         }
         let flat = rules.scopes.is_empty();
         let mut changed = false;
-        let mut scopes = Vec::new();
-        for (list, mut scope) in self.website_scopes_at(now) {
-            // Preserve the legacy flat exceptions for unrelated traffic when
-            // scopes were previously absent. Leave shared allowance behavior
-            // alone when the original response already had scopes.
+        // Shared allowances already produced one scope per active list,
+        // followed by a possible spent-domain scope. Only build missing scopes.
+        if flat {
+            rules.scopes = self.website_scopes().map(|(_, scope)| scope).collect();
+        }
+        for ((list, _), scope) in self.active_lists().zip(&mut rules.scopes) {
             if flat {
+                // Preserve legacy exceptions for unrelated traffic.
                 scope
                     .rules
                     .allowed_domains
@@ -327,26 +349,25 @@ impl BlockEngine {
                 scope.rules.allowed_wildcards.extend(grants.iter().cloned());
                 changed = true;
             }
-            scopes.push(scope);
         }
         if !changed {
+            if flat {
+                rules.scopes.clear();
+            }
             return Ok(rules);
         }
-        if !spent_domains.is_empty() {
+        if flat && !spent_domains.is_empty() {
             let mut spent = ExtensionRuleSet::empty();
-            if flat {
-                spent.allowed_domains.clone_from(&rules.allowed_domains);
-                spent.allowed_url_paths.clone_from(&rules.allowed_url_paths);
-                spent.allowed_wildcards.clone_from(&rules.allowed_wildcards);
-            }
+            spent.allowed_domains.clone_from(&rules.allowed_domains);
+            spent.allowed_url_paths.clone_from(&rules.allowed_url_paths);
+            spent.allowed_wildcards.clone_from(&rules.allowed_wildcards);
             spent.blocked_domains = spent_domains.to_vec();
-            scopes.push(ExtensionListScope {
+            rules.scopes.push(ExtensionListScope {
                 rules: spent,
                 shared_permits: None,
                 scheduled: true,
             });
         }
-        rules.scopes = scopes;
         // The HTTP body and ETag change with the scopes. The legacy version
         // changes too, without putting timestamps or secrets on the wire.
         use std::hash::{DefaultHasher, Hash, Hasher};
@@ -638,6 +659,77 @@ mod tests {
                     .is_empty()
             );
         }
+    }
+
+    #[test]
+    fn browser_inputs_track_grants_expiry_and_revocation_without_releasing_other_lists() {
+        use chrono::{Datelike, NaiveTime, TimeZone};
+        use focuser_common::types::{Schedule, TimeSlot};
+        let db = Database::open_in_memory().unwrap();
+        let list = configured_list(&db);
+        let mut other = BlockList::new("Independent");
+        other.websites.push(WebsiteRule::domain("example.com"));
+        db.create_block_list(&other).unwrap();
+        let now = Local.with_ymd_and_hms(2026, 9, 28, 12, 0, 0).unwrap();
+        let mut shared = BlockList::new("Shared");
+        shared.websites.push(WebsiteRule::domain("separate.test"));
+        shared.schedule = Some(Schedule {
+            id: shared.id,
+            name: "Monday".into(),
+            enabled: true,
+            time_slots: vec![TimeSlot::new(now.weekday(), NaiveTime::MIN, NaiveTime::MIN)],
+        });
+        shared.shared_allowance =
+            Some(focuser_common::allowance::SharedAllowanceConfig { minutes: 1 });
+        db.create_block_list(&shared).unwrap();
+        let engine = BlockEngine::new(db).unwrap();
+        let expires = now + chrono::Duration::minutes(1);
+        let poll = |at| engine.browser_rule_inputs_at(at, true).unwrap();
+        let before = poll(now);
+        assert!(
+            engine
+                .db()
+                .save_site_grant(
+                    list.id,
+                    list.intentional_override.as_ref().unwrap(),
+                    "example.com",
+                    expires.timestamp_millis(),
+                    now.timestamp_millis()
+                )
+                .unwrap()
+        );
+        let granted = poll(expires - chrono::Duration::milliseconds(1));
+        assert!(granted != before && granted == poll(now));
+        let rules = granted.browser_rules().unwrap();
+        let site = Site::parse(URL).unwrap();
+        assert_eq!(rules.scopes.len(), 3);
+        assert!(rules.scopes.iter().any(|s| s.shared_permits == Some(true)));
+        assert_eq!(
+            rules
+                .scopes
+                .iter()
+                .filter(|s| site.blocked_by(&s.rules))
+                .count(),
+            1
+        );
+        assert!(poll(expires) == before);
+        assert_eq!(
+            before
+                .browser_rules()
+                .unwrap()
+                .scopes
+                .iter()
+                .filter(|s| site.blocked_by(&s.rules))
+                .count(),
+            2
+        );
+        engine
+            .db()
+            .conn_lock()
+            .unwrap()
+            .execute("DELETE FROM intentional_overrides", [])
+            .unwrap();
+        assert!(poll(now) == before);
     }
 
     #[test]

@@ -162,6 +162,25 @@ impl Database {
         tx.commit().map_err(db_error)
     }
 
+    /// Read both sides of the daily limit in one statement. Another process
+    /// may spend or reset a budget without updating this process's tracker.
+    pub(crate) fn domain_budgets(&self, day: chrono::NaiveDate) -> Result<Vec<(String, bool)>> {
+        let conn = self.conn_lock()?;
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT a.match_value, COALESCE(u.used_secs, 0) >= a.daily_limit_secs
+                 FROM allowances a LEFT JOIN allowance_usage u
+                   ON u.allowance_id = a.id AND u.usage_date = ?1
+                 WHERE a.enabled != 0 AND a.match_type = 'domain'
+                 ORDER BY a.created_at",
+            )
+            .map_err(db_error)?;
+        stmt.query_map([day.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(db_error)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(db_error)
+    }
+
     pub fn list_allowances(&self) -> Result<Vec<Allowance>> {
         let conn = self.conn_lock()?;
         let mut stmt = conn

@@ -1,8 +1,10 @@
+use chrono::{DateTime, Local, Utc};
 use focuser_common::error::Result;
 use focuser_common::extension::ExtensionRuleSet;
 use focuser_common::host::{hosts_entries, name_patterns, website_wildcard_for_matching};
 use focuser_common::ipc::ProtectionInfo;
 use focuser_common::types::{BlockList, EntityId, ExceptionType, WebsiteMatchType};
+use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{debug, info, warn};
 
@@ -18,6 +20,29 @@ pub struct BlockEngine {
     cached_lists: Arc<[BlockList]>,
     /// The list of a focus session that is locked, and its rounds to go.
     locked_session: Option<(EntityId, u32)>,
+}
+
+/// Inputs to the browser projection. Keep the Stage 1 snapshot alive so its
+/// identity cannot be reused while a response still references it.
+pub struct ExtensionRuleInputs {
+    lists: Arc<[BlockList]>,
+    // Index in the snapshot and the current shared allowance decision.
+    active: Vec<(usize, Option<bool>)>,
+    pub locked: bool,
+    pub(crate) grants: HashMap<String, Vec<String>>,
+    daily: Vec<(String, bool)>,
+    exemptions_enabled: bool,
+}
+
+impl PartialEq for ExtensionRuleInputs {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.lists, &other.lists)
+            && self.active == other.active
+            && self.locked == other.locked
+            && self.grants == other.grants
+            && self.daily == other.daily
+            && self.exemptions_enabled == other.exemptions_enabled
+    }
 }
 
 impl BlockEngine {
@@ -179,18 +204,106 @@ impl BlockEngine {
         spent_domains: &[String],
         now: chrono::DateTime<chrono::Local>,
     ) -> ExtensionRuleSet {
-        let mut rules = ExtensionRuleSet::empty();
-        rules.locked = self.locked_session.is_some()
-            || self
-                .cached_lists
-                .iter()
-                .any(|l| l.is_modification_protected());
+        self.rule_inputs_at(now)
+            .compile(extra_allowed_domains, spent_domains)
+    }
 
-        for list in self.cached_lists.iter() {
-            if !list.is_effectively_active_at(now) {
-                continue;
+    pub(crate) fn rule_inputs_at(&self, now: DateTime<Local>) -> ExtensionRuleInputs {
+        let active = self
+            .cached_lists
+            .iter()
+            .enumerate()
+            .filter(|(_, list)| list.is_effectively_active_at(now))
+            .map(|(index, list)| {
+                let permits = crate::shared_allowance::occurrence(list, now)
+                    .map(|_| self.db.shared_permits_at(list, now));
+                (index, permits)
+            })
+            .collect();
+        let locked = self.locked_session.is_some()
+            || self.cached_lists.iter().any(|list| {
+                list.manual_protection_at(now.with_timezone(&Utc))
+                    .is_some_and(|p| p.prevent_modification)
+                    || list
+                        .scheduled_protection_at(now)
+                        .is_some_and(|p| p.prevent_modification)
+            });
+        ExtensionRuleInputs {
+            lists: Arc::clone(&self.cached_lists),
+            active,
+            locked,
+            grants: HashMap::new(),
+            daily: Vec::new(),
+            exemptions_enabled: false,
+        }
+    }
+
+    /// Evaluate time and mutable state on every poll. No timestamp or database
+    /// revision alone can represent a schedule, unlock, grant or budget.
+    pub fn browser_rule_inputs_at(
+        &self,
+        now: DateTime<Local>,
+        connected: bool,
+    ) -> Result<ExtensionRuleInputs> {
+        let mut inputs = self.rule_inputs_with_overrides_at(now)?;
+        inputs.daily = self.db.domain_budgets(now.date_naive())?;
+        inputs.exemptions_enabled = !inputs.daily.is_empty()
+            && connected
+            && !crate::allowance::is_pomodoro_work_phase(&self.db);
+        Ok(inputs)
+    }
+}
+
+impl ExtensionRuleInputs {
+    pub(crate) fn active_lists(&self) -> impl Iterator<Item = (&BlockList, Option<bool>)> {
+        self.active
+            .iter()
+            .map(|&(index, permits)| (&self.lists[index], permits))
+    }
+
+    pub fn browser_rules(&self) -> Result<ExtensionRuleSet> {
+        use crate::shared_allowance::covers;
+        use focuser_common::host::canonical_host;
+        let mut allowed = Vec::new();
+        let mut exhausted = std::collections::BTreeSet::new();
+        for (domain, spent) in &self.daily {
+            let host = canonical_host(domain);
+            if *spent {
+                exhausted.insert(host);
+            } else if self.exemptions_enabled {
+                allowed.push(host);
             }
+        }
+        // A spent duplicate wins. Scheduled hours are a hard block and an
+        // active shared budget takes over individual exhaustion.
+        allowed.retain(|host| {
+            // Match BlockList::should_block_domain, with hours already evaluated.
+            let lower = host.to_lowercase();
+            !exhausted.contains(host)
+                && !self
+                    .active_lists()
+                    .any(|(list, _)| has_hours(list) && covers(list, Some(&lower), None, None))
+        });
+        let spent: Vec<_> = exhausted
+            .iter()
+            .flat_map(|host| hosts_entries(host))
+            .filter(|host| {
+                !self.active_lists().any(|(list, permits)| {
+                    permits.is_some() && covers(list, Some(host), None, None)
+                })
+            })
+            .collect();
+        self.compile_with_overrides(&allowed, &spent)
+    }
 
+    pub(crate) fn compile(
+        &self,
+        extra_allowed_domains: &[String],
+        spent_domains: &[String],
+    ) -> ExtensionRuleSet {
+        let mut rules = ExtensionRuleSet::empty();
+        rules.locked = self.locked;
+        for (list, _) in self.active_lists() {
             // Compile website rules by type
             for rule in &list.websites {
                 if !rule.enabled {
@@ -279,15 +392,8 @@ impl BlockEngine {
         // fields above stay as they always were, exceptions included, because an
         // extension that predates scopes reads nothing else. It keeps blocking
         // what a shared allowance would open, which is the safe side.
-        if self
-            .cached_lists
-            .iter()
-            .any(|l| crate::shared_allowance::occurrence(l, now).is_some())
-        {
-            rules.scopes = self
-                .website_scopes_at(now)
-                .map(|(_, scope)| scope)
-                .collect();
+        if self.active.iter().any(|(_, permits)| permits.is_some()) {
+            rules.scopes = self.website_scopes().map(|(_, scope)| scope).collect();
             // Scoped matching keeps each list's exceptions to that list, so the
             // allowances travel on their own instead of in the flat exceptions.
             rules.allowance_domains = extra_allowed_domains.to_vec();
@@ -329,24 +435,21 @@ impl BlockEngine {
         rules
     }
 
-    pub(crate) fn website_scopes_at(
+    pub(crate) fn website_scopes(
         &self,
-        now: chrono::DateTime<chrono::Local>,
     ) -> impl Iterator<Item = (&BlockList, focuser_common::extension::ExtensionListScope)> {
-        self.cached_lists
-            .iter()
-            .filter(move |list| list.is_effectively_active_at(now))
-            .map(move |list| {
-                let scope = focuser_common::extension::ExtensionListScope {
-                    rules: website_rules(list),
-                    shared_permits: crate::shared_allowance::occurrence(list, now)
-                        .map(|_| self.db.shared_permits_at(list, now)),
-                    scheduled: has_hours(list),
-                };
-                (list, scope)
-            })
+        self.active_lists().map(|(list, shared_permits)| {
+            let scope = focuser_common::extension::ExtensionListScope {
+                rules: website_rules(list),
+                shared_permits,
+                scheduled: has_hours(list),
+            };
+            (list, scope)
+        })
     }
+}
 
+impl BlockEngine {
     /// Check if any active rules require the browser extension to be enforced.
     pub fn has_extension_only_rules(&self) -> bool {
         self.compile_extension_rules().requires_extension()
@@ -545,6 +648,82 @@ mod tests {
         assert!(engine.block_lists().is_empty());
     }
 
+    #[test]
+    fn browser_inputs_follow_external_commits_and_local_day_in_both_directions() {
+        use chrono::TimeZone;
+        use focuser_common::allowance::{Allowance, AllowanceMatch};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rules.db");
+        let mut engine = BlockEngine::new(Database::open(&path).unwrap()).unwrap();
+        let cli = Database::open(&path).unwrap();
+        let day = Local.with_ymd_and_hms(2026, 9, 28, 12, 0, 0).unwrap();
+        let tomorrow = day + chrono::Days::new(1);
+        let mut poll = |now, connected| {
+            engine.refresh().unwrap();
+            engine.browser_rule_inputs_at(now, connected).unwrap()
+        };
+        let empty = poll(day, true);
+        let mut list = BlockList::new("External");
+        list.websites.push(WebsiteRule::domain("original.test"));
+        cli.create_block_list(&list).unwrap();
+        let created = poll(day, true);
+        assert!(created != empty);
+        list.websites[0] = WebsiteRule::domain("edited.test");
+        cli.update_block_list(&list).unwrap();
+        let edited = poll(day, true);
+        assert!(edited != created);
+        assert_eq!(
+            edited.browser_rules().unwrap().blocked_domains,
+            ["edited.test", "www.edited.test"]
+        );
+        list.enabled = false;
+        cli.update_block_list(&list).unwrap();
+        let disabled = poll(day, true);
+        assert!(disabled != edited && disabled.browser_rules().unwrap().blocked_domains.is_empty());
+        cli.delete_block_list(list.id).unwrap();
+        assert!(poll(day, true) != disabled);
+
+        let budget = Allowance::new(AllowanceMatch::Domain("metered.test".into()), 60, true);
+        cli.create_allowance(&budget).unwrap();
+        let available = poll(day, true);
+        assert!(
+            !available
+                .browser_rules()
+                .unwrap()
+                .allowed_domains
+                .is_empty()
+        );
+        assert!(
+            poll(day, false)
+                .browser_rules()
+                .unwrap()
+                .allowed_domains
+                .is_empty()
+        );
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute("INSERT INTO allowance_usage (allowance_id, usage_date, used_secs) VALUES (?1, ?2, 60)",
+            [budget.id.to_string(), day.date_naive().to_string()]).unwrap();
+        let spent = poll(day, true);
+        assert!(spent != available);
+        let rules = spent.browser_rules().unwrap();
+        assert!(rules.allowed_domains.is_empty());
+        assert_eq!(rules.blocked_domains, ["metered.test", "www.metered.test"]);
+        let reset = poll(tomorrow, true);
+        assert!(reset != spent && poll(day, true) == spent);
+        assert_eq!(
+            reset.browser_rules().unwrap().allowed_domains,
+            ["metered.test", "www.metered.test"]
+        );
+        other.execute("DELETE FROM allowance_usage", []).unwrap();
+        assert!(
+            !poll(day, true)
+                .browser_rules()
+                .unwrap()
+                .allowed_domains
+                .is_empty()
+        );
+    }
+
     fn setup_engine() -> BlockEngine {
         let db = Database::open_in_memory().unwrap();
 
@@ -663,7 +842,8 @@ mod tests {
         assert_eq!(rules.blocked_wildcards, ["*.example.test/blocked"]);
         assert_eq!(
             engine
-                .website_scopes_at(chrono::Local::now())
+                .rule_inputs_at(chrono::Local::now())
+                .website_scopes()
                 .next()
                 .unwrap()
                 .1

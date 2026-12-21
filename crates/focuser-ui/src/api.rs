@@ -13,7 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use focuser_common::extension::BrowserType;
+use focuser_common::extension::{BrowserType, ExtensionRuleSet};
+use focuser_core::engine::ExtensionRuleInputs;
 #[cfg(feature = "desktop")]
 use tracing::error;
 use tracing::{debug, info};
@@ -317,15 +318,17 @@ pub fn run_api_server(state: Arc<AppState>) {
 /// over real HTTP — the extension's half of the contract is otherwise only
 /// exercised by installing the extension and watching.
 pub fn serve(listener: TcpListener, state: Arc<AppState>) {
+    let cache = Arc::new(RulesCache::default());
     for stream in listener.incoming().flatten() {
+        let cache = Arc::clone(&cache);
         let state = Arc::clone(&state);
         std::thread::spawn(move || {
-            handle_request(stream, &state);
+            handle_request(stream, &state, &cache);
         });
     }
 }
 
-fn handle_request(mut stream: std::net::TcpStream, state: &AppState) {
+fn handle_request(mut stream: std::net::TcpStream, state: &AppState, cache: &RulesCache) {
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(5)));
 
@@ -410,25 +413,27 @@ fn handle_request(mut stream: std::net::TcpStream, state: &AppState) {
     {
         state.request_website_override_offer();
     }
-    let (status, response_body) = route(method, path, &body, state);
     let mut extra = String::new();
-    let (status, response_body) = if status.starts_with("302") {
-        // A redirect carries where it goes in place of a body.
-        extra = format!("Location: {response_body}\r\n");
-        (status, String::new())
-    } else if method == "GET" && path == "/api/rules" && status.starts_with("200") {
-        // The extension asks for this every two seconds (#57). The browser
-        // keeps the last answer and asks again with its tag, so an unchanged
-        // list costs a few bytes instead of the whole list each time.
-        let tag = content_tag(&response_body);
+    let rules;
+    let other;
+    let (status, response_body) = if method == "GET" && path == "/api/rules" {
+        rules = api_rules(state, cache, chrono::Local::now);
+        let tag = &rules.tag;
         extra = format!("ETag: {tag}\r\nCache-Control: no-cache\r\n");
         if if_none_match.as_deref() == Some(tag.as_str()) {
-            ("304 Not Modified", String::new())
+            ("304 Not Modified", "")
         } else {
-            (status, response_body)
+            ("200 OK", rules.body.as_str())
         }
     } else {
-        (status, response_body)
+        let status;
+        (status, other) = route(method, path, &body, state);
+        if status.starts_with("302") {
+            extra = format!("Location: {other}\r\n");
+            (status, "")
+        } else {
+            (status, other.as_str())
+        }
     };
     // A 304 has no body, and must not claim a length the full answer lacks.
     let content = if status.starts_with("304") {
@@ -479,7 +484,6 @@ fn route(method: &str, path: &str, body: &str, state: &AppState) -> (&'static st
     match (method, path) {
         ("GET", "/api/status") => api_status(state),
         ("GET", "/api/lists") => api_lists(state),
-        ("GET", "/api/rules") => api_rules(state),
         ("POST", "/api/add-site") => api_add_site(body, state),
         ("POST", "/api/remove-site") => api_remove_site(body, state),
         ("POST", "/api/toggle-list") => api_toggle_list(body, state),
@@ -574,20 +578,51 @@ fn api_lists(state: &AppState) -> (&'static str, String) {
     ("200 OK", serde_json::to_string(&lists).unwrap_or_default())
 }
 
-fn api_rules(state: &AppState) -> (&'static str, String) {
-    let eng = state.engine.lock().unwrap();
-    let allowance_exceptions = state.allowance_exempt_domains(&eng);
-    let spent = spent_domains(state, &eng);
-    let mut rules = eng
-        .extension_rules_with_overrides(&allowance_exceptions, &spent)
-        .unwrap_or_else(|error| {
-            tracing::warn!(%error, "Could not load website overrides");
-            eng.compile_extension_rules_with_allowances(&allowance_exceptions, &spent)
-        });
-    // `locked` only tells the extension to keep the extensions page shut, so
-    // with that turned off it is never sent.
-    rules.locked &= guards_extensions_page(eng.db());
+struct RulesResponse {
+    body: String,
+    tag: String,
+}
 
+// One entry per listener, shared across profiles. Neither the validator nor
+// any other client-provided string is retained.
+type RulesCache = Mutex<Option<(ExtensionRuleInputs, Arc<RulesResponse>)>>;
+
+fn api_rules(
+    state: &AppState,
+    cache: &RulesCache,
+    clock: impl FnOnce() -> chrono::DateTime<chrono::Local>,
+) -> Arc<RulesResponse> {
+    let mut eng = state.engine.lock().unwrap();
+    let result: focuser_common::error::Result<_> = (|| {
+        eng.refresh()?;
+        let mut inputs =
+            eng.browser_rule_inputs_at(clock(), !state.connected_browsers().is_empty())?;
+        // Only an effective lock needs the extensions-page setting.
+        if inputs.locked {
+            inputs.locked = guards_extensions_page(eng.db());
+        }
+        let mut entry = cache.lock().unwrap();
+        if let Some((previous, response)) = &*entry
+            && previous == &inputs
+        {
+            return Ok(Arc::clone(response));
+        }
+        let response = rules_response(&eng, inputs.browser_rules()?);
+        *entry = Some((inputs, Arc::clone(&response)));
+        Ok(response)
+    })();
+    result.unwrap_or_else(|error| {
+        // Never replay a cached grant on a failed read.
+        tracing::warn!(%error, "Could not load browser rule inputs");
+        let allowed = state.allowance_exempt_domains(&eng);
+        let spent = spent_domains(state, &eng);
+        let mut rules = eng.compile_extension_rules_with_allowances(&allowed, &spent);
+        rules.locked &= guards_extensions_page(eng.db());
+        rules_response(&eng, rules)
+    })
+}
+
+fn rules_response(eng: &focuser_core::BlockEngine, rules: ExtensionRuleSet) -> Arc<RulesResponse> {
     let mut domain_categories: HashMap<String, String> = HashMap::new();
     for list in eng.block_lists().iter().filter(|l| l.enabled) {
         let category = normalize_category(&list.name);
@@ -606,7 +641,11 @@ fn api_rules(state: &AppState) -> (&'static str, String) {
         );
     }
 
-    ("200 OK", response.to_string())
+    let body = response.to_string();
+    Arc::new(RulesResponse {
+        tag: content_tag(&body),
+        body,
+    })
 }
 
 fn guards_extensions_page(db: &focuser_core::db::Database) -> bool {
@@ -1497,7 +1536,10 @@ mod tests {
             ))
             .unwrap();
         });
-        let rules: serde_json::Value = serde_json::from_str(&super::api_rules(&state).1).unwrap();
+        let cache = super::RulesCache::default();
+        let rules: serde_json::Value =
+            serde_json::from_str(&super::api_rules(&state, &cache, chrono::Local::now).body)
+                .unwrap();
         assert_eq!(rules["scopes"][0]["shared_permits"], true);
         assert!(rules["allowed_domains"].as_array().unwrap().is_empty());
         assert!(
@@ -1514,7 +1556,9 @@ mod tests {
         );
         assert_eq!(result.0, "200 OK");
         assert_eq!(used_secs(&state), 0);
-        let rules: serde_json::Value = serde_json::from_str(&super::api_rules(&state).1).unwrap();
+        let rules: serde_json::Value =
+            serde_json::from_str(&super::api_rules(&state, &cache, chrono::Local::now).body)
+                .unwrap();
         assert_eq!(rules["scopes"][0]["shared_permits"], false);
         let eng = state.engine.lock().unwrap();
         assert_eq!(eng.check_domain("youtube.com"), Some("Shared"));
@@ -1884,6 +1928,133 @@ mod tests {
         })
     }
 
+    #[test]
+    fn unchanged_polls_share_one_compiled_serialized_response_until_focus_or_settings_change() {
+        use focuser_common::pomodoro::{PomodoroConfig, PomodoroSession};
+        let mut list = BlockList::new("Videos");
+        list.websites.push(WebsiteRule::domain("example.com"));
+        let state = ctx_with_extension(|db| {
+            db.create_block_list(&list).unwrap();
+            db.create_allowance(&focuser_common::allowance::Allowance::new(
+                AllowanceMatch::Domain("example.com".into()),
+                60,
+                true,
+            ))
+            .unwrap();
+        });
+        let cache = super::RulesCache::default();
+        let now = chrono::Local::now();
+        let poll =
+            |secs| super::api_rules(&state, &cache, || now + chrono::Duration::seconds(secs));
+        let first = poll(0);
+        assert_eq!(first.tag, super::content_tag(&first.body));
+        // Neither statistics writes nor below-limit ticks change the projection.
+        {
+            let eng = state.engine.lock().unwrap();
+            eng.record_blocked("example.com").unwrap();
+            let budget = eng.db().list_allowances().unwrap()[0].id;
+            eng.db().increment_allowance_usage(budget, 5).unwrap();
+        }
+        for i in 1..=10 {
+            assert!(Arc::ptr_eq(&first, &poll(2 * i)));
+        }
+        let mut session = PomodoroSession::new(list.id, PomodoroConfig::CLASSIC, true);
+        session.locked_rounds = 1;
+        state
+            .engine
+            .lock()
+            .unwrap()
+            .db()
+            .create_pomodoro_session(&session)
+            .unwrap();
+        let work = poll(22);
+        assert_ne!(first.tag, work.tag);
+        let rules: super::ExtensionRuleSet = serde_json::from_str(&work.body).unwrap();
+        assert!(rules.locked && rules.allowed_domains.is_empty());
+        state
+            .engine
+            .lock()
+            .unwrap()
+            .db()
+            .set_setting(focuser_app::execute::SETTING_GUARD_EXTENSIONS_PAGE, "false")
+            .unwrap();
+        let unguarded = poll(24);
+        assert_ne!(work.tag, unguarded.tag);
+        assert!(
+            !serde_json::from_str::<super::ExtensionRuleSet>(&unguarded.body)
+                .unwrap()
+                .locked
+        );
+        state
+            .engine
+            .lock()
+            .unwrap()
+            .db()
+            .end_pomodoro_session(session.id, chrono::Utc::now())
+            .unwrap();
+        assert_eq!(poll(26).body, first.body);
+    }
+
+    #[test]
+    fn cached_rules_follow_schedule_unlock_expiry_and_shared_budget_reset() {
+        use chrono::{Datelike, Duration, Local, NaiveTime, TimeZone};
+        use focuser_common::types::{Schedule, ScheduledProtection, TimeSlot};
+        let start = Local.with_ymd_and_hms(2026, 9, 28, 9, 0, 0).unwrap();
+        let mut list = BlockList::new("Scheduled");
+        list.websites.push(WebsiteRule::domain("example.com"));
+        list.schedule = Some(Schedule {
+            id: list.id,
+            name: "Monday".into(),
+            enabled: true,
+            time_slots: vec![TimeSlot::new(
+                start.weekday(),
+                NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
+                NaiveTime::from_hms_opt(10, 0, 0).unwrap(),
+            )],
+        });
+        list.scheduled_protection = Some(ScheduledProtection { lock: None });
+        list.scheduled_edit_until = Some((start + Duration::seconds(30)).to_utc());
+        list.shared_allowance =
+            Some(focuser_common::allowance::SharedAllowanceConfig { minutes: 1 });
+        let state = ctx_with_extension(|db| db.create_block_list(&list).unwrap());
+        let cache = super::RulesCache::default();
+        let poll = |offset| {
+            let response = super::api_rules(&state, &cache, || start + Duration::seconds(offset));
+            serde_json::from_str::<super::ExtensionRuleSet>(&response.body).unwrap()
+        };
+        assert!(poll(-1).blocked_domains.is_empty());
+        let open = poll(0);
+        assert!(!open.locked && !open.blocked_domains.is_empty());
+        assert_eq!(open.scopes[0].shared_permits, Some(true));
+        assert!(poll(30).locked);
+        assert!(
+            !poll(29).locked,
+            "a backwards clock adjustment re-evaluates the lock"
+        );
+        let tick = serde_json::from_value(serde_json::json!({
+            "hostname":"example.com","active":true,"shared_active":true,
+            "increment_secs":60,"source":"test"
+        }))
+        .unwrap();
+        assert!(
+            state
+                .engine
+                .lock()
+                .unwrap()
+                .db()
+                .ingest_shared_at(&tick, start + Duration::seconds(60))
+                .unwrap()
+        );
+        assert_eq!(poll(60).scopes[0].shared_permits, Some(false));
+        let ended = poll(3600);
+        assert!(!ended.locked && ended.blocked_domains.is_empty() && ended.scopes.is_empty());
+        let next = start + chrono::Days::new(7) + Duration::minutes(30);
+        assert_eq!(
+            poll((next - start).num_seconds()).scopes[0].shared_permits,
+            Some(true)
+        );
+    }
+
     /// The extension asks for the rules every two seconds (#57). Sending the
     /// whole list each time was gigabytes a day over loopback for big lists.
     #[test]
@@ -1905,7 +2076,19 @@ mod tests {
             "the browser must ask again each time, not reuse it unasked"
         );
 
-        let same = raw_request_with(&addr, "/api/rules", &format!("If-None-Match: {tag}\r\n"));
+        assert_eq!(raw_request(&addr, "/api/rules"), first);
+        assert_eq!(
+            raw_request_with(&addr, "/api/rules", "If-None-Match: \"stale\"\r\n"),
+            first
+        );
+        let same = raw_request_with(
+            &addr,
+            "/api/rules",
+            &format!("If-None-Match: {tag}\r\nX-Focuser-Browser: Firefox\r\n"),
+        );
+        assert!(super::get_connected_browsers(60).contains(&super::BrowserType::Firefox));
+        assert_eq!(header_value(&same, "ETag").as_ref(), Some(&tag));
+        assert_eq!(header_value(&same, "Content-Length"), None);
         assert!(same.starts_with("HTTP/1.1 304"), "{same}");
         assert_eq!(same.split("\r\n\r\n").nth(1), Some(""), "a 304 has no body");
 
