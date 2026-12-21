@@ -1,12 +1,12 @@
 import { Modal } from "modal.slint";
-import { Button, ComboBox, LineEdit, ListView, ScrollView, TextEdit } from "std-widgets.slint";
+import { ListView, ScrollView, TextEdit } from "std-widgets.slint";
 import "InterVariable.ttf";
 import { SettingsPage, SettingsValues, SettingsBrowser } from "settings.slint";
 export { SettingsValues, SettingsBrowser }
 import { DashboardPage, DashboardStat, DashboardRank, ChartDay, ChartLine } from "dashboard.slint";
 export { DashboardStat, DashboardRank, ChartDay, ChartLine }
 
-import { Theme, Card, Copy, ActionButton, Toggle, TabButton } from "theme.slint";
+import { Theme, Card, Copy, ActionButton, Toggle, TabButton, EmptyState, Button, ComboBox, LineEdit } from "theme.slint";
 import { MindfulUnlock } from "mindful.slint";
 import { TimedProtection } from "protection.slint";
 import { OverrideSettings } from "override-settings.slint";
@@ -15,67 +15,26 @@ export { ScheduleCell, ScheduleDay, ScheduleSpan }
 import { AllowancesPage, AllowanceRow, SharedAllowanceRow } from "allowances.slint";
 export { AllowanceRow, SharedAllowanceRow }
 
-component AccentButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> enabled;
-    callback clicked();
-    min-width: 128px;
-    min-height: 36px;
-    border-radius: 8px;
-    border-width: keys.has-focus ? 2px : 0px;
-    border-color: #ddd6fe;
-    background: !enabled ? #2e2642
-        : pointer.has-hover ? #9d76ff : Theme.violet;
-    accessible-role: button;
-    accessible-label: label;
-    accessible-enabled: enabled;
-    accessible-action-default => { if (enabled) { root.clicked(); } }
-    forward-focus: keys;
-    keys := FocusScope {
-        enabled: root.enabled;
-        key-pressed(event) => {
-            if (event.text == Key.Space || event.text == Key.Return) {
-                root.clicked();
-                return accept;
-            }
-            return reject;
-        }
-    }
-    pointer := TouchArea {
-        enabled: root.enabled;
-        clicked => { keys.focus(); root.clicked(); }
-    }
-    HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
-        spacing: 8px;
-        VerticalLayout {
-            width: 16px;
-            alignment: center;
-            Image { source: @image-url("plus.svg"); width: 16px; height: 16px; }
-        }
-        Copy { text: root.label; font-weight: 600; vertical-alignment: center; }
-    }
+component AccentButton inherits ActionButton {
+    primary: true;
+    icon: @image-url("plus.svg");
 }
 
 component NavItem inherits Rectangle {
     in property <string> label;
     in property <image> icon;
     in property <bool> selected;
-    in property <bool> implemented: false;
     callback navigate();
     forward-focus: navigation-keys;
-    height: 36px;
+    height: 40px;
     border-radius: 8px;
-    background: selected ? #28203d : transparent;
+    background: selected ? #28203d : nav-pointer.has-hover ? #211d2b : transparent;
     border-width: navigation-keys.has-focus ? 1px : 0px;
     border-color: Theme.violet;
     accessible-role: button;
-    accessible-label: implemented ? label : label + " (not migrated)";
-    accessible-enabled: implemented;
-    accessible-action-default => { if (implemented) { root.navigate(); } }
+    accessible-label: label;
+    accessible-action-default => { root.navigate(); }
     navigation-keys := FocusScope {
-        enabled: root.implemented;
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == Key.Space) {
                 root.navigate();
@@ -84,13 +43,13 @@ component NavItem inherits Rectangle {
             return reject;
         }
     }
-    TouchArea {
-        enabled: root.implemented;
+    nav-pointer := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
         clicked => { navigation-keys.focus(); root.navigate(); }
     }
     if selected: Rectangle {
         x: 0;
-        y: 8px;
+        y: (parent.height - self.height) / 2;
         width: 3px;
         height: 20px;
         background: Theme.violet;
@@ -104,7 +63,7 @@ component NavItem inherits Rectangle {
             alignment: center;
             Image { source: icon; width: 16px; height: 16px; colorize: selected ? #a78bfa : Theme.muted; }
         }
-        Copy { text: label; color: selected ? Theme.ink : implemented ? Theme.muted : #818192; vertical-alignment: center; }
+        Copy { text: label; color: selected ? Theme.ink : Theme.muted; vertical-alignment: center; }
     }
 }
 
@@ -292,8 +251,8 @@ export component WebsitesWindow inherits Window {
     title: "Focuser";
     preferred-width: 1100px;
     preferred-height: 720px;
-    min-width: 900px;
-    min-height: 600px;
+    min-width: 760px;
+    min-height: 460px;
     default-font-family: "Inter Variable";
     default-font-size: 14px;
     background: Theme.canvas;
@@ -425,6 +384,7 @@ export component WebsitesWindow inherits Window {
     in property <bool> schedule-can-unlock;
     in property <int> schedule-dialog;
     in property <string> schedule-notice;
+    in-out property <string> schedule-exact-text;
     in property <string> schedule-setup-length;
     in property <int> schedule-setup-method;
     in property <string> schedule-remaining;
@@ -547,6 +507,8 @@ export component WebsitesWindow inherits Window {
     callback schedule-paint-to(int);
     callback schedule-end-paint();
     callback schedule-save();
+    callback schedule-open-exact();
+    callback schedule-save-exact(string);
     callback schedule-lock-toggle();
     callback schedule-lock-setup();
     callback schedule-lock-save(int, string, string);
@@ -563,10 +525,17 @@ export component WebsitesWindow inherits Window {
     callback create-list(string);
     callback toggle-list(string);
     callback delete-list(string);
-    callback open-classic(int);
+    callback open-intentional-override();
     callback confirm-pending();
     callback cancel-pending();
     callback refresh();
+    callback window-activated();
+
+    public function create-block-list() {
+        root.list-name = "";
+        root.rename-target = "";
+        root.name-open = true;
+    }
 
     function edit-placeholder() -> string {
         if (root.tab == 1) {
@@ -595,8 +564,12 @@ export component WebsitesWindow inherits Window {
     }
 
     HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
         Rectangle {
-            width: 224px;
+            width: root.width < 960px ? 156px : 192px;
             background: Theme.sidebar;
             VerticalLayout {
                 padding: 12px;
@@ -611,7 +584,6 @@ export component WebsitesWindow inherits Window {
                 NavItem {
                     label: "Dashboard";
                     icon: @image-url("layout-dashboard.svg");
-                    implemented: true;
                     selected: root.page == 3;
                     navigate => {
                         root.cancel-pending();
@@ -621,7 +593,6 @@ export component WebsitesWindow inherits Window {
                 NavItem {
                     label: "Block Lists";
                     icon: @image-url("list-checks.svg");
-                    implemented: true;
                     selected: root.page == 1;
                     navigate => {
                         if root.page != 1 { root.block-lists-tab = 0; }
@@ -633,32 +604,20 @@ export component WebsitesWindow inherits Window {
                 NavItem {
                     label: "Websites";
                     icon: @image-url("globe.svg");
-                    implemented: true;
                     selected: root.page == 0;
                     navigate => { root.show-websites(); }
                 }
-                NavItem { label: "Applications"; icon: @image-url("app-window.svg"); }
                 NavItem {
                     label: "Schedule";
                     icon: @image-url("calendar-clock.svg");
-                    implemented: true;
                     selected: root.page == 2;
                     navigate => { root.open-schedule(""); }
                 }
                 NavItem {
                     label: "Settings";
                     icon: @image-url("settings.svg");
-                    implemented: true;
                     selected: root.page == 4;
                     navigate => { root.show-settings(); }
-                }
-                Copy {
-                    text: "Dimmed pages are not migrated.";
-                    color: Theme.muted;
-                    font-size: 11px;
-                    horizontal-alignment: center;
-                    height: 28px;
-                    vertical-alignment: center;
                 }
                 Rectangle { vertical-stretch: 1; }
             }
@@ -684,6 +643,7 @@ export component WebsitesWindow inherits Window {
                 can-unlock: root.schedule-can-unlock;
                 dialog: root.schedule-dialog;
                 notice: root.schedule-notice;
+                exact-text <=> root.schedule-exact-text;
                 status: root.status;
                 warning: root.warning;
                 failed: root.failed;
@@ -691,7 +651,6 @@ export component WebsitesWindow inherits Window {
                 setup-method: root.schedule-setup-method;
                 remaining: root.schedule-remaining;
                 select-list(index) => { root.select-list(index); }
-                refresh => { root.refresh(); }
                 mode(always) => { root.schedule-mode(always); }
                 preset(index) => { root.schedule-preset(index); }
                 day(index) => { root.schedule-day(index); }
@@ -701,7 +660,9 @@ export component WebsitesWindow inherits Window {
                 paint-to(index) => { root.schedule-paint-to(index); }
                 end-paint => { root.schedule-end-paint(); }
                 save => { root.schedule-save(); }
-                classic => { root.open-classic(0); }
+                open-exact => { root.schedule-open-exact(); }
+                save-exact(input) => { root.schedule-save-exact(input); }
+                create-list => { root.create-block-list(); }
                 lock-toggle => { root.schedule-lock-toggle(); }
                 lock-setup => { root.schedule-lock-setup(); }
                 lock-save(method, length, password) => { root.schedule-lock-save(method, length, password); }
@@ -765,17 +726,20 @@ export component WebsitesWindow inherits Window {
                 browsers: root.settings-browsers;
                 notice: root.settings-notice;
                 failed: root.settings-failed;
-                refresh => { root.settings-refresh(); }
                 save(key, value) => { root.settings-save(key, value); }
                 action(name) => { root.settings-action(name); }
                 browser-action(index) => { root.settings-browser-action(index); }
             }
             if root.page == 0 || root.page == 1: VerticalLayout {
-                padding: 24px;
+                width: min(parent.width, 1280px);
+                x: (parent.width - self.width) / 2;
+                padding: root.width < 960px ? 16px : 24px;
                 spacing: 12px;
-                if root.page != 2: HorizontalLayout {
+                HorizontalLayout {
+                    vertical-stretch: 0;
                     spacing: 12px;
                     VerticalLayout {
+                        horizontal-stretch: 1;
                         spacing: 5px;
                         Copy { text: root.page == 0 ? "Websites" : "Block Lists"; font-size: 27px; font-weight: 600; }
                         Copy {
@@ -784,7 +748,11 @@ export component WebsitesWindow inherits Window {
                             wrap: word-wrap;
                         }
                     }
-                    if root.page == 0: Button { text: "Refresh"; width: 88px; height: 32px; clicked => { root.refresh(); } }
+                    if root.page == 0: ActionButton {
+                        label: "Intentional Override";
+                        outlined: true;
+                        clicked => { root.open-intentional-override(); }
+                    }
                 }
                 if root.page != 1 && root.warning != "": Card {
                     VerticalLayout {
@@ -799,25 +767,38 @@ export component WebsitesWindow inherits Window {
                     wrap: word-wrap;
                 }
                 if root.page == 0: VerticalLayout {
+                    vertical-stretch: 1;
                     spacing: 12px;
                     HorizontalLayout {
+                        height: Theme.control-height;
                         spacing: 8px;
                         Copy { text: "Block list"; vertical-alignment: center; }
                         ComboBox {
-                            width: 175px;
+                            min-width: 140px;
+                            preferred-width: 200px;
+                            max-width: 280px;
+                            horizontal-stretch: 1;
                             model: root.lists;
                             current-index: root.selected;
                             enabled: root.lists.length > 0;
                             accessible-label: "Block list";
                             selected => { root.select-list(self.current-index); }
                         }
-                        TabButton { label: "Blocked (" + root.blocked-count + ")"; selected: root.tab == 0; clicked => { root.switch-tab(0); } }
-                        TabButton { label: "Exceptions (" + root.exception-count + ")"; selected: root.tab == 1; clicked => { root.switch-tab(1); } }
-                        TabButton { label: "Bulk import"; selected: root.tab == 2; clicked => { root.switch-tab(2); } }
+                        TabButton { enabled: root.selected >= 0; label: "Blocked (" + root.blocked-count + ")"; selected: root.tab == 0; clicked => { root.switch-tab(0); } }
+                        TabButton { enabled: root.selected >= 0; label: "Exceptions (" + root.exception-count + ")"; selected: root.tab == 1; clicked => { root.switch-tab(1); } }
+                        TabButton { enabled: root.selected >= 0; label: "Bulk import"; selected: root.tab == 2; clicked => { root.switch-tab(2); } }
                         Rectangle { horizontal-stretch: 1; }
                     }
-                    if root.selected < 0: Copy { text: "Create a list on the Block Lists page."; color: Theme.muted; }
+                    if root.selected < 0: EmptyState {
+                        heading: "No block lists yet";
+                        description: "Create a block list to add blocked websites, exceptions or imported rules.";
+                        HorizontalLayout {
+                            alignment: center;
+                            AccentButton { label: "Create block list"; clicked => { root.create-block-list(); } }
+                        }
+                    }
                     if root.selected >= 0 && root.tab < 2: VerticalLayout {
+                        vertical-stretch: 1;
                         spacing: 12px;
                         Card {
                             VerticalLayout {
@@ -873,7 +854,10 @@ export component WebsitesWindow inherits Window {
                         HorizontalLayout {
                             spacing: 8px;
                             LineEdit {
-                                width: 280px;
+                                min-width: 160px;
+                                preferred-width: 280px;
+                                max-width: 420px;
+                                horizontal-stretch: 1;
                                 text <=> root.search;
                                 placeholder-text: "Search rules";
                                 accessible-label: "Search rules";
@@ -888,8 +872,8 @@ export component WebsitesWindow inherits Window {
                             }
                             Rectangle { horizontal-stretch: 1; }
                         }
-                        if root.rules.length == 0: Copy { text: root.empty-message; color: Theme.muted; }
-                        ListView {
+                        if root.rules.length == 0: EmptyState { heading: root.empty-message; }
+                        if root.rules.length > 0: ListView {
                             vertical-stretch: 1;
                             for entry in root.rules: RuleCard {
                                 rule: entry;
@@ -898,6 +882,7 @@ export component WebsitesWindow inherits Window {
                         }
                     }
                     if root.selected >= 0 && root.tab == 2: Card {
+                        vertical-stretch: 1;
                         VerticalLayout {
                             padding: 12px;
                             spacing: 8px;
@@ -920,7 +905,8 @@ export component WebsitesWindow inherits Window {
                             TextEdit {
                                 text <=> root.bulk-text;
                                 accessible-label: "Rules to import";
-                                min-height: 184px;
+                                min-height: 110px;
+                                vertical-stretch: 1;
                             }
                         }
                     }
@@ -929,21 +915,29 @@ export component WebsitesWindow inherits Window {
                     vertical-stretch: 1;
                     spacing: 12px;
                     HorizontalLayout {
+                        height: Theme.control-height;
                         spacing: 8px;
                         TabButton { label: "Lists"; selected: root.block-lists-tab == 0; clicked => { root.block-lists-tab = 0; } }
                         TabButton { label: "Allowances"; selected: root.block-lists-tab == 1; clicked => { root.block-lists-tab = 1; } }
                         Rectangle { horizontal-stretch: 1; }
-                        if root.block-lists-tab == 0: ActionButton {
-                            label: "Create list";
-                            primary: true;
-                            clicked => { root.list-name = ""; root.rename-target = ""; root.name-open = true; }
+                        if root.block-lists-tab == 0 && root.block-lists.length > 0: AccentButton {
+                            label: "Create block list";
+                            clicked => { root.create-block-list(); }
                         }
                     }
                     if root.block-lists-tab == 0: VerticalLayout {
+                        vertical-stretch: 1;
                         spacing: 8px;
                         if root.warning != "": Copy { text: root.warning; color: #fbbf24; wrap: word-wrap; }
-                        if root.block-lists.length == 0: Copy { text: "No block lists yet."; color: Theme.muted; }
-                        ListView {
+                        if root.block-lists.length == 0: EmptyState {
+                            heading: "No block lists yet";
+                            description: "Create a block list to group the sites and apps you want blocked together.";
+                            HorizontalLayout {
+                                alignment: center;
+                                AccentButton { label: "Create block list"; clicked => { root.create-block-list(); } }
+                            }
+                        }
+                        if root.block-lists.length > 0: ListView {
                             vertical-stretch: 1;
                             for entry in root.sorted-block-lists: ListCard {
                                 item: entry;
@@ -958,6 +952,7 @@ export component WebsitesWindow inherits Window {
                     }
                     if root.block-lists-tab == 1:
                         AllowancesPage {
+                            vertical-stretch: 1;
                             refreshing: root.showing-allowances;
                             rows: root.allowance-rows;
                             shared: root.shared-allowance-rows;
@@ -1091,7 +1086,7 @@ export enum OverrideStage { site, answer, duration, granted }
 export component OverrideDialog inherits Window {
     icon: @image-url("../frontend/public/icon.png");
     title: "Focuser · Intentional Override";
-    default-font-family: "Inter";
+    default-font-family: "Inter Variable";
     background: Theme.canvas;
     preferred-width: 570px;
     preferred-height: 470px;

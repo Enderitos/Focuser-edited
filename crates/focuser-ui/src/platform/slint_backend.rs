@@ -17,8 +17,7 @@ pub(super) enum Request {
     AllowanceLists,
     Settings,
     SetStartup(bool),
-    ClassicSchedule(EntityId),
-    ClassicWebsites,
+    WindowOpenFailed,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -99,33 +98,25 @@ pub(super) struct SettingsStatus {
     pub recovery: String,
 }
 
-pub(super) enum ClassicRequest {
-    Websites,
-    Schedule(EntityId),
-}
-
 pub(super) type Reply = Result<serde_json::Value, String>;
 
 pub(super) enum Backend {
     Child(Client),
     #[cfg(test)]
-    Local(Arc<AppState>, std::sync::mpsc::SyncSender<ClassicRequest>),
+    Local(Arc<AppState>),
 }
 
 impl Backend {
     #[cfg(test)]
-    pub(super) fn local(
-        state: Arc<AppState>,
-        classic: std::sync::mpsc::SyncSender<ClassicRequest>,
-    ) -> Arc<Self> {
-        Arc::new(Self::Local(state, classic))
+    pub(super) fn local(state: Arc<AppState>) -> Arc<Self> {
+        Arc::new(Self::Local(state))
     }
 
     pub(super) fn call<T: DeserializeOwned>(&self, request: Request) -> Result<T, String> {
         let reply = match self {
             Self::Child(client) => client.call(request),
             #[cfg(test)]
-            Self::Local(state, classic) => dispatch(state, request, classic),
+            Self::Local(state) => dispatch(state, request),
         }?;
         serde_json::from_value(reply).map_err(|error| error.to_string())
     }
@@ -141,11 +132,7 @@ fn reply<T: Serialize>(value: T) -> Reply {
     serde_json::to_value(value).map_err(|error| error.to_string())
 }
 
-pub(super) fn dispatch(
-    state: &AppState,
-    request: Request,
-    classic: &std::sync::mpsc::SyncSender<ClassicRequest>,
-) -> Reply {
+pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
     match request {
         Request::Command(command) => {
             if !allowed(&command) {
@@ -258,20 +245,11 @@ pub(super) fn dispatch(
             })
         }
         Request::SetStartup(enabled) => reply(autostart::set_native_startup(state, enabled)?),
-        Request::ClassicSchedule(list) => show_classic(classic, ClassicRequest::Schedule(list)),
-        Request::ClassicWebsites => show_classic(classic, ClassicRequest::Websites),
+        Request::WindowOpenFailed => {
+            tray::notify_window_open_failed();
+            reply(())
+        }
     }
-}
-
-pub(super) fn show_classic(
-    classic: &std::sync::mpsc::SyncSender<ClassicRequest>,
-    request: ClassicRequest,
-) -> Reply {
-    classic
-        .try_send(request)
-        .map_err(|_| "The Focuser tray is unavailable.")?;
-    tray::notify();
-    reply(())
 }
 
 fn allowed(command: &Command) -> bool {

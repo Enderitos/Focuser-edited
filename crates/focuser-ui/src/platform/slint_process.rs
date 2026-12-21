@@ -1,9 +1,9 @@
 //! One private, on-demand Slint process and its command channel.
 use super::{
     instance,
-    slint_backend::{Backend, ClassicRequest, Reply, Request, dispatch, show_classic},
+    slint_backend::{Backend, Reply, Request, dispatch},
     slint_launch, slint_websites,
-    tray::grant_foreground,
+    tray::{grant_foreground, notify_window_open_failed},
 };
 use crate::AppState;
 use anyhow::{Context, Result, ensure};
@@ -42,7 +42,6 @@ const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
 pub(super) enum ViewRequest {
     Websites,
     Override { from_extension: bool },
-    OverrideSettings(EntityId),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -57,26 +56,17 @@ struct Worker {
     thread: JoinHandle<()>,
 }
 
-pub(super) struct Preview {
+pub(super) struct WindowProcess {
     worker: Option<Worker>,
-    classic: (
-        mpsc::SyncSender<ClassicRequest>,
-        mpsc::Receiver<ClassicRequest>,
-    ),
     elevated: bool,
 }
 
-impl Preview {
+impl WindowProcess {
     pub(super) fn new(elevated: bool) -> Self {
         Self {
             worker: None,
-            classic: mpsc::sync_channel(8),
             elevated,
         }
-    }
-
-    pub(super) fn classic_requests(&self) -> impl Iterator<Item = ClassicRequest> + '_ {
-        self.classic.1.try_iter()
     }
 
     pub(super) fn close_for_upgrade(&mut self) -> Result<()> {
@@ -103,14 +93,15 @@ impl Preview {
             && !worker.thread.is_finished()
         {
             // A blocked child never makes the tray wait and never launches a duplicate.
-            let _ = worker.opens.try_send(request);
-            return;
+            match worker.opens.try_send(request) {
+                Ok(()) | Err(queue::error::TrySendError::Full(_)) => return,
+                Err(queue::error::TrySendError::Closed(_)) => {}
+            }
         }
 
         let (opens, views) = queue::channel(8);
         let (stop, stopped) = oneshot::channel();
         let state = state.clone();
-        let classic = self.classic.0.clone();
         let elevated = self.elevated;
         let thread = thread::Builder::new()
             .name("focuser-slint-parent".into())
@@ -120,20 +111,11 @@ impl Preview {
                     .build()
                     .map_err(anyhow::Error::from)
                     .and_then(|runtime| {
-                        runtime.block_on(parent(
-                            state,
-                            classic.clone(),
-                            request,
-                            views,
-                            stopped,
-                            elevated,
-                        ))
+                        runtime.block_on(parent(state, request, views, stopped, elevated))
                     });
                 if let Err(error) = result {
                     tracing::warn!(error = %format_args!("{error:#}"), "Focuser window launch failed");
-                    if matches!(request, ViewRequest::Websites) {
-                        let _ = show_classic(&classic, ClassicRequest::Websites);
-                    }
+                    notify_window_open_failed();
                 }
             });
 
@@ -147,9 +129,7 @@ impl Preview {
             }
             Err(error) => {
                 tracing::warn!(%error, "Could not start the Focuser window launcher");
-                if matches!(request, ViewRequest::Websites) {
-                    let _ = show_classic(&self.classic.0, ClassicRequest::Websites);
-                }
+                notify_window_open_failed();
             }
         }
     }
@@ -157,7 +137,6 @@ impl Preview {
 
 async fn parent(
     state: Arc<AppState>,
-    classic: mpsc::SyncSender<ClassicRequest>,
     first_view: ViewRequest,
     views: queue::Receiver<ViewRequest>,
     mut stopped: oneshot::Receiver<bool>,
@@ -175,9 +154,15 @@ async fn parent(
     let gracefully = {
         let session = async {
             wait_for_child(&mut pipe, child.pid).await?;
-            if let Err(error) = parent_session(pipe, &state, &classic, first_view, views, || {
-                grant_foreground(child.pid);
-            })
+            if let Err(error) = parent_session(
+                pipe,
+                |request| dispatch(&state, request),
+                first_view,
+                views,
+                || {
+                    grant_foreground(child.pid);
+                },
+            )
             .await
             {
                 tracing::debug!(%error, "Focuser window channel closed");
@@ -208,7 +193,7 @@ async fn wait_for_child(pipe: &mut NamedPipeServer, pid: u32) -> Result<()> {
         authenticate(pipe.as_raw_handle(), pid, Peer::Client)
             .context("Could not authenticate the window client")?;
         // Only a child that has initialized Slint and verified the owner can
-        // acknowledge the connection. A disconnect here triggers the fallback.
+        // acknowledge the connection. Report a disconnect here as a launch failure.
         ensure!(
             pipe.read_u8()
                 .await
@@ -224,8 +209,7 @@ async fn wait_for_child(pipe: &mut NamedPipeServer, pid: u32) -> Result<()> {
 
 async fn parent_session(
     pipe: NamedPipeServer,
-    state: &AppState,
-    classic: &mpsc::SyncSender<ClassicRequest>,
+    handle_request: impl Fn(Request) -> Reply,
     first_view: ViewRequest,
     mut views: queue::Receiver<ViewRequest>,
     grant_for_open: impl Fn(),
@@ -236,7 +220,7 @@ async fn parent_session(
         while let Some(request) = read_frame(&mut read).await? {
             // Dispatch is independent of the child's response reader. The engine
             // guard is released before sending any bytes back to the process.
-            let reply = dispatch(state, request, classic);
+            let reply = handle_request(request);
             if replies.send(ToChild::Reply(reply)).await.is_err() {
                 break;
             }
@@ -539,9 +523,12 @@ mod tests {
                     };
                     assert!(reason.contains(error), "{reason}");
                 }
-                send(&mut pipe, &Request::ClassicSchedule(list))
-                    .await
-                    .unwrap();
+                send(
+                    &mut pipe,
+                    &Request::Command(Box::new(Command::ListBlockLists)),
+                )
+                .await
+                .unwrap();
                 assert!(matches!(
                     read_frame(&mut pipe).await.unwrap(),
                     Some(ToChild::Reply(Ok(_)))
@@ -600,13 +587,18 @@ mod tests {
                     authenticate(pipe.as_raw_handle(), std::process::id(), Peer::Client).is_err()
                 );
                 authenticate(pipe.as_raw_handle(), child.id(), Peer::Client).unwrap();
-                let (classic, requests) = mpsc::sync_channel(1);
-                let idle = tokio::task::spawn_blocking(move || requests.recv_timeout(CONNECT_TIMEOUT));
+                let verified = Arc::new(tokio::sync::Notify::new());
+                let fixture = verified.clone();
                 let (_opens, views) = queue::channel(1);
                 let session = tokio::spawn(async move {
-                    parent_session(pipe, &state, &classic, ViewRequest::Websites, views, || {}).await
+                    parent_session(pipe, |request| {
+                        if matches!(&request, Request::Command(command) if matches!(**command, Command::ListBlockLists)) {
+                            fixture.notify_one();
+                        }
+                        dispatch(&state, request)
+                    }, ViewRequest::Websites, views, || {}).await
                 });
-                assert!(matches!(idle.await.unwrap().unwrap(), ClassicRequest::Schedule(id) if id == list.id));
+                timeout(CONNECT_TIMEOUT, verified.notified()).await.unwrap();
                 assert_official_rules(address);
                 child.kill().unwrap();
                 child.wait().unwrap();
@@ -679,7 +671,6 @@ mod tests {
         );
         let state =
             AppState::new_headless(BlockEngine::new(Database::open_in_memory().unwrap()).unwrap());
-        let (classic, fallback) = mpsc::sync_channel(1);
         Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             let id = new_id();
             let mut pipe = slint_launch::server(&pipe_name(id)).expect("create the scheduled window pipe");
@@ -693,7 +684,7 @@ mod tests {
             wait_for_child(&mut pipe, child.pid).await.expect("wait for authenticated Slint readiness");
             tracing::info!("Slint child authenticated and ready");
             let (_opens, views) = queue::channel(1);
-            let session = parent_session(pipe, &state, &classic, ViewRequest::Websites, views, || {});
+            let session = parent_session(pipe, |request| dispatch(&state, request), ViewRequest::Websites, views, || {});
             let open_and_close = async {
                 let window = loop {
                     assert!(!child.exited(), "Slint child exited before showing Websites");
@@ -705,7 +696,6 @@ mod tests {
                     }
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 };
-                assert!(fallback.try_recv().is_err(), "the child requested classic fallback");
                 // SAFETY: send the normal close request to the verified child window.
                 tracing::info!("Slint Websites window appeared; requesting normal close");
                 unsafe { PostMessageW(window, WM_CLOSE, WPARAM(0), LPARAM(0)) }

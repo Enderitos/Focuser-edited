@@ -13,7 +13,7 @@ mod schedule;
 mod settings;
 use super::{ListRow, RuleRow, WebsitesWindow};
 use crate::platform::{
-    slint_backend::{Backend, Request, execute},
+    slint_backend::{Backend, execute},
     slint_commands::{self, EXCEPTION_KINDS, Starter, WEBSITE_KINDS},
 };
 use focuser_app::{Command, CommandResult, command::ProtectionInfo};
@@ -21,12 +21,7 @@ use focuser_common::types::{
     BlockList, EntityId, ExceptionType, ScheduledLockState, WebsiteMatchType,
 };
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    sync::Arc,
-    time::Instant,
-};
+use std::{cell::RefCell, rc::Rc, sync::Arc, time::Instant};
 
 pub(super) fn bind(view: &WebsitesWindow, state: Arc<Backend>) -> anyhow::Result<()> {
     bind_with_clock(view, state, Instant::now)
@@ -212,7 +207,10 @@ fn bind_with_clock(
         if view.get_page() == 2 {
             // A visible schedule countdown uses the cached deadline. Reload only
             // when protection resumes, leaving in-progress grid edits alone.
-            let remaining = page.selected_list().map(protection::remaining).unwrap_or_default();
+            let remaining = page
+                .selected_list()
+                .map(protection::remaining)
+                .unwrap_or_default();
             if remaining.is_empty() {
                 page.refresh(&view);
             } else {
@@ -307,6 +305,12 @@ fn bind_with_clock(
         view.set_page(2);
         page.cancel(&view);
         page.refresh(&view);
+    });
+    on!(on_schedule_open_exact, |page, view| {
+        page.open_exact_schedule(&view);
+    });
+    on!(on_schedule_save_exact, |page, view, input| {
+        page.save_exact_schedule(&view, &input);
     });
     on!(on_schedule_mode, |page, view, always| {
         page.schedule.always = always;
@@ -506,6 +510,19 @@ fn bind_with_clock(
         feedback(&view, "", false);
         page.refresh(&view);
     });
+    on!(on_window_activated, |page, view| {
+        if !view.get_modal_active() {
+            match view.get_page() {
+                3 => page.refresh_dashboard(&view),
+                4 => {
+                    if let Err(error) = settings::refresh(&view, &page.state) {
+                        settings::feedback(&view, Err(error));
+                    }
+                }
+                _ => page.refresh(&view),
+            }
+        }
+    });
     on!(on_add_rule, |page, view, kind, input| {
         if let Some(id) = page.selected {
             let prepared = if page.tab == 1 {
@@ -645,28 +662,6 @@ fn bind_with_clock(
     on!(on_cancel_pending, |page, view| {
         page.cancel(&view);
     });
-    {
-        let weak = view.as_weak();
-        let page = Rc::clone(&page);
-        view.on_open_classic(move |kind| {
-            let Some(view) = weak.upgrade() else { return };
-            let page = page.borrow();
-            if kind != 0 {
-                return;
-            }
-            if let Some(id) = page.selected {
-                if page.state.call::<()>(Request::ClassicSchedule(id)).is_ok() {
-                    feedback(
-                        &view,
-                        "Use Refresh here after saving in the classic editor.",
-                        false,
-                    );
-                } else {
-                    feedback(&view, "Could not open the classic editor.", true);
-                }
-            }
-        });
-    }
     page.borrow_mut().refresh(view);
     Ok(())
 }
@@ -915,7 +910,7 @@ impl Page {
         view.set_rules(model(rows));
         view.set_empty_message(
             match list {
-                None => "Create a list on the Block Lists page.",
+                None => "",
                 _ if !self.query.is_empty() || self.filter > 0 => "No rules match these filters.",
                 _ if self.tab == 1 => "This list has no exceptions.",
                 _ => "This list has no blocked websites.",
@@ -1066,9 +1061,7 @@ fn tile_tint(title: &str) -> slint::Color {
 mod tests {
     use super::*;
     use crate::AppState;
-    use crate::platform::slint_backend::ClassicRequest;
     use focuser_app::execute;
-    use std::sync::mpsc;
     use focuser_core::{BlockEngine, Database};
     use slint::{
         Model, PlatformError,
@@ -1099,8 +1092,7 @@ mod tests {
             panic!("expected a list")
         };
         let view = WebsitesWindow::new().unwrap();
-        let (sender, _receiver) = mpsc::sync_channel(8);
-        bind(&view, Backend::local(state.clone(), sender)).unwrap();
+        bind(&view, Backend::local(state.clone())).unwrap();
         view.invoke_show_settings();
         assert_eq!(view.get_page(), 4);
         assert!(view.get_settings_values().ready);
@@ -1147,8 +1139,7 @@ mod tests {
                 .unwrap();
         }
         let view = WebsitesWindow::new().unwrap();
-        let (sender, _receiver) = mpsc::sync_channel(8);
-        bind(&view, Backend::local(state.clone(), sender)).unwrap();
+        bind(&view, Backend::local(state.clone())).unwrap();
         view.set_page(3);
         view.invoke_dashboard_visibility_changed();
         assert_eq!(view.get_overview_stats().row_data(0).unwrap().value, "4");
@@ -1210,13 +1201,9 @@ mod tests {
             BlockEngine::new(Database::open_in_memory().unwrap()).unwrap(),
         ));
         let view = WebsitesWindow::new().unwrap();
-        let (sender, receiver) = mpsc::sync_channel(8);
         let clock = Rc::new(std::cell::Cell::new(Instant::now()));
         let time = clock.clone();
-        bind_with_clock(&view, Backend::local(state.clone(), sender), move || {
-            time.get()
-        })
-        .unwrap();
+        bind_with_clock(&view, Backend::local(state.clone()), move || time.get()).unwrap();
         let elapse = |seconds| clock.set(clock.get() + std::time::Duration::from_secs(seconds));
         let advance = |seconds| {
             elapse(seconds);
@@ -1282,7 +1269,6 @@ mod tests {
         let id = view.get_block_lists().row_data(0).unwrap().id;
         view.invoke_open_protection(id.clone());
         assert_eq!(view.get_protection_dialog(), 1);
-        assert!(receiver.try_recv().is_err());
 
         view.invoke_save_protection(2, "".into(), "16".into(), "".into(), true, true, true);
         assert_eq!(view.get_protection_dialog(), 1);
@@ -1369,7 +1355,10 @@ mod tests {
         }
         view.invoke_unlock_protection(view.get_protection_response());
         view.invoke_confirm_unlock("15".into(), false);
-        assert_eq!(view.get_block_lists().row_data(0).unwrap().lock_action, "Relock now");
+        assert_eq!(
+            view.get_block_lists().row_data(0).unwrap().lock_action,
+            "Relock now"
+        );
         view.invoke_open_protection(id.clone());
         assert!(view.get_block_lists().row_data(0).unwrap().protected);
         view.invoke_open_protection(id.clone());
@@ -1402,10 +1391,9 @@ mod tests {
             BlockEngine::new(Database::open_in_memory().unwrap()).unwrap(),
         ));
         let view = WebsitesWindow::new().unwrap();
-        let (sender, receiver) = mpsc::sync_channel(8);
         let clock = Rc::new(std::cell::Cell::new(Instant::now()));
         let time = clock.clone();
-        bind_with_clock(&view, Backend::local(state, sender), move || time.get()).unwrap();
+        bind_with_clock(&view, Backend::local(state), move || time.get()).unwrap();
         view.set_page(1);
         view.set_block_lists_tab(1);
         view.invoke_block_lists_tab_changed();
@@ -1454,7 +1442,6 @@ mod tests {
         assert!(!view.get_modal_active());
         assert!(view.get_showing_allowances());
         assert!(!row().protected);
-        assert!(receiver.try_recv().is_err());
     }
 
     #[test]
@@ -1481,8 +1468,7 @@ mod tests {
         db.create_block_list(&other).unwrap();
         let state = Arc::new(AppState::new_headless(BlockEngine::new(db).unwrap()));
         let view = WebsitesWindow::new().unwrap();
-        let (sender, receiver) = mpsc::sync_channel(8);
-        bind(&view, Backend::local(state.clone(), sender)).unwrap();
+        bind(&view, Backend::local(state.clone())).unwrap();
 
         view.set_page(1);
         view.set_block_lists_tab(1);
@@ -1589,13 +1575,11 @@ mod tests {
         assert_eq!(view.get_allowance_rows().row_count(), 2);
         view.invoke_delete_allowance(app.id);
         assert_eq!(view.get_allowance_rows().row_count(), 1);
-        assert!(receiver.try_recv().is_err());
     }
 
     #[test]
     fn schedule_actions_keep_list_scope_and_exact_saved_boundaries() {
         use chrono::{NaiveTime, Weekday};
-        use focuser_common::types::TimeSlot;
         use slint::{
             LogicalPosition, PhysicalSize,
             platform::{PointerEventButton, WindowEvent},
@@ -1613,8 +1597,7 @@ mod tests {
             BlockEngine::new(Database::open_in_memory().unwrap()).unwrap(),
         ));
         let view = WebsitesWindow::new().unwrap();
-        let (sender, receiver) = mpsc::sync_channel(8);
-        bind(&view, Backend::local(state.clone(), sender)).unwrap();
+        bind(&view, Backend::local(state.clone())).unwrap();
         view.show().unwrap();
         surface.set_size(PhysicalSize::new(1440, 960));
 
@@ -1645,23 +1628,15 @@ mod tests {
         assert_eq!(view.get_schedule_total(), "30h");
         view.invoke_schedule_save();
         assert!(!view.get_schedule_dirty());
-        view.invoke_open_classic(0);
-        assert!(
-            matches!(receiver.try_recv().unwrap(), ClassicRequest::Schedule(id) if id == second_id)
-        );
 
         let start = NaiveTime::from_hms_opt(22, 15, 12).unwrap();
         let end = NaiveTime::from_hms_milli_opt(1, 45, 10, 150).unwrap();
-        execute(
-            &state,
-            Command::UpdateSchedule {
-                list_id: second_id,
-                slots: vec![TimeSlot::new(Weekday::Sun, start, end)],
-                always_active: false,
-            },
-        )
-        .unwrap();
-        view.invoke_refresh();
+        view.invoke_schedule_open_exact();
+        view.invoke_schedule_save_exact("invalid".into());
+        assert_eq!(view.get_schedule_dialog(), 3);
+        assert!(view.get_schedule_notice().contains("Line 1"));
+        view.invoke_schedule_save_exact(format!("Sun {start} {end}").into());
+        assert_eq!(view.get_schedule_dialog(), 0);
         assert_eq!(
             view.get_schedule_cells()
                 .row_data(0)
@@ -1733,9 +1708,9 @@ mod tests {
             renderer.render(&mut pixels, 1440);
         }));
         let purple = |pixel: slint::Rgb8Pixel| pixel.r == 139 && pixel.g == 92 && pixel.b == 246;
-        let (x, y) = (260..400)
+        let (x, y) = (215..400)
             .find_map(|y| {
-                (340..390)
+                (310..345)
                     .find(|&x| purple(pixels[y * 1440 + x]) && purple(pixels[(y + 12) * 1440 + x]))
                     .map(|x| (x, y + 6))
             })
@@ -1749,7 +1724,7 @@ mod tests {
             position: LogicalPosition::new(p.x + 95.0, p.y),
         });
         view.window().dispatch_event(WindowEvent::PointerReleased {
-            position: LogicalPosition::new(210.0, p.y),
+            position: LogicalPosition::new(150.0, p.y),
             button: PointerEventButton::Left,
         });
         view.window().dispatch_event(WindowEvent::PointerMoved {
@@ -1777,6 +1752,64 @@ mod tests {
     }
 
     #[test]
+    fn websites_updates_after_first_and_last_list_and_window_activation() {
+        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        let state = Arc::new(AppState::new_headless(
+            BlockEngine::new(Database::open_in_memory().unwrap()).unwrap(),
+        ));
+        let view = WebsitesWindow::new().unwrap();
+        bind(&view, Backend::local(state.clone())).unwrap();
+        view.show().unwrap();
+        assert_eq!(view.get_selected(), -1);
+        assert_eq!(view.get_lists().row_count(), 0);
+
+        view.invoke_create_block_list();
+        assert!(view.get_name_open());
+        view.invoke_create_list("Reading".into());
+        assert_eq!(view.get_page(), 0);
+        assert!(!view.get_name_open());
+        assert_eq!(view.get_selected(), 0);
+        assert_eq!(view.get_lists().row_count(), 1);
+        let reading = view.get_block_lists().row_data(0).unwrap().id;
+        view.invoke_add_rule(0, "example.com".into());
+        assert_eq!(view.get_blocked_count(), 1);
+
+        let CommandResult::BlockList(other) = execute(
+            &state,
+            Command::CreateBlockList {
+                name: "Second".into(),
+            },
+        )
+        .unwrap() else {
+            panic!("expected a block list")
+        };
+        view.invoke_window_activated();
+        assert_eq!(view.get_lists().row_count(), 2);
+        assert_eq!(view.get_blocked_count(), 1);
+        assert_eq!(
+            view.get_lists()
+                .row_data(view.get_selected() as usize)
+                .unwrap(),
+            "Reading"
+        );
+
+        view.invoke_delete_list(reading);
+        view.invoke_confirm_pending();
+        assert_eq!(view.get_lists().row_count(), 1);
+        assert_eq!(view.get_blocked_count(), 0);
+        view.invoke_delete_list(other.id.to_string().into());
+        view.invoke_confirm_pending();
+        assert_eq!(view.get_selected(), -1);
+        assert_eq!(view.get_lists().row_count(), 0);
+        assert_eq!(view.get_rules().row_count(), 0);
+
+        view.invoke_create_block_list();
+        view.invoke_create_list("New list".into());
+        assert_eq!(view.get_selected(), 0);
+        assert_eq!(view.get_lists().row_count(), 1);
+    }
+
+    #[test]
     fn list_action_modal_preserves_the_page_and_requires_confirmation() {
         slint::platform::set_platform(Box::new(Offscreen)).unwrap();
         use slint::platform::{Key, WindowEvent, update_timers_and_animations};
@@ -1785,7 +1818,7 @@ mod tests {
             BlockEngine::new(Database::open_in_memory().unwrap()).unwrap(),
         ));
         let view = WebsitesWindow::new().unwrap();
-        bind(&view, Backend::local(state, mpsc::sync_channel(8).0)).unwrap();
+        bind(&view, Backend::local(state)).unwrap();
         view.show().unwrap();
         view.set_page(1);
         view.invoke_create_list("Focus".into());
@@ -1837,8 +1870,7 @@ mod tests {
             BlockEngine::new(Database::open_in_memory().unwrap()).unwrap(),
         ));
         let view = WebsitesWindow::new().unwrap();
-        let (sender, receiver) = mpsc::sync_channel(8);
-        bind(&view, Backend::local(state.clone(), sender)).unwrap();
+        bind(&view, Backend::local(state.clone())).unwrap();
 
         view.invoke_create_list("Focus".into());
         let focus = view
@@ -1853,7 +1885,6 @@ mod tests {
         assert!(view.get_override_open());
         assert_eq!(view.get_block_lists_tab(), 0);
         assert_eq!(view.get_selected(), original_selection);
-        assert!(receiver.try_recv().is_err());
         view.invoke_save_override_settings(true, "Why?".into(), "Reading".into());
         assert!(!view.get_override_open());
         let list_id = focus.id.parse().unwrap();
@@ -1939,8 +1970,7 @@ mod tests {
         }
         let state = Arc::new(AppState::new_headless(BlockEngine::new(db).unwrap()));
         let view = WebsitesWindow::new().unwrap();
-        let (sender, _) = mpsc::sync_channel(8);
-        bind(&view, Backend::local(state.clone(), sender)).unwrap();
+        bind(&view, Backend::local(state.clone())).unwrap();
         view.set_page(1);
         view.invoke_refresh();
         let titles = || {
@@ -1970,8 +2000,7 @@ mod tests {
             BlockEngine::new(Database::open_in_memory().unwrap()).unwrap(),
         ));
         let view = WebsitesWindow::new().unwrap();
-        let (sender, receiver) = mpsc::sync_channel(8);
-        bind(&view, Backend::local(state.clone(), sender)).unwrap();
+        bind(&view, Backend::local(state.clone())).unwrap();
 
         view.invoke_create_list("First".into());
         view.invoke_create_list("Second".into());
@@ -2050,13 +2079,6 @@ mod tests {
         assert!(!view.get_confirmation().is_empty());
         view.invoke_cancel_pending();
 
-        view.invoke_open_classic(1);
-        assert!(receiver.try_recv().is_err());
-        view.invoke_open_classic(0);
-        assert!(matches!(
-            receiver.try_recv().unwrap(),
-            ClassicRequest::Schedule(id) if id.to_string() == second.id.as_str()
-        ));
         view.invoke_toggle_list(second.id.clone());
         assert!(!view.get_block_lists().row_data(selected).unwrap().enabled);
         view.invoke_toggle_list(second.id.clone());

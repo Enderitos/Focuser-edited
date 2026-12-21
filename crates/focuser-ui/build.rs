@@ -12,7 +12,7 @@ fn main() {
             .with_style("fluent-dark".into())
             .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles);
         slint_build::compile_with_config("native-ui/websites.slint", config)
-            .expect("compile Websites preview");
+            .expect("compile the Focuser desktop UI");
     }
 
     #[cfg(feature = "desktop")]

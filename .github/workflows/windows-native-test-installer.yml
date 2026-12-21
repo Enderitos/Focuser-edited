@@ -302,7 +302,7 @@ jobs:
             $utf16 = [Text.Encoding]::Unicode
             $even = $utf16.GetString($bytes)
             $odd = $utf16.GetString($bytes, 1, $bytes.Length - 1)
-            foreach ($label in 'Websites preview', 'Manage websites') {
+            foreach ($label in 'Open Focuser', 'Quit') {
               if (-not ($even.Contains($label) -or $odd.Contains($label))) { throw "Missing tray label $label" }
             }
           }

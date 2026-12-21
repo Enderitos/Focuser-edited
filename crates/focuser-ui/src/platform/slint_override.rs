@@ -268,10 +268,7 @@ mod tests {
         assert_eq!(view.get_value(), "example.test");
         assert_eq!(view.get_stage(), OverrideStage::Site);
         assert_eq!(view.get_sites().row_data(0).unwrap(), "example.test");
-        bind(
-            &view,
-            Backend::local(state.clone(), std::sync::mpsc::sync_channel(8).0),
-        );
+        bind(&view, Backend::local(state.clone()));
 
         view.set_value("example.test/watch".into());
         assert_eq!(view.get_stage(), OverrideStage::Site);

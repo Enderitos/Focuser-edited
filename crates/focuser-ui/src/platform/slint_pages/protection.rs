@@ -359,8 +359,7 @@ impl Page {
         };
         let Some(request) = request else {
             view.set_protection_notice(
-                "This lock has changed or ended. Close and refresh to see current protection."
-                    .into(),
+                "This lock has changed or ended. Close this dialog and reopen protection.".into(),
             );
             return;
         };

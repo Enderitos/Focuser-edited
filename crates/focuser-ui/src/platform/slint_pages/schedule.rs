@@ -1,4 +1,5 @@
 //! The Schedule page edits whole-hour cells while retaining stored minute and second boundaries.
+use crate::platform::schedule_slots::{schedule_command, schedule_text};
 use chrono::{NaiveTime, Timelike, Weekday};
 use focuser_common::types::{BlockList, EntityId, TimeSlot};
 use std::ops::Range;
@@ -359,7 +360,9 @@ impl Page {
             }
             None => "No early unlock".into(),
         });
-        view.set_schedule_can_unlock(list.has_active_protection() && list.effective_lock().is_some());
+        view.set_schedule_can_unlock(
+            list.has_active_protection() && list.effective_lock().is_some(),
+        );
     }
 
     pub(super) fn publish_schedule_grid(&self, view: &WebsitesWindow) {
@@ -455,30 +458,9 @@ impl Page {
         if !self.schedule.dirty() {
             return;
         }
-        // Detect an edit made in the classic window since this draft was loaded.
-        let Ok(CommandResult::BlockLists(lists)) = execute(&self.state, Command::ListBlockLists)
-        else {
-            feedback(
-                view,
-                "Could not verify the current schedule. Use Refresh and try again.",
-                true,
-            );
+        let Some(list) = self.schedule_for_save(view, list_id, source) else {
             return;
         };
-        let Some(list) = lists.iter().find(|list| list.id == list_id) else {
-            self.refresh(view);
-            feedback(view, "This list no longer exists.", true);
-            return;
-        };
-        if list.schedule.as_ref().map(|schedule| schedule.id) != source {
-            self.refresh(view);
-            feedback(
-                view,
-                "The saved schedule changed. Review the current hours before editing again.",
-                true,
-            );
-            return;
-        }
         let always = self.schedule.always;
         let total = self.schedule.week.total();
         if (list.scheduled_protection.is_some() || list.shared_allowance.is_some())
@@ -508,6 +490,80 @@ impl Page {
             },
             "",
         );
+    }
+
+    pub(super) fn open_exact_schedule(&self, view: &WebsitesWindow) {
+        let Some(list) = self.selected_list() else {
+            return;
+        };
+        let original = list
+            .schedule
+            .as_ref()
+            .map_or(&[][..], |schedule| &schedule.time_slots);
+        let text = if self.schedule.dirty() && !self.schedule.always {
+            schedule_text(&self.schedule.week.edited_slots(original))
+        } else {
+            schedule_text(original)
+        };
+        view.set_schedule_exact_text(text.into());
+        view.set_schedule_notice("".into());
+        view.set_schedule_dialog(3);
+    }
+
+    pub(super) fn save_exact_schedule(&mut self, view: &WebsitesWindow, input: &str) {
+        if view.get_schedule_dialog() != 3 {
+            return;
+        }
+        let Some((list_id, source)) = self.schedule.source else {
+            return;
+        };
+        if self.schedule_for_save(view, list_id, source).is_none() {
+            self.close_schedule_dialog(view);
+            return;
+        }
+        match schedule_command(list_id, input, false)
+            .and_then(|command| execute(&self.state, command))
+        {
+            Ok(_) => {
+                self.close_schedule_dialog(view);
+                self.refresh(view);
+                feedback(view, "Schedule saved.", false);
+            }
+            Err(error) => view.set_schedule_notice(error.to_string().into()),
+        }
+    }
+
+    fn schedule_for_save(
+        &mut self,
+        view: &WebsitesWindow,
+        list_id: EntityId,
+        source: Option<EntityId>,
+    ) -> Option<BlockList> {
+        // Recheck the schedule before saving in case another client edited it.
+        let Ok(CommandResult::BlockLists(lists)) = execute(&self.state, Command::ListBlockLists)
+        else {
+            feedback(
+                view,
+                "Could not verify the current schedule. Try saving again.",
+                true,
+            );
+            return None;
+        };
+        let Some(list) = lists.into_iter().find(|list| list.id == list_id) else {
+            self.refresh(view);
+            feedback(view, "This list no longer exists.", true);
+            return None;
+        };
+        if list.schedule.as_ref().map(|schedule| schedule.id) != source {
+            self.refresh(view);
+            feedback(
+                view,
+                "The saved schedule changed. Review the current hours before editing again.",
+                true,
+            );
+            return None;
+        }
+        Some(list)
     }
 
     pub(super) fn close_schedule_dialog(&self, view: &WebsitesWindow) {

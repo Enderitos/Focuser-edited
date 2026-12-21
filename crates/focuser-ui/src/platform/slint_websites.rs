@@ -4,7 +4,6 @@ use super::{
     slint_process::ViewRequest,
     tray::activate_window,
 };
-use focuser_common::types::EntityId;
 use slint::{
     ComponentHandle,
     winit_030::{
@@ -32,9 +31,7 @@ thread_local! {
 pub(super) fn open(state: Arc<Backend>, request: ViewRequest) {
     if let Err(error) = show(state.clone(), request) {
         tracing::warn!(%error, "Could not open the Focuser window");
-        if matches!(request, ViewRequest::Websites) {
-            let _ = state.call::<()>(Request::ClassicWebsites);
-        }
+        let _ = state.call::<()>(Request::WindowOpenFailed);
         quit_if_no_windows();
     }
 }
@@ -50,10 +47,71 @@ fn focus(window: &slint::Window) {
     });
 }
 
+fn fit_initial_window(window: &slint::Window) {
+    use windows::Win32::{
+        Foundation::HWND,
+        Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        },
+        UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos},
+    };
+
+    window.with_winit_window(|window| {
+        let Ok(handle) = window.window_handle() else {
+            return;
+        };
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+            return;
+        };
+        let Ok(position) = window.outer_position() else {
+            return;
+        };
+        let size = window.outer_size();
+        let hwnd = HWND(handle.hwnd.get() as *mut _);
+        let mut monitor = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: The Winit window owns the live HWND and monitor is writable.
+        let have_work_area = unsafe {
+            let nearest = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            GetMonitorInfoW(nearest, &mut monitor).as_bool()
+        };
+        if !have_work_area {
+            return;
+        }
+        let work = monitor.rcWork;
+        let width = (size.width as i32).min(work.right - work.left);
+        let height = (size.height as i32).min(work.bottom - work.top);
+        let x = position.x.clamp(work.left, work.right - width);
+        let y = position.y.clamp(work.top, work.bottom - height);
+        if (x, y, width, height)
+            != (
+                position.x,
+                position.y,
+                size.width as i32,
+                size.height as i32,
+            )
+        {
+            // SAFETY: Adjust the live window in physical pixels without taking focus.
+            let _ = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    None,
+                    x,
+                    y,
+                    width,
+                    height,
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                )
+            };
+        }
+    });
+}
+
 fn show(state: Arc<Backend>, request: ViewRequest) -> anyhow::Result<()> {
     match request {
-        ViewRequest::Websites => show_websites(state, None),
-        ViewRequest::OverrideSettings(list) => show_websites(state, Some(list)),
+        ViewRequest::Websites => show_websites(state),
         ViewRequest::Override { from_extension } => {
             let sites: Vec<String> = state
                 .call(Request::OverrideSites { from_extension })
@@ -62,7 +120,7 @@ fn show(state: Arc<Backend>, request: ViewRequest) -> anyhow::Result<()> {
                     Vec::new()
                 });
             if from_extension && sites.is_empty() {
-                show_websites(state, None)
+                show_websites(state)
             } else {
                 show_override(state, sites, from_extension)
             }
@@ -70,20 +128,9 @@ fn show(state: Arc<Backend>, request: ViewRequest) -> anyhow::Result<()> {
     }
 }
 
-fn show_websites(state: Arc<Backend>, override_list: Option<EntityId>) -> anyhow::Result<()> {
-    let select = |view: &WebsitesWindow| {
-        if let Some(list) = override_list {
-            view.invoke_refresh();
-            view.invoke_open_override_settings(list.to_string().into());
-        } else {
-            view.invoke_show_websites();
-        }
-    };
+fn show_websites(state: Arc<Backend>) -> anyhow::Result<()> {
     if let Some(view) = VIEW.with_borrow(|slot| slot.as_ref().map(ComponentHandle::clone_strong)) {
         // A plain activation preserves the current page and any unlock in progress.
-        if override_list.is_some() {
-            select(&view);
-        }
         if !view.window().is_visible() {
             view.show()?;
         }
@@ -91,8 +138,15 @@ fn show_websites(state: Arc<Backend>, override_list: Option<EntityId>) -> anyhow
         return Ok(());
     }
     let view = WebsitesWindow::new()?;
-    pages::bind(&view, state)?;
-    select(&view);
+    pages::bind(&view, state.clone())?;
+    view.on_open_intentional_override(move || {
+        open(
+            state.clone(),
+            ViewRequest::Override {
+                from_extension: false,
+            },
+        );
+    });
     let weak = view.as_weak();
     view.window().on_close_requested(move || {
         if let Some(view) = weak.upgrade() {
@@ -119,10 +173,16 @@ fn show_websites(state: Arc<Backend>, override_list: Option<EntityId>) -> anyhow
             && let Some(view) = weak.upgrade()
         {
             view.set_mindful_window_active(*active);
+            if *active {
+                // Defer backend reads until Slint has processed the focus event.
+                let weak = view.as_weak();
+                let _ = weak.upgrade_in_event_loop(|view| view.invoke_window_activated());
+            }
         }
         EventResult::Propagate
     });
     view.show()?;
+    fit_initial_window(view.window());
     focus(view.window());
     VIEW.with_borrow_mut(|slot| *slot = Some(view));
     Ok(())
@@ -156,6 +216,7 @@ fn show_override(state: Arc<Backend>, sites: Vec<String>, preselect: bool) -> an
         slint::CloseRequestResponse::HideWindow
     });
     view.show()?;
+    fit_initial_window(view.window());
     view.invoke_focus_entry();
     focus(view.window());
     OVERRIDE.with_borrow_mut(|slot| *slot = Some(view));
@@ -250,8 +311,7 @@ mod tests {
         });
         db.create_block_list(&list).unwrap();
         let state = Arc::new(AppState::new_headless(BlockEngine::new(db).unwrap()));
-        let (classic, _) = mpsc::sync_channel(8);
-        let backend = Backend::local(state.clone(), classic);
+        let backend = Backend::local(state.clone());
         let extension = ViewRequest::Override {
             from_extension: true,
         };
@@ -332,7 +392,7 @@ mod tests {
         let Event::Run(release) = loop_events.try_recv().unwrap() else {
             panic!("expected to release the Websites window");
         };
-        show_websites(backend, None).unwrap();
+        show_websites(backend).unwrap();
         release();
         assert!(websites.window().is_visible());
         assert!(

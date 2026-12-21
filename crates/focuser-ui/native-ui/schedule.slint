@@ -1,7 +1,6 @@
 import { Modal } from "modal.slint";
-import { TabButton } from "theme.slint";
-import { ComboBox, ScrollView } from "std-widgets.slint";
-import { ActionButton as ScheduleButton, Card, Copy, Theme, Toggle } from "theme.slint";
+import { ScrollView, TextEdit } from "std-widgets.slint";
+import { ActionButton as ScheduleButton, Card, Copy, Theme, Toggle, ComboBox, TabButton, EmptyState } from "theme.slint";
 import { UnlockMethod } from "protection.slint";
 
 export { ScheduleButton, Toggle }
@@ -158,6 +157,7 @@ export component SchedulePage inherits Rectangle {
     in property <bool> can-unlock;
     in property <int> dialog;
     in property <string> notice;
+    in-out property <string> exact-text;
     in property <string> status;
     in property <string> warning;
     in property <bool> failed;
@@ -165,7 +165,6 @@ export component SchedulePage inherits Rectangle {
     in property <int> setup-method;
     in property <string> remaining;
     callback select-list(int);
-    callback refresh;
     callback mode(bool);
     callback preset(int);
     callback day(int);
@@ -175,7 +174,9 @@ export component SchedulePage inherits Rectangle {
     callback paint-to(int);
     callback end-paint;
     callback save;
-    callback classic;
+    callback open-exact;
+    callback save-exact(string);
+    callback create-list;
     callback lock-toggle;
     callback lock-setup;
     callback lock-save(int, string, string);
@@ -194,14 +195,15 @@ export component SchedulePage inherits Rectangle {
             width: min(1600px, scroll.visible-width);
             x: (scroll.visible-width - self.width) / 2;
             y: 0;
-            height: self.preferred-height;
-            padding-left: 32px;
-            padding-right: 32px;
+            height: root.selected < 0 ? max(scroll.visible-height, self.preferred-height) : self.preferred-height;
+            padding-left: 20px;
+            padding-right: 20px;
             padding-top: 27px;
             padding-bottom: 27px;
             spacing: 20px;
 
             HorizontalLayout {
+                vertical-stretch: 0;
                 spacing: 8px;
                 VerticalLayout {
                     horizontal-stretch: 1;
@@ -219,7 +221,6 @@ export component SchedulePage inherits Rectangle {
                     accessible-label: "Block list";
                     selected => { root.select-list(self.current-index); }
                 }
-                ScheduleButton { label: "Refresh"; enabled: root.editable; clicked => { root.refresh(); } }
             }
 
             if root.warning != "": Copy {
@@ -234,16 +235,16 @@ export component SchedulePage inherits Rectangle {
                 wrap: word-wrap;
                 accessible-live-region: polite;
             }
-            if root.selected < 0: Card {
-                VerticalLayout {
-                    padding: 24px;
-                    spacing: 5px;
-                    Copy { text: "No block lists yet"; font-weight: 600; }
-                    Copy { text: "Create a list on the Block Lists page to set a schedule."; color: Theme.muted; }
+            if root.selected < 0: EmptyState {
+                heading: "No block lists yet";
+                description: "Create a block list to set a schedule.";
+                HorizontalLayout {
+                    alignment: center;
+                    ScheduleButton { label: "Create block list"; primary: true; clicked => { root.create-list(); } }
                 }
             }
             if root.selected >= 0: HorizontalLayout {
-                alignment: start;
+                spacing: 8px;
                 Rectangle {
                     background: #111119;
                     border-color: Theme.border;
@@ -267,6 +268,13 @@ export component SchedulePage inherits Rectangle {
                             clicked => { root.mode(false); }
                         }
                     }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                ScheduleButton {
+                    label: "Edit exact times";
+                    outlined: true;
+                    enabled: root.editable;
+                    clicked => { root.open-exact(); }
                 }
             }
 
@@ -313,17 +321,17 @@ export component SchedulePage inherits Rectangle {
 
             if root.selected >= 0 && !root.always: Card {
                 VerticalLayout {
-                    padding: 24px;
+                    padding: 14px;
                     spacing: 14px;
                     HorizontalLayout {
                         spacing: 6px;
                         Copy { text: "Presets"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
-                        ScheduleButton { label: "Work hours"; icon: @image-url("briefcase.svg"); enabled: root.editable; outlined: true; clicked => { root.preset(0); } }
-                        ScheduleButton { label: "Evenings"; icon: @image-url("moon.svg"); enabled: root.editable; outlined: true; clicked => { root.preset(1); } }
-                        ScheduleButton { label: "Weekends"; icon: @image-url("sunrise.svg"); enabled: root.editable; outlined: true; clicked => { root.preset(2); } }
-                        ScheduleButton { label: "Every hour"; icon: @image-url("infinity.svg"); enabled: root.editable; outlined: true; clicked => { root.preset(3); } }
+                        ScheduleButton { label: "Work hours"; icon: root.width >= 720px ? @image-url("briefcase.svg") : @image-url(""); enabled: root.editable; outlined: true; clicked => { root.preset(0); } }
+                        ScheduleButton { label: "Evenings"; icon: root.width >= 720px ? @image-url("moon.svg") : @image-url(""); enabled: root.editable; outlined: true; clicked => { root.preset(1); } }
+                        ScheduleButton { label: "Weekends"; icon: root.width >= 720px ? @image-url("sunrise.svg") : @image-url(""); enabled: root.editable; outlined: true; clicked => { root.preset(2); } }
+                        ScheduleButton { label: "Every hour"; icon: root.width >= 720px ? @image-url("infinity.svg") : @image-url(""); enabled: root.editable; outlined: true; clicked => { root.preset(3); } }
                         Rectangle { horizontal-stretch: 1; }
-                        ScheduleButton { label: "Clear"; icon: @image-url("eraser.svg"); enabled: root.editable && !root.empty; clicked => { root.preset(4); } }
+                        ScheduleButton { label: "Clear"; icon: root.width >= 720px ? @image-url("eraser.svg") : @image-url(""); enabled: root.editable && !root.empty; clicked => { root.preset(4); } }
                     }
 
                     grid-scroll := ScrollView {
@@ -483,10 +491,6 @@ export component SchedulePage inherits Rectangle {
                     }
                 }
             }
-            if root.selected >= 0: HorizontalLayout {
-                alignment: end;
-                ScheduleButton { label: "Open classic schedule"; enabled: root.editable; clicked => { root.classic(); } }
-            }
         }
     }
 
@@ -499,7 +503,9 @@ export component SchedulePage inherits Rectangle {
         height: root.height;
         cancel => { root.close-dialog(); }
         Copy {
-            text: root.dialog == 1 ? "This schedule needs a gap" : "Lock " + root.lists[root.selected] + " during its schedule";
+            text: root.dialog == 1 ? "This schedule needs a gap"
+                : root.dialog == 3 ? "Edit exact times"
+                : "Lock " + root.lists[root.selected] + " during its schedule";
             font-size: 19px; font-weight: 600; wrap: word-wrap;
         }
         if root.dialog == 1: Copy { text: root.notice; color: Theme.muted; wrap: word-wrap; }
@@ -521,6 +527,27 @@ export component SchedulePage inherits Rectangle {
                     primary: true;
                     enabled: method.ready;
                     clicked => { root.lock-save(method.method, method.length, method.password); method.clear-password(); }
+                }
+            }
+        }
+        if root.dialog == 3: VerticalLayout {
+            spacing: 10px;
+            Copy {
+                text: "Enter one local-time slot per line, such as Mon 09:30 17:15. End times earlier than their start continue into the next day.";
+                color: Theme.muted; wrap: word-wrap;
+            }
+            TextEdit {
+                height: 184px;
+                text <=> root.exact-text;
+                accessible-label: "Weekly schedule slots";
+            }
+            HorizontalLayout {
+                alignment: end; spacing: 8px;
+                ScheduleButton { label: "Cancel"; clicked => { root.close-dialog(); } }
+                ScheduleButton {
+                    label: "Save schedule";
+                    primary: true;
+                    clicked => { root.save-exact(root.exact-text); }
                 }
             }
         }

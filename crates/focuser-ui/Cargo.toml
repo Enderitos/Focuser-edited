@@ -11,6 +11,7 @@ desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-shell", "dep:tauri-
 native-tray = [
     "windows/Win32_NetworkManagement_IpHelper",
     "windows/Win32_UI_HiDpi",
+    "windows/Win32_UI_Accessibility",
     "windows/Win32_Networking_WinSock",
     "windows/Win32_System_RemoteDesktop",
     "windows/Win32_System_Com",

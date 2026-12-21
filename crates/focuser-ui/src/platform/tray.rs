@@ -2,6 +2,7 @@
 //! same app context and never depend on a settings window.
 mod countdown;
 mod digits;
+mod menu;
 
 use std::sync::{
     Arc, Mutex,
@@ -11,7 +12,7 @@ use std::sync::{
 use focuser_core::{BlockEngine, intentional_override::SiteGrant};
 use windows::{
     Win32::{
-        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM},
+        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
         System::LibraryLoader::GetModuleHandleW,
         UI::{Shell::*, WindowsAndMessaging::*},
     },
@@ -32,15 +33,10 @@ const TRAY_RETRY_TIMER: usize = 1;
 const TRAY_MENU: usize = 0;
 const OPEN: usize = 1;
 const QUIT: usize = 2;
-const WEBSITES: usize = 3;
-#[cfg(feature = "native-slint")]
-const WEBSITES_PREVIEW: usize = 4;
-#[cfg(feature = "native-slint")]
-const PRIMARY_WEBSITES: usize = WEBSITES_PREVIEW;
-#[cfg(not(feature = "native-slint"))]
-const PRIMARY_WEBSITES: usize = WEBSITES;
 static RECEIVER: AtomicIsize = AtomicIsize::new(0);
 static SHOW_WEBSITES_REQUESTED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "native-slint")]
+static WINDOW_OPEN_FAILED: AtomicBool = AtomicBool::new(false);
 // Compared on the existing blocker refresh, including when a grant appears
 // and is revoked between refreshes but the tray has already displayed it.
 static DISPLAYED_GRANTS: Mutex<Vec<SiteGrant>> = Mutex::new(Vec::new());
@@ -66,6 +62,12 @@ pub(crate) fn request_websites() {
 
 pub fn notify() {
     post_worker_message(WORKER);
+}
+
+#[cfg(feature = "native-slint")]
+pub(super) fn notify_window_open_failed() {
+    WINDOW_OPEN_FAILED.store(true, Ordering::Relaxed);
+    notify();
 }
 
 pub(crate) fn notify_overrides_changed() {
@@ -127,6 +129,7 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
         #[cfg(not(feature = "native-slint"))]
         super::website_override::register(instance)?;
+        #[cfg(not(feature = "native-slint"))]
         super::website_settings::register(instance)?;
         let tray_icon = match TrayIcon::load() {
             Ok(icon) => Some(icon),
@@ -190,6 +193,7 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
     }
 }
 
+#[cfg(not(feature = "native-slint"))]
 pub(super) fn window_icon(instance: HINSTANCE) -> windows::core::Result<HICON> {
     // SAFETY: Resource 1 is embedded in this executable. LR_SHARED makes the
     // handle system-owned and available for each class throughout its lifetime.
@@ -268,13 +272,19 @@ unsafe extern "system" fn default_window_proc(
     if message == WM_ENDSESSION && wparam.0 != 0 {
         super::startup_recovery::note_exit();
     }
+    if matches!(message, WM_MEASUREITEM | WM_DRAWITEM)
+        // SAFETY: Win32 supplies the item structures during the synchronous menu loop.
+        && unsafe { menu::handle_draw_message(message, lparam) }
+    {
+        return LRESULT(1);
+    }
     if message == TRAY {
         // Sent messages arrive directly here. Posted ones reach here via
         // DispatchMessageW. Defer actions in both cases to the outer loop.
         if wparam.0 == ICON_ID as usize {
             let action = match lparam.0 as u32 {
                 WM_RBUTTONUP => TRAY_MENU,
-                WM_LBUTTONUP => PRIMARY_WEBSITES,
+                WM_LBUTTONUP => OPEN,
                 _ => return LRESULT(0),
             };
             // SAFETY: Post only the scalar action to this same window.
@@ -301,15 +311,12 @@ unsafe fn message_loop(
 ) -> anyhow::Result<()> {
     #[cfg(not(feature = "native-slint"))]
     let mut dialog = None::<super::website_override::OverrideWindow>;
-    let mut websites = None::<super::website_settings::WebsiteWindow>;
+    #[cfg(not(feature = "native-slint"))]
+    let mut websites = None;
     #[cfg(feature = "native-slint")]
-    use super::{
-        slint_backend::ClassicRequest,
-        slint_process::{Preview, ViewRequest},
-        website_settings::ClassicPage,
-    };
+    use super::slint_process::{ViewRequest, WindowProcess};
     #[cfg(feature = "native-slint")]
-    let mut preview = Preview::new(elevated);
+    let mut window_process = WindowProcess::new(elevated);
     let mut message = MSG::default();
     // SAFETY: The window, icon descriptor and message storage stay live on
     // the GUI thread for the loop. The override window owns its controls.
@@ -318,15 +325,15 @@ unsafe fn message_loop(
             // A modal menu may dispatch the wake-up message itself. Service
             // pending opens once the outer UI loop regains control.
             show_requested_windows(|request| match request {
-                WindowRequest::Websites(action) => match action {
+                WindowRequest::Websites => {
                     #[cfg(feature = "native-slint")]
-                    WEBSITES_PREVIEW => preview.open(state, ViewRequest::Websites),
-                    WEBSITES => open_websites(window, state, &mut websites),
-                    _ => unreachable!("unexpected primary Websites action"),
-                },
+                    window_process.open(state, ViewRequest::Websites);
+                    #[cfg(not(feature = "native-slint"))]
+                    open_websites(window, state, &mut websites);
+                }
                 WindowRequest::Extension => {
                     #[cfg(feature = "native-slint")]
-                    preview.open(
+                    window_process.open(
                         state,
                         ViewRequest::Override {
                             from_extension: true,
@@ -337,15 +344,12 @@ unsafe fn message_loop(
                 }
             });
             #[cfg(feature = "native-slint")]
-            {
-                for request in preview.classic_requests() {
-                    open_websites(window, state, &mut websites);
-                    if let ClassicRequest::Schedule(list) = request
-                        && let Some(classic) = &mut websites
-                    {
-                        classic.open_from_modern(state, list, ClassicPage::Schedule);
-                    }
-                }
+            if WINDOW_OPEN_FAILED.swap(false, Ordering::Relaxed) {
+                balloon(
+                    icon,
+                    "Could not open Focuser",
+                    "Choose Open Focuser from the tray to retry. If it fails again, sign out of Windows and sign back in. Blocking is still running.",
+                );
             }
             match GetMessageW(&mut message, None, 0, 0).0 {
                 -1 => return Err(windows::core::Error::from_win32().into()),
@@ -359,7 +363,7 @@ unsafe fn message_loop(
                 super::maintenance::SHUTDOWN if message.hwnd == window && elevated => {
                     match super::maintenance::receive_shutdown(message.wParam.0, state, || {
                         #[cfg(feature = "native-slint")]
-                        preview.close_for_upgrade()?;
+                        window_process.close_for_upgrade()?;
                         Ok(())
                     }) {
                         Ok(true) => return Ok(()),
@@ -371,7 +375,7 @@ unsafe fn message_loop(
                 }
                 TRAY_ACTION if message.hwnd == window => {
                     let action = if message.wParam.0 == TRAY_MENU {
-                        let selection = tray_menu(window);
+                        let selection = menu::track(window);
                         // The menu's modal loop may consume timer or change messages.
                         countdown.refresh(icon, state, false);
                         selection
@@ -379,18 +383,7 @@ unsafe fn message_loop(
                         message.wParam.0
                     };
                     match action {
-                        #[cfg(not(feature = "native-slint"))]
-                        OPEN => open_override(window, &mut dialog, override_sites(state)),
-                        #[cfg(feature = "native-slint")]
-                        OPEN => preview.open(
-                            state,
-                            ViewRequest::Override {
-                                from_extension: false,
-                            },
-                        ),
-                        WEBSITES => open_websites(window, state, &mut websites),
-                        #[cfg(feature = "native-slint")]
-                        WEBSITES_PREVIEW => preview.open(state, ViewRequest::Websites),
+                        OPEN => SHOW_WEBSITES_REQUESTED.store(true, Ordering::Relaxed),
                         QUIT => {
                             if let Some(reason) = crate::quit_blocked_by(state) {
                                 balloon(icon, "Focuser is locked", &reason);
@@ -458,13 +451,10 @@ unsafe fn message_loop(
                     _ => {}
                 },
                 _ => {
+                    #[cfg(not(feature = "native-slint"))]
                     if let Some(settings) = websites.as_mut()
                         && settings.handle(&message, state)
                     {
-                        #[cfg(feature = "native-slint")]
-                        if let Some(list) = settings.take_override_settings_request() {
-                            preview.open(state, ViewRequest::OverrideSettings(list));
-                        }
                         if !settings.is_open() {
                             websites = None;
                         }
@@ -488,13 +478,13 @@ unsafe fn message_loop(
 }
 
 enum WindowRequest {
-    Websites(usize),
+    Websites,
     Extension,
 }
 
 fn show_requested_windows(mut show: impl FnMut(WindowRequest)) {
     if SHOW_WEBSITES_REQUESTED.swap(false, Ordering::Relaxed) {
-        show(WindowRequest::Websites(PRIMARY_WEBSITES));
+        show(WindowRequest::Websites);
     }
     if api::SHOW_WINDOW_REQUESTED.swap(false, Ordering::Relaxed) {
         show(WindowRequest::Extension);
@@ -541,6 +531,7 @@ pub(super) fn activate_window(window: HWND) {
     }
 }
 
+#[cfg(not(feature = "native-slint"))]
 fn open_websites(
     owner: HWND,
     state: &AppState,
@@ -580,36 +571,6 @@ fn open_override(
             Ok(window) => *dialog = Some(window),
             Err(error) => tracing::warn!(%error, "Could not open Intentional Override"),
         }
-    }
-}
-
-unsafe fn tray_menu(window: HWND) -> usize {
-    // SAFETY: The menu is owned here and destroyed after tracking returns.
-    unsafe {
-        let Ok(menu) = CreatePopupMenu() else {
-            return 0;
-        };
-        let _ = AppendMenuW(menu, MF_STRING, WEBSITES, w!("Manage websites"));
-        #[cfg(feature = "native-slint")]
-        let _ = AppendMenuW(menu, MF_STRING, WEBSITES_PREVIEW, w!("Websites preview"));
-        let _ = AppendMenuW(menu, MF_STRING, OPEN, w!("Intentional Override"));
-        let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("Quit"));
-        let mut point = POINT::default();
-        let _ = GetCursorPos(&mut point);
-        let _ = SetForegroundWindow(window);
-        let selected = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-            point.x,
-            point.y,
-            0,
-            window,
-            None,
-        )
-        .0 as usize;
-        let _ = PostMessageW(window, WM_NULL, WPARAM(0), LPARAM(0));
-        let _ = DestroyMenu(menu);
-        selected
     }
 }
 
@@ -920,6 +881,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(not(feature = "native-slint"))]
     fn verify_window(hwnd: HWND, owner: HWND, branded: HICON) {
         // SAFETY: The on-demand window is alive and owned by this thread.
         unsafe {
@@ -944,7 +906,9 @@ mod tests {
         // SAFETY: The test registers and dispatches the test windows on this thread.
         let instance = HINSTANCE(unsafe { GetModuleHandleW(None) }.unwrap().0);
         let window = create_tray_window(instance).unwrap();
+        #[cfg(not(feature = "native-slint"))]
         let branded = window_icon(instance).expect("executable contains the Focuser icon");
+        #[cfg(not(feature = "native-slint"))]
         super::super::website_settings::register_for_test(instance);
         #[cfg(not(feature = "native-slint"))]
         super::super::website_override::register(instance).unwrap();
@@ -968,10 +932,7 @@ mod tests {
             .unwrap();
         }
         let click = next_message(window, TRAY_ACTION).wParam.0;
-        #[cfg(feature = "native-slint")]
-        assert_eq!(click, WEBSITES_PREVIEW);
-        #[cfg(not(feature = "native-slint"))]
-        assert_eq!(click, WEBSITES);
+        assert_eq!(click, OPEN);
 
         // SAFETY: This is the posted notification retrieved above.
         unsafe { DispatchMessageW(&next_message(window, TRAY)) };
@@ -986,6 +947,7 @@ mod tests {
         let api_state = Arc::clone(&state);
         std::thread::spawn(move || api::serve(server, api_state));
         RECEIVER.store(window.0 as isize, Ordering::Relaxed);
+        #[cfg(not(feature = "native-slint"))]
         let mut settings = None;
         #[cfg(not(feature = "native-slint"))]
         let mut override_dialog = None;
@@ -1009,12 +971,8 @@ mod tests {
             show_requested_windows(|request| {
                 activations += 1;
                 match request {
-                    WindowRequest::Websites(action) => {
+                    WindowRequest::Websites => {
                         assert!(is_get);
-                        assert_eq!(
-                            action, click,
-                            "existing-instance activation must match the tray click"
-                        );
                         #[cfg(not(feature = "native-slint"))]
                         open_websites(window, &state, &mut settings);
                     }
@@ -1037,19 +995,12 @@ mod tests {
                 verify_window(hwnd, window, branded);
             }
         }
-        // Exercise the classic editor directly in Slint builds. Hosted runners
-        // without an unelevated shell cannot exercise the real Slint child here.
-        #[cfg(feature = "native-slint")]
-        {
-            assert!(settings.is_none());
-            open_websites(window, &state, &mut settings);
-            verify_window(settings.as_ref().unwrap().hwnd(), window, branded);
-        }
-
         RECEIVER.store(0, Ordering::Relaxed);
-        drop(settings);
         #[cfg(not(feature = "native-slint"))]
-        drop(override_dialog);
+        {
+            drop(settings);
+            drop(override_dialog);
+        }
         // SAFETY: The test no longer uses the hidden owner.
         unsafe { DestroyWindow(window).unwrap() };
     }

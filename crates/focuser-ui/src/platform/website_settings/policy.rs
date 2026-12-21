@@ -1,16 +1,16 @@
 //! On-demand schedule, allowance and protection forms. The command engine owns policy.
 use super::{ACTION, AppState, CLASS, CLOSE, append, read_text, selection, send, set_text};
-use chrono::{NaiveTime, Weekday};
-#[cfg(not(feature = "native-slint"))]
+use crate::platform::schedule_slots::{schedule_command, schedule_text};
+
 use focuser_app::command::LockSetup;
 use focuser_app::{Command, CommandResult, execute};
-#[cfg(not(feature = "native-slint"))]
+
 use focuser_common::types::{Lock, ScheduledLockState};
 use focuser_common::{
     allowance::{AllowanceMatch, AllowanceStatus},
-    types::{BlockList, EntityId, TimeSlot},
+    types::{BlockList, EntityId},
 };
-#[cfg(not(feature = "native-slint"))]
+
 use windows::Win32::{
     Foundation::{LPARAM, LRESULT, WPARAM},
     UI::{
@@ -39,22 +39,21 @@ const UPDATE: usize = 204;
 const DELETE: usize = 205;
 const RESET: usize = 206;
 const REFRESH: usize = 207;
-#[cfg(not(feature = "native-slint"))]
+
 const PROTECT: usize = 208;
-#[cfg(not(feature = "native-slint"))]
+
 const REMOVE_RECURRING: usize = 209;
-#[cfg(not(feature = "native-slint"))]
+
 const RELOCK: usize = 210;
-#[cfg(not(feature = "native-slint"))]
+
 const CHALLENGE: usize = 211;
-#[cfg(not(feature = "native-slint"))]
+
 const UNLOCK: usize = 212;
 const DAILY_SELECT: usize = 220;
-#[cfg(not(feature = "native-slint"))]
+
 const LOCK_SCOPE: usize = 221;
 
 pub(super) fn is_button(id: usize) -> bool {
-    #[cfg(not(feature = "native-slint"))]
     if (PROTECT..=UNLOCK).contains(&id) {
         return true;
     }
@@ -62,7 +61,6 @@ pub(super) fn is_button(id: usize) -> bool {
 }
 
 pub(super) fn is_selection(id: usize) -> bool {
-    #[cfg(not(feature = "native-slint"))]
     if id == LOCK_SCOPE {
         return true;
     }
@@ -72,7 +70,7 @@ pub(super) fn is_selection(id: usize) -> bool {
 pub(super) enum PolicyKind {
     Schedule,
     Allowances,
-    #[cfg(not(feature = "native-slint"))]
+
     Protection,
 }
 
@@ -87,7 +85,7 @@ pub(super) struct PolicyWindow {
 enum Form {
     Schedule(HWND),
     Allowances(AllowanceForm),
-    #[cfg(not(feature = "native-slint"))]
+
     Protection(ProtectionForm),
 }
 
@@ -102,7 +100,6 @@ struct AllowanceForm {
     snapshot: Vec<AllowanceStatus>,
 }
 
-#[cfg(not(feature = "native-slint"))]
 struct ProtectionForm {
     scope: HWND,
     method: HWND,
@@ -125,7 +122,7 @@ impl PolicyWindow {
         let title = match kind {
             PolicyKind::Schedule => "Weekly schedule",
             PolicyKind::Allowances => "Website allowances",
-            #[cfg(not(feature = "native-slint"))]
+
             PolicyKind::Protection => "Website protection",
         };
         anyhow::ensure!(
@@ -175,7 +172,8 @@ impl PolicyWindow {
                                 .as_ref()
                                 .and_then(|list| list.schedule.as_ref())
                                 .map_or(&[], |schedule| &schedule.time_slots),
-                        ),
+                        )
+                        .replace('\n', "\r\n"),
                     );
                     build.button("Save weekly schedule", (16, 373, 185, 27), SAVE_SCHEDULE)?;
                     build.button("Set always active", (211, 373, 165, 27), ALWAYS)?;
@@ -184,7 +182,7 @@ impl PolicyWindow {
                 PolicyKind::Allowances => {
                     Form::Allowances(AllowanceForm::build(&build, selected.as_ref())?)
                 }
-                #[cfg(not(feature = "native-slint"))]
+
                 PolicyKind::Protection => Form::Protection(ProtectionForm::build(&build)?),
             };
             let status = build.label("", (16, 427, 610, 52))?;
@@ -215,24 +213,6 @@ impl PolicyWindow {
         }
         panel.focus();
         Ok(panel)
-    }
-
-    #[cfg(feature = "native-slint")]
-    pub(super) fn matches_modern_target(&self, list: EntityId, page: &super::ClassicPage) -> bool {
-        use super::ClassicPage;
-        self.list_id == Some(list)
-            && matches!(
-                (&self.form, page),
-                (Form::Schedule(_), ClassicPage::Schedule)
-            )
-    }
-
-    #[cfg(feature = "native-slint")]
-    pub(super) fn show_switch_hint(&self) {
-        set_text(
-            self.status,
-            "Close this dialog before opening a different list or policy.",
-        );
     }
 
     pub(super) fn focus(&self) {
@@ -288,7 +268,7 @@ impl PolicyWindow {
         match &mut self.form {
             Form::Schedule(_) => {}
             Form::Allowances(form) => form.reload(state, self.list_id, preferred)?,
-            #[cfg(not(feature = "native-slint"))]
+
             Form::Protection(form) => {
                 if let Some(id) = self.list_id {
                     form.render(&read_list(state, id)?);
@@ -319,7 +299,7 @@ impl PolicyWindow {
                 Ok(Some("Schedule saved."))
             }
             Form::Allowances(form) => form.apply(state, list_id, action),
-            #[cfg(not(feature = "native-slint"))]
+
             Form::Protection(form) => form.apply(state, required_list(list_id)?, action),
             _ => Ok(None),
         }
@@ -344,54 +324,6 @@ pub(super) fn read_list(state: &AppState, id: EntityId) -> anyhow::Result<BlockL
         .into_iter()
         .find(|list| list.id == id)
         .ok_or_else(|| anyhow::anyhow!("This block list no longer exists."))
-}
-
-fn schedule_text(slots: &[TimeSlot]) -> String {
-    slots
-        .iter()
-        .map(|slot| format!("{} {} {}", slot.day, slot.start, slot.end))
-        .collect::<Vec<_>>()
-        .join("\r\n")
-}
-
-fn schedule_command(list_id: EntityId, text: &str, always_active: bool) -> anyhow::Result<Command> {
-    let mut slots = Vec::new();
-    if !always_active {
-        for (index, line) in text.lines().enumerate() {
-            if line.trim().is_empty() {
-                continue;
-            }
-            let mut parts = line.split_whitespace();
-            let day = parts.next().and_then(|day| day.parse::<Weekday>().ok());
-            let start = parts.next().and_then(parse_time);
-            let end = parts.next().and_then(parse_time);
-            match (day, start, end, parts.next()) {
-                (Some(day), Some(start), Some(end), None) => {
-                    slots.push(TimeSlot { day, start, end })
-                }
-                _ => anyhow::bail!(
-                    "Line {} must contain a weekday, start time and end time.",
-                    index + 1
-                ),
-            }
-        }
-        anyhow::ensure!(
-            !slots.is_empty(),
-            "Enter at least one slot or choose Set always active."
-        );
-    }
-    Ok(Command::UpdateSchedule {
-        list_id,
-        slots,
-        always_active,
-    })
-}
-
-fn parse_time(value: &str) -> Option<NaiveTime> {
-    value
-        .parse()
-        .or_else(|_| NaiveTime::parse_from_str(value, "%H:%M"))
-        .ok()
 }
 
 fn optional_number(text: &str, name: &str) -> anyhow::Result<Option<u32>> {
@@ -527,7 +459,7 @@ fn check(control: HWND, value: bool) {
 }
 
 mod allowances;
-#[cfg(not(feature = "native-slint"))]
+
 mod protection;
 #[cfg(test)]
 mod tests;

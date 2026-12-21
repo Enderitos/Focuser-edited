@@ -1,6 +1,6 @@
 import { Modal } from "modal.slint";
-import { AboutSlint, LineEdit, ScrollView } from "std-widgets.slint";
-import { ActionButton, Card, Copy, Theme, Toggle } from "theme.slint";
+import { AboutSlint, ScrollView } from "std-widgets.slint";
+import { ActionButton, Card, Copy, Theme, Toggle, LineEdit } from "theme.slint";
 
 export struct SettingsValues {
     ready: bool,
@@ -109,7 +109,6 @@ export component SettingsPage inherits VerticalLayout {
     in property <[SettingsBrowser]> browsers;
     in property <string> notice;
     in property <bool> failed;
-    callback refresh();
     callback save(string, string);
     callback action(string);
     callback browser-action(int);
@@ -117,18 +116,11 @@ export component SettingsPage inherits VerticalLayout {
 
     padding: 24px;
     spacing: 12px;
-    HorizontalLayout {
-        VerticalLayout {
-            horizontal-stretch: 1;
-            spacing: 5px;
-            Copy { text: "Settings"; font-size: 27px; font-weight: 600; }
-            Copy { text: "Manage startup, browser enforcement, focus sounds and backups."; color: Theme.muted; }
-        }
-        ActionButton {
-            label: "Refresh";
-            outlined: true;
-            clicked => { root.refresh(); }
-        }
+    VerticalLayout {
+        vertical-stretch: 0;
+        spacing: 5px;
+        Copy { text: "Settings"; font-size: 27px; font-weight: 600; }
+        Copy { text: "Manage startup, browser enforcement, focus sounds and backups."; color: Theme.muted; wrap: word-wrap; }
     }
     if root.notice != "": Copy {
         text: root.notice;
@@ -172,8 +164,14 @@ export component SettingsPage inherits VerticalLayout {
         }
     }
     if root.values.ready: scroll := ScrollView {
-        VerticalLayout {
-            width: scroll.visible-width;
+        vertical-stretch: 1;
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        content-height: body.preferred-height;
+        body := VerticalLayout {
+            width: min(1096px, scroll.visible-width);
+            x: (scroll.visible-width - self.width) / 2;
+            height: self.preferred-height;
             padding-right: 12px;
             spacing: 15px;
             Section {

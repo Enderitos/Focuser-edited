@@ -1,4 +1,7 @@
+import { Button as StandardButton, ComboBox as StandardComboBox, LineEdit as StandardLineEdit } from "std-widgets.slint";
+
 export global Theme {
+    out property <length> control-height: 36px;
     out property <color> canvas: #0b0b11;
     out property <color> sidebar: #14141c;
     out property <color> card: #14141c;
@@ -20,6 +23,29 @@ export component Copy inherits Text {
     font-size: 14px;
 }
 
+export component Button inherits StandardButton {
+    height: Theme.control-height;
+}
+
+export component ComboBox inherits StandardComboBox {
+    height: Theme.control-height;
+}
+
+export component LineEdit inherits StandardLineEdit {
+    height: Theme.control-height;
+}
+
+export component EmptyState inherits VerticalLayout {
+    in property <string> heading;
+    in property <string> description;
+    vertical-stretch: 1;
+    alignment: center;
+    spacing: 8px;
+    Copy { text: root.heading; font-size: 19px; font-weight: 600; horizontal-alignment: center; }
+    if root.description != "": Copy { text: root.description; color: Theme.muted; wrap: word-wrap; horizontal-alignment: center; }
+    @children
+}
+
 export component ActionButton inherits Rectangle {
     in property <string> label;
     in property <string> hint: label;
@@ -33,13 +59,12 @@ export component ActionButton inherits Rectangle {
     out property <bool> hovered: pointer.has-hover;
     callback clicked;
     border-radius: 6px;
-    border-color: keys.has-focus ? Theme.violet : Theme.border;
-    border-width: keys.has-focus ? 2px : root.outlined ? 1px : 0px;
+    border-color: root.enabled && keys.has-focus ? Theme.violet : Theme.border;
+    border-width: root.enabled && keys.has-focus ? 2px : root.outlined ? 1px : 0px;
     background: root.primary ? (!root.enabled ? #4d3580 : pointer.has-hover ? #9d76ff : Theme.violet)
         : root.selected ? #1c1c27 : pointer.has-hover ? #252533 : root.outlined ? Theme.card : transparent;
-    in property <length> control-height: 32px;
-    min-height: root.control-height;
-    preferred-height: root.control-height;
+    in property <length> control-height: Theme.control-height;
+    height: root.control-height;
     forward-focus: keys;
     accessible-role: button;
     accessible-label: hint;
@@ -48,7 +73,7 @@ export component ActionButton inherits Rectangle {
     keys := FocusScope {
         enabled: root.enabled;
         key-pressed(event) => {
-            if (event.text == Key.Return || event.text == Key.Space) {
+            if (root.enabled && (event.text == Key.Return || event.text == Key.Space)) {
                 root.clicked();
                 return accept;
             }
@@ -74,7 +99,7 @@ export component ActionButton inherits Rectangle {
         }
         if root.label != "": Copy {
             text: root.label;
-            font-size: 13px;
+            font-size: 14px;
             font-weight: 500;
             color: root.enabled ? Theme.ink : Theme.muted;
             vertical-alignment: center;
@@ -84,29 +109,33 @@ export component ActionButton inherits Rectangle {
 
 export component Toggle inherits ActionButton {
     in property <bool> checked;
-    width: 32px;
-    height: 20px;
-    control-height: 20px;
-    border-radius: 10px;
-    background: !root.enabled ? #282735 : root.checked ? Theme.violet : #2e2e3f;
+    width: 38px;
+    control-height: 28px;
+    border-radius: 8px;
+    background: transparent;
     accessible-role: switch;
     accessible-checkable: true;
     accessible-checked: checked;
     Rectangle {
-        width: 14px;
-        height: 14px;
-        x: root.checked ? 15px : 3px;
-        y: 3px;
-        border-radius: 7px;
-        background: root.enabled ? Theme.ink : #6e6e88;
+        width: 32px;
+        height: 20px;
+        border-radius: 10px;
+        background: !root.enabled ? #282735 : root.checked ? Theme.violet : root.hovered ? #3e3652 : #2e2e3f;
+        Rectangle {
+            width: 14px;
+            height: 14px;
+            x: root.checked ? 15px : 3px;
+            y: 3px;
+            border-radius: 7px;
+            background: root.enabled ? Theme.ink : #6e6e88;
+        }
     }
 }
 
 export component TabButton inherits ActionButton {
-    control-height: 36px;
     min-width: 96px;
     outlined: true;
     hint: self.selected ? self.label + ", selected" : self.label;
-    background: self.selected ? (self.hovered ? #754bcc : #633cb3)
+    background: !self.enabled ? #191722 : self.selected ? (self.hovered ? #754bcc : #633cb3)
         : self.hovered ? #30263f : #211d2b;
 }

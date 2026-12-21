@@ -1,11 +1,12 @@
 pub(crate) mod instance;
 pub(crate) mod maintenance;
+mod schedule_slots;
 #[cfg(feature = "native-slint")]
 mod settings_files;
 #[cfg(feature = "native-slint")]
-mod slint_commands;
-#[cfg(feature = "native-slint")]
 mod slint_backend;
+#[cfg(feature = "native-slint")]
+mod slint_commands;
 pub(crate) mod slint_launch;
 #[cfg(feature = "native-slint")]
 pub(crate) mod slint_process;
@@ -15,4 +16,5 @@ pub(crate) mod startup_recovery;
 pub mod tray;
 #[cfg(not(feature = "native-slint"))]
 mod website_override;
+#[cfg(not(feature = "native-slint"))]
 mod website_settings;
