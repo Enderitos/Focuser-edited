@@ -133,6 +133,7 @@ export struct ListRow {
     can-change-lock: bool,
     protected: bool,
     can-toggle: bool,
+    can-delete: bool,
     override_configured: bool,
     override_enabled: bool,
     override_locked: bool,
@@ -178,7 +179,9 @@ component ListCard inherits Card {
             alignment: center;
             Toggle {
                 checked: root.item.enabled;
-                hint: (self.checked ? "Disable " : "Enable ") + root.item.title;
+                hint: root.item.temporary && self.checked
+                    ? root.item.title + " stays enabled during temporary editing"
+                    : (self.checked ? "Disable " : "Enable ") + root.item.title;
                 enabled: root.item.can-toggle;
                 clicked => { root.toggle(); }
             }
@@ -205,7 +208,7 @@ component ListCard inherits Card {
         ListIconButton {
             icon: @image-url("trash-2.svg");
             hint: "Delete " + root.item.title;
-            enabled: !root.item.restricted;
+            enabled: root.item.can-delete;
             clicked => { root.remove(); }
         }
     }

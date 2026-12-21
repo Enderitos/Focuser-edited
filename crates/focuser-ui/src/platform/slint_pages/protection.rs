@@ -123,7 +123,11 @@ pub(super) fn remaining(list: &BlockList) -> String {
     list.temporary_unlock_until()
         .map_or_else(String::new, |end| {
             let seconds = (end - chrono::Utc::now()).num_seconds().max(0);
-            format!("Unlocked · {}:{:02} left", seconds / 60, seconds % 60)
+            format!(
+                "Editing unlocked · {}:{:02} left",
+                seconds / 60,
+                seconds % 60
+            )
         })
 }
 

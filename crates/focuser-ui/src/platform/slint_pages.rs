@@ -16,7 +16,7 @@ use crate::platform::{
     slint_backend::{Backend, execute},
     slint_commands::{self, EXCEPTION_KINDS, Starter, WEBSITE_KINDS},
 };
-use focuser_app::{Command, CommandResult, command::ProtectionInfo};
+use focuser_app::{Command, CommandResult};
 use focuser_common::types::{
     BlockList, EntityId, ExceptionType, ScheduledLockState, WebsiteMatchType,
 };
@@ -38,7 +38,6 @@ fn bind_with_clock(
         override_target: None,
         state,
         lists: Vec::new(),
-        protection: Vec::new(),
         focus_lock: None,
         selected: None,
         query: String::new(),
@@ -672,7 +671,6 @@ struct Page {
     override_target: Option<EntityId>,
     state: Arc<Backend>,
     lists: Vec<BlockList>,
-    protection: Vec<ProtectionInfo>,
     focus_lock: Option<EntityId>,
     selected: Option<EntityId>,
     query: String,
@@ -725,11 +723,6 @@ impl Page {
         if !self.lists.iter().any(|list| Some(list.id) == self.selected) {
             self.close_protection(view);
             self.selected = self.lists.first().map(|list| list.id);
-        }
-        if let Ok(CommandResult::ProtectionStatus(status)) =
-            execute(&self.state, Command::GetProtectionStatus)
-        {
-            self.protection = status;
         }
         self.focus_lock = match execute(&self.state, Command::PomodoroStatus) {
             Ok(CommandResult::PomodoroStatus(Some(status))) if status.locked_rounds_left > 0 => {
@@ -925,14 +918,13 @@ impl Page {
             .lists
             .iter()
             .map(|list| {
-                let lock = self
-                    .protection
-                    .iter()
-                    .find(|lock| lock.block_list_id == list.id);
+                let lock = list.effective_protection();
                 let scheduled = list.scheduled_lock_state() == ScheduledLockState::Locked;
                 let focus = self.focus_lock == Some(list.id);
-                let protection = if let Some(lock) = lock {
-                    lock.remaining_seconds.map_or_else(
+                let restricted = focus || lock.as_ref().is_some_and(|p| p.prevent_modification);
+                let active_lock = lock.as_ref().filter(|_| list.enabled);
+                let protection = if let Some(lock) = active_lock {
+                    lock.remaining_seconds().map_or_else(
                         || "Protected until unlocked".into(),
                         |seconds| format!("Protected · {} min left", seconds.div_ceil(60)),
                     )
@@ -943,7 +935,7 @@ impl Page {
                 } else {
                     String::new()
                 };
-                let protected = list.has_active_protection() || scheduled || focus;
+                let protected = active_lock.is_some() || scheduled || focus;
                 let remaining = protection::remaining(list);
                 let temporary = !remaining.is_empty();
                 let protection = match (temporary, protection.is_empty()) {
@@ -955,7 +947,7 @@ impl Page {
                     ("Relock now", true)
                 } else if !protected {
                     ("Lock", true)
-                } else if list.has_active_protection() && list.effective_lock().is_some() {
+                } else if active_lock.is_some() && list.effective_lock().is_some() {
                     ("Unlock", true)
                 } else {
                     let label = if list.manual_protection().is_some() {
@@ -969,8 +961,7 @@ impl Page {
                     .intentional_override_protection
                     .as_ref()
                     .is_some_and(|p| p.is_active());
-                let override_locked =
-                    list.effective_protection().is_some() || focus || legacy_override;
+                let override_locked = lock.is_some() || focus || legacy_override;
                 ListRow {
                     legacy_override,
                     override_locked,
@@ -984,11 +975,11 @@ impl Page {
                     enabled: list.enabled,
                     active: list.is_effectively_active(),
                     protection: protection.into(),
-                    restricted: temporary || lock.is_some() || scheduled || focus,
+                    restricted,
+                    can_delete: !restricted && !temporary && !legacy_override,
                     protected,
-                    can_toggle: !temporary
-                        && ((!list.enabled && !scheduled)
-                            || !(lock.is_some() || scheduled || focus)),
+                    // Temporary unlock permits editing while the list stays enabled.
+                    can_toggle: !list.enabled || (!temporary && !restricted),
                     temporary,
                     lock_action: lock_action.into(),
                     can_change_lock,
@@ -1382,6 +1373,88 @@ mod tests {
             "Locked until expiry"
         );
         assert!(!view.get_block_lists().row_data(0).unwrap().can_change_lock);
+    }
+
+    #[test]
+    fn block_list_controls_follow_temporary_unlock_and_relock() {
+        use chrono::{Duration, Utc};
+        use focuser_common::types::{Lock, Protection};
+
+        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let mut list = BlockList::new("Focus");
+        list.protection = Some(Protection::until_unlocked());
+        list.lock = Some(Lock::RandomText { length: 8 });
+        db.create_block_list(&list).unwrap();
+        let state = Arc::new(AppState::new_headless(BlockEngine::new(db).unwrap()));
+        let view = WebsitesWindow::new().unwrap();
+        bind(&view, Backend::local(state.clone())).unwrap();
+        view.set_page(1);
+        view.invoke_refresh();
+        let row = || view.get_block_lists().row_data(0).unwrap();
+        let assert_locked = || {
+            let row = row();
+            assert!(row.restricted && row.protected && !row.temporary);
+            assert!(!row.can_toggle && !row.can_delete);
+            assert_eq!(row.lock_action, "Unlock");
+        };
+        assert_locked();
+
+        let set_deadline = |deadline| {
+            let mut engine = state.engine.lock().unwrap();
+            let mut stored = engine.db().get_block_list(list.id).unwrap();
+            stored.manual_edit_until = Some(deadline);
+            engine.db().update_block_list(&stored).unwrap();
+            engine.refresh().unwrap();
+        };
+        let assert_editable = || {
+            let row = row();
+            assert!(row.temporary && !row.restricted && !row.protected);
+            assert!(row.enabled && !row.can_toggle && !row.can_delete);
+            assert_eq!(row.lock_action, "Relock now");
+        };
+
+        set_deadline(Utc::now() + Duration::minutes(5));
+        view.invoke_refresh_list_status();
+        assert_editable();
+        view.invoke_toggle_list(row().id);
+        assert!(view.get_failed());
+        assert!(row().enabled);
+        view.set_rename_target(row().id);
+        view.invoke_create_list("Renamed while unlocked".into());
+        assert_eq!(row().title, "Renamed while unlocked");
+
+        set_deadline(Utc::now() - Duration::seconds(1));
+        view.invoke_refresh_list_status();
+        assert_locked();
+
+        set_deadline(Utc::now() + Duration::minutes(5));
+        view.invoke_refresh_list_status();
+        assert_editable();
+        view.invoke_open_protection(row().id);
+        assert_locked();
+    }
+
+    #[test]
+    fn block_list_toggle_respects_the_modification_flag() {
+        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let mut list = BlockList::new("Focus");
+        let mut protection = focuser_common::types::Protection::for_duration(5);
+        protection.prevent_modification = false;
+        list.protection = Some(protection);
+        db.create_block_list(&list).unwrap();
+        let state = Arc::new(AppState::new_headless(BlockEngine::new(db).unwrap()));
+        let view = WebsitesWindow::new().unwrap();
+        bind(&view, Backend::local(state)).unwrap();
+        view.set_page(1);
+        view.invoke_refresh();
+
+        let row = view.get_block_lists().row_data(0).unwrap();
+        assert!(row.enabled && row.protected && row.can_toggle);
+        view.invoke_toggle_list(row.id);
+        assert!(!view.get_failed());
+        assert!(!view.get_block_lists().row_data(0).unwrap().enabled);
     }
 
     #[test]
