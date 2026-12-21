@@ -5,6 +5,10 @@ on:
     branches: [native-win32-website-management, codex/slint-websites-ci, native-win32-watchdog]
   workflow_dispatch:
 
+concurrency:
+  group: windows-slint-preview-${{ github.event_name == 'push' && github.run_attempt == '1' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.run_attempt == '1' }}
+
 permissions:
   contents: read
 
@@ -13,6 +17,7 @@ env:
   SOURCE_BRANCH: ${{ github.ref_name }}
   PREVIEW_CI: ${{ github.run_id }}
   PREVIEW_ATTEMPT: ${{ github.run_attempt }}
+  CARGO_INCREMENTAL: '0'
 
 jobs:
   preview:
@@ -30,6 +35,15 @@ jobs:
         with:
           toolchain: 1.100.1
           targets: x86_64-pc-windows-msvc
+      # Cache dependencies only on upstream pushes. Manual validation is cache-free.
+      - name: Cache Slint preview dependencies
+        if: github.repository == 'Enderitos/Focuser-edited' && github.event_name == 'push'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: slint-${{ github.ref_name }}-windows-2025-x86_64-pc-windows-msvc-release-native-slint-messaging-cli-${{ hashFiles('Cargo.lock') }}
+          env-vars: ImageOS ImageVersion
+          cache-bin: 'false'
+          cache-workspace-crates: 'false'
       - name: Check native runtime dependencies
         shell: pwsh
         run: |
@@ -68,7 +82,8 @@ jobs:
           }
       - name: Test the native messaging host
         if: ${{ !cancelled() }}
-        run: cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-native
+        # Match the host and CLI build's features while running only host tests.
+        run: cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-native -p focuser-cli --bin focuser-native
       - name: Test startup settings, maintenance guards, and exit recovery
         if: ${{ !cancelled() }}
         shell: powershell

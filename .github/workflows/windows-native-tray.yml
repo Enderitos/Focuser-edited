@@ -5,8 +5,15 @@ on:
     branches: [native-win32-tray-milestone, native-win32-website-management, codex/slint-websites-ci, native-win32-watchdog]
   workflow_dispatch:
 
+concurrency:
+  group: windows-native-tray-${{ github.event_name == 'push' && github.run_attempt == '1' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.run_attempt == '1' }}
+
 permissions:
   contents: read
+
+env:
+  CARGO_INCREMENTAL: '0'
 
 jobs:
   compile:
@@ -20,6 +27,16 @@ jobs:
         with:
           toolchain: 1.100.1
           targets: x86_64-pc-windows-msvc
+      # Use only branch-scoped dependency caches from the upstream push workflow.
+      # Manual validation starts with a fresh target directory and Cargo registry.
+      - name: Cache native tray dependencies
+        if: github.repository == 'Enderitos/Focuser-edited' && github.event_name == 'push'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: tray-${{ github.ref_name }}-windows-2025-x86_64-pc-windows-msvc-release-native-tray-messaging-${{ hashFiles('Cargo.lock') }}
+          env-vars: ImageOS ImageVersion
+          cache-bin: 'false'
+          cache-workspace-crates: 'false'
       - name: Inspect and compile the native desktop and messaging host
         if: github.ref_name != 'native-win32-website-management'
         shell: pwsh
@@ -28,9 +45,7 @@ jobs:
           $deps = cargo tree --locked --target $target -p focuser-ui --no-default-features --features native-tray --prefix none
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($deps -match '^(slint |i-slint-|tauri(?:-| )|wry |webview2)') { throw 'Unexpected Slint or webview dependency' }
-          cargo build --locked --release --target $target -p focuser-ui --no-default-features --features native-tray
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo build --locked --release --target $target -p focuser-native
+          cargo build --locked --release --target $target -p focuser-ui -p focuser-native --no-default-features --features focuser-ui/native-tray
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-FileHash "target/$target/release/focuser-ui.exe", "target/$target/release/focuser-native.exe"
       - name: Test Windows startup task settings
@@ -43,13 +58,14 @@ jobs:
         if: github.ref_name != 'native-win32-tray-milestone'
         shell: pwsh
         run: |
-          cargo test --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-tray --bin focuser-ui platform::
+          # Select the same packages and features as the release build for dependency reuse.
+          cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-ui -p focuser-native --no-default-features --features focuser-ui/native-tray --bin focuser-ui platform::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-tray --bin focuser-ui machine_install::tests::
+          cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-ui -p focuser-native --no-default-features --features focuser-ui/native-tray --bin focuser-ui machine_install::tests::
       - name: Test shared Mindful Unlock protection
         if: github.ref_name == 'native-win32-watchdog'
         shell: pwsh
-        run: cargo test --locked --target x86_64-pc-windows-msvc -p focuser-app --lib mindful_unlock
+        run: cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-app -p focuser-ui -p focuser-native --no-default-features --features focuser-ui/native-tray --lib mindful_unlock
   uninstall:
     if: github.ref_name == 'native-win32-watchdog'
     runs-on: windows-2025
@@ -68,6 +84,14 @@ jobs:
       - name: Test native NSIS journal replacement and Installed apps registration
         shell: powershell
         run: ./crates/focuser-ui/nsis/native-upgrade.test.ps1
+      - name: Cache native uninstall dependencies
+        if: github.repository == 'Enderitos/Focuser-edited' && github.event_name == 'push'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: tray-${{ github.ref_name }}-windows-2025-x86_64-pc-windows-msvc-test-native-tray-${{ hashFiles('Cargo.lock') }}
+          env-vars: ImageOS ImageVersion
+          cache-bin: 'false'
+          cache-workspace-crates: 'false'
       - name: Test safe application data deletion
         shell: pwsh
         run: |
