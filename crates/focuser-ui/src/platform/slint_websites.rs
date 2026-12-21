@@ -223,6 +223,11 @@ mod tests {
             Some(Box::new(self.clone()))
         }
 
+        fn run_event_loop(&self) -> Result<(), slint::PlatformError> {
+            // This fixture dispatches the queued events explicitly.
+            Ok(())
+        }
+
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
             Ok(MinimalSoftwareWindow::new(Default::default()))
         }
@@ -232,6 +237,9 @@ mod tests {
     fn open_focuser_routes_using_fresh_eligible_reports() {
         let (events, loop_events) = mpsc::channel();
         slint::platform::set_platform(Box::new(Offscreen(events))).unwrap();
+        // Match the child broker: hiding the last window must not quit Slint
+        // before deferred cleanup can process a queued reopen.
+        slint::run_event_loop_until_quit().unwrap();
         let db = Database::open_in_memory().unwrap();
         let mut list = BlockList::new("Focus");
         list.websites.push(WebsiteRule::domain("eligible.test"));
@@ -261,14 +269,22 @@ mod tests {
             VIEW.with_borrow(|slot| std::ptr::eq(slot.as_ref().unwrap().window(), main.window()))
         );
         assert!(OVERRIDE.with_borrow(Option::is_none));
+        drop(main);
 
         state.note_website_block("eligible.test");
         state.request_website_override_offer();
         show(backend.clone(), extension).unwrap();
-        let dialog = OVERRIDE.with_borrow_mut(Option::take).unwrap();
+        let dialog = OVERRIDE.with_borrow(|slot| slot.as_ref().unwrap().clone_strong());
         assert_eq!(dialog.get_value(), "eligible.test");
         assert_eq!(dialog.get_stage(), OverrideStage::Site);
-        dialog.hide().unwrap();
+        dialog.window().dispatch_event(WindowEvent::CloseRequested);
+        let dialog_weak = dialog.as_weak();
+        drop(dialog);
+        let Event::Run(release) = loop_events.try_recv().unwrap() else {
+            panic!("expected to release the suggested override window");
+        };
+        release();
+        assert!(dialog_weak.upgrade().is_none());
 
         show(backend.clone(), extension).unwrap();
         assert!(OVERRIDE.with_borrow(Option::is_none));
@@ -296,11 +312,14 @@ mod tests {
                 .with_borrow(|slot| std::ptr::eq(slot.as_ref().unwrap().window(), manual.window()))
         );
         manual.window().dispatch_event(WindowEvent::CloseRequested);
+        let manual_weak = manual.as_weak();
+        drop(manual);
         let Event::Run(release) = loop_events.try_recv().unwrap() else {
             panic!("expected to release the override window");
         };
         release();
         assert!(OVERRIDE.with_borrow(Option::is_none));
+        assert!(manual_weak.upgrade().is_none());
         assert!(
             loop_events.try_recv().is_err(),
             "the Websites window is still open"
@@ -317,6 +336,10 @@ mod tests {
         release();
         assert!(websites.window().is_visible());
         assert!(
+            loop_events.try_recv().is_err(),
+            "reopening must keep the child alive"
+        );
+        assert!(
             VIEW.with_borrow(|slot| std::ptr::eq(
                 slot.as_ref().unwrap().window(),
                 websites.window()
@@ -325,11 +348,14 @@ mod tests {
         websites
             .window()
             .dispatch_event(WindowEvent::CloseRequested);
+        let websites_weak = websites.as_weak();
+        drop(websites);
         let Event::Run(release) = loop_events.try_recv().unwrap() else {
             panic!("expected to release the Websites window");
         };
         release();
         assert!(VIEW.with_borrow(Option::is_none));
+        assert!(websites_weak.upgrade().is_none());
         assert!(matches!(loop_events.try_recv().unwrap(), Event::Quit));
     }
 }
