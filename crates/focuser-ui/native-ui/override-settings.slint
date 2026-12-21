@@ -23,7 +23,7 @@ export component OverrideSettings inherits VerticalLayout {
     callback close;
 
     spacing: 10px;
-    Copy { text: "Intentional Override · " + root.list-name; font-size: 19px; font-weight: 600; wrap: word-wrap; }
+    Copy { text: "Intentional Override · " + root.list-name; font-size: Theme.section-title-size; font-weight: 600; wrap: word-wrap; }
     Copy {
         text: root.locked || root.list-locked ? root.protection
             : "Set the question and answer required to temporarily open a blocked website on this list.";

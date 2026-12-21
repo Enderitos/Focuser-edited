@@ -28,7 +28,7 @@ export struct SettingsBrowser {
 }
 
 component Caption inherits Copy {
-    font-size: 12px;
+    font-size: Theme.secondary-size;
     color: Theme.muted;
     wrap: word-wrap;
 }
@@ -36,7 +36,7 @@ component Caption inherits Copy {
 component Section inherits VerticalLayout {
     in property <string> heading;
     spacing: 8px;
-    Copy { text: root.heading; font-size: 16px; font-weight: 600; }
+    Copy { text: root.heading; font-size: Theme.section-title-size; font-weight: 600; }
     Card {
         VerticalLayout {
             padding: 14px;
@@ -114,12 +114,12 @@ export component SettingsPage inherits VerticalLayout {
     callback browser-action(int);
     property <string> pending;
 
-    padding: 24px;
-    spacing: 12px;
+    padding: self.width < 720px ? Theme.compact-inset : Theme.page-inset;
+    spacing: Theme.card-gap;
     VerticalLayout {
         vertical-stretch: 0;
         spacing: 5px;
-        Copy { text: "Settings"; font-size: 27px; font-weight: 600; }
+        Copy { text: "Settings"; font-size: Theme.page-title-size; font-weight: 600; }
         Copy { text: "Manage startup, browser enforcement, focus sounds and backups."; color: Theme.muted; wrap: word-wrap; }
     }
     if root.notice != "": Copy {

@@ -1,10 +1,10 @@
 import { ScrollView } from "std-widgets.slint";
-import { Card } from "theme.slint";
+import { Card, Theme } from "theme.slint";
 
 // Slint embeds this popup in its Winit parent window. The popup owns keyboard
 // traversal and restores the parent's previous focus when it closes.
 export component Modal inherits PopupWindow {
-    in property <length> panel-width: 478px;
+    in property <length> panel-width: 550px;
     callback cancel();
     close-policy: no-auto-close;
     FocusScope {
@@ -34,8 +34,8 @@ export component Modal inherits PopupWindow {
                     body := VerticalLayout {
                         width: parent.width;
                         height: self.preferred-height;
-                        padding: 20px;
-                        spacing: 12px;
+                        padding: 23px;
+                        spacing: Theme.card-gap;
                         @children
                     }
                 }

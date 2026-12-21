@@ -1,7 +1,20 @@
 import { Button as StandardButton, ComboBox as StandardComboBox, LineEdit as StandardLineEdit } from "std-widgets.slint";
 
 export global Theme {
-    out property <length> control-height: 36px;
+    // Logical sizes. The window backend applies the operating system scale.
+    out property <length> body-size: 16px;
+    out property <length> secondary-size: 14px;
+    out property <length> caption-size: 13px;
+    out property <length> section-title-size: 20px;
+    out property <length> page-title-size: 32px;
+    out property <length> icon-size: 17px;
+    out property <length> control-height: 42px;
+    out property <length> compact-control-height: 36px;
+    out property <length> compact-inset: 16px;
+    out property <length> page-inset: 28px;
+    out property <length> card-inset: 14px;
+    out property <length> card-gap: 14px;
+    out property <length> content-max-width: 1440px;
     out property <color> canvas: #0b0b11;
     out property <color> sidebar: #14141c;
     out property <color> card: #14141c;
@@ -15,12 +28,12 @@ export component Card inherits Rectangle {
     background: Theme.card;
     border-color: Theme.border;
     border-width: 1px;
-    border-radius: 12px;
+    border-radius: 14px;
 }
 
 export component Copy inherits Text {
     color: Theme.ink;
-    font-size: 14px;
+    font-size: Theme.body-size;
 }
 
 export component Button inherits StandardButton {
@@ -40,8 +53,8 @@ export component EmptyState inherits VerticalLayout {
     in property <string> description;
     vertical-stretch: 1;
     alignment: center;
-    spacing: 8px;
-    Copy { text: root.heading; font-size: 19px; font-weight: 600; horizontal-alignment: center; }
+    spacing: 9px;
+    Copy { text: root.heading; font-size: Theme.section-title-size; font-weight: 600; horizontal-alignment: center; }
     if root.description != "": Copy { text: root.description; color: Theme.muted; wrap: word-wrap; horizontal-alignment: center; }
     @children
 }
@@ -86,20 +99,19 @@ export component ActionButton inherits Rectangle {
         clicked => { keys.focus(); root.clicked(); }
     }
     HorizontalLayout {
-        padding-left: 11px;
-        padding-right: 11px;
-        spacing: 6px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 7px;
         alignment: center;
         if root.icon != @image-url(""): Image {
             source: root.icon;
-            width: 14px;
-            height: 14px;
+            width: Theme.icon-size;
+            height: Theme.icon-size;
             y: (parent.height - self.height) / 2;
             colorize: root.icon-color;
         }
         if root.label != "": Copy {
             text: root.label;
-            font-size: 14px;
             font-weight: 500;
             color: root.enabled ? Theme.ink : Theme.muted;
             vertical-alignment: center;
@@ -109,24 +121,24 @@ export component ActionButton inherits Rectangle {
 
 export component Toggle inherits ActionButton {
     in property <bool> checked;
-    width: 38px;
-    control-height: 28px;
+    width: 44px;
+    control-height: Theme.compact-control-height;
     border-radius: 8px;
     background: transparent;
     accessible-role: switch;
     accessible-checkable: true;
     accessible-checked: checked;
     Rectangle {
-        width: 32px;
-        height: 20px;
-        border-radius: 10px;
+        width: 38px;
+        height: 24px;
+        border-radius: 12px;
         background: !root.enabled ? #282735 : root.checked ? Theme.violet : root.hovered ? #3e3652 : #2e2e3f;
         Rectangle {
-            width: 14px;
-            height: 14px;
-            x: root.checked ? 15px : 3px;
-            y: 3px;
-            border-radius: 7px;
+            width: Theme.icon-size;
+            height: Theme.icon-size;
+            x: root.checked ? parent.width - self.width - self.y : self.y;
+            y: (parent.height - self.height) / 2;
+            border-radius: self.width / 2;
             background: root.enabled ? Theme.ink : #6e6e88;
         }
     }

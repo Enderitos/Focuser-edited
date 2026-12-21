@@ -70,7 +70,7 @@ export component UnlockMethod inherits VerticalLayout {
                 accessible-label: "Random text length";
             }
         }
-        if root.method == 0: Copy { text: "characters"; color: Theme.muted; vertical-alignment: center; font-size: 12px; }
+        if root.method == 0: Copy { text: "characters"; color: Theme.muted; vertical-alignment: center; font-size: Theme.secondary-size; }
     }
     MethodChoice { label: "Password"; selected: root.method == 1; choose => { root.method = 1; } }
     MethodChoice { label: "None — wait it out"; selected: root.method == 2; choose => { root.method = 2; } }
@@ -90,7 +90,7 @@ export component UnlockMethod inherits VerticalLayout {
             : root.method == 2 ? "Wait until protection expires to unlock."
             : root.confirmation-draft != "" && !root.ready ? "The passwords must match."
             : "Enter this password later to end the lock early.";
-        color: Theme.muted; font-size: 12px; wrap: word-wrap;
+        color: Theme.muted; font-size: Theme.secondary-size; wrap: word-wrap;
     }
 }
 
@@ -133,7 +133,7 @@ export component TimedProtection inherits VerticalLayout {
     until-unlocked := ProtectionGuard { label: "Until I unlock it"; checked: root.default-indefinite; }
     if until-unlocked.checked: Copy {
         text: "Choose a password or random text to end the lock.";
-        color: Theme.muted; font-size: 12px; wrap: word-wrap;
+        color: Theme.muted; font-size: Theme.secondary-size; wrap: word-wrap;
     }
     if root.list-guards: ProtectionGuard { label: "Block uninstalling"; checked <=> root.guard-uninstall; }
     if root.list-guards: ProtectionGuard { label: "Block stopping the service"; checked <=> root.guard-service; }
@@ -186,7 +186,7 @@ export component ProtectionUnlock inherits VerticalLayout {
     }
     if root.challenge != "": Copy {
         text: "\{root.response.character-count} of \{root.challenge.character-count} characters entered";
-        color: Theme.muted; font-size: 12px;
+        color: Theme.muted; font-size: Theme.secondary-size;
     }
     if root.challenge != "": ChallengeEntry {
         response: root.response;

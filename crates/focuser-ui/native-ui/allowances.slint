@@ -29,7 +29,7 @@ export struct SharedAllowanceRow {
 }
 
 component Caption inherits Copy {
-    font-size: 12px;
+    font-size: Theme.secondary-size;
     color: Theme.muted;
 }
 
@@ -98,7 +98,7 @@ component Minutes inherits Rectangle {
                 border-radius: 3px;
                 Copy {
                     text: index == 0 ? "⌃" : "⌄";
-                    font-size: 12px;
+                    font-size: Theme.secondary-size;
                     color: Theme.muted;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -147,8 +147,8 @@ component DailyCard inherits Card {
         HorizontalLayout {
             spacing: 10px;
             Rectangle {
-                width: 36px;
-                height: 36px;
+                width: Theme.control-height;
+                height: Theme.control-height;
                 y: (parent.height - self.height) / 2;
                 border-radius: 8px;
                 background: root.item.tint;
@@ -306,20 +306,20 @@ export component AllowancesPage inherits Rectangle {
                 title: "Application allowances cannot be measured on this desktop";
                 description: "Those apps stay blocked while the active window cannot be measured.";
             }
-            Copy { text: "Daily allowances"; font-weight: 600; font-size: 16px; }
+            Copy { text: "Daily allowances"; font-weight: 600; font-size: Theme.section-title-size; }
             Card {
                 VerticalLayout {
-                    padding: 20px;
+                    padding: Theme.card-inset;
                     spacing: 12px;
                     HorizontalLayout {
-                        spacing: 10px;
+                        spacing: 8px;
                         alignment: start;
                         VerticalLayout {
                             spacing: 5px;
-                            width: 118px;
+                            width: 114px;
                             Caption { text: "Type"; }
                             ComboBox {
-                                min-width: 118px;
+                                min-width: 114px;
                                 model: ["Website", "Application"];
                                 current-index <=> root.kind;
                                 accessible-label: "Type";
@@ -327,11 +327,11 @@ export component AllowancesPage inherits Rectangle {
                         }
                         VerticalLayout {
                             spacing: 5px;
-                            min-width: 126px;
+                            min-width: 100px;
                             preferred-width: 224px;
                             Caption { text: root.kind == 0 ? "Domain" : "Executable"; }
                             LineEdit {
-                                min-width: 126px;
+                                min-width: 100px;
                                 text <=> root.target;
                                 placeholder-text: root.kind == 0 ? "youtube.com" : "steam.exe";
                                 accessible-label: root.kind == 0 ? "Domain" : "Executable";
@@ -349,7 +349,8 @@ export component AllowancesPage inherits Rectangle {
                         }
                         VerticalLayout {
                             spacing: 7px;
-                            Caption { text: "Only while focused"; }
+                            width: 96px;
+                            Caption { text: "Only while focused"; wrap: word-wrap; }
                             Toggle {
                                 checked: root.focused;
                                 hint: "Only while focused";
@@ -407,7 +408,7 @@ export component AllowancesPage inherits Rectangle {
                     remove => { root.remove(row.id); }
                 }
             }
-            Copy { text: "Shared allowances"; font-weight: 600; font-size: 16px; }
+            Copy { text: "Shared allowances"; font-weight: 600; font-size: Theme.section-title-size; }
             Caption {
                 text: "Each budget covers a block list's scheduled hours. Daily allowances pause while a shared allowance is active.";
                 wrap: word-wrap;
@@ -420,7 +421,7 @@ export component AllowancesPage inherits Rectangle {
                     HorizontalLayout {
                         spacing: 8px;
                         if row.locked: Image {
-                            width: 14px; height: 14px; colorize: Theme.violet;
+                            width: Theme.icon-size; height: Theme.icon-size; colorize: Theme.violet;
                             source: @image-url("lock.svg");
                         }
                         Copy { text: row.name; font-weight: 600; wrap: word-wrap; }

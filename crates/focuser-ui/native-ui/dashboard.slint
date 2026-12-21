@@ -8,7 +8,7 @@ export struct ChartDay { label: string, height: float, detail: string }
 export struct ChartLine { label: string, tint: color, commands: string, area: string }
 
 component SectionTitle inherits Copy {
-    font-size: 17px;
+    font-size: Theme.section-title-size;
     font-weight: 600;
     vertical-alignment: center;
 }
@@ -24,33 +24,33 @@ component MetricGrid inherits HorizontalLayout {
         horizontal-stretch: 1;
         min-width: 0px;
         preferred-width: 1px;
-        height: 96px;
+        height: 112px;
         background: index == 0 ? @linear-gradient(180deg, #2b2045, Theme.card) : Theme.card;
         accessible-role: groupbox;
         accessible-label: metric.label + " " + metric.value;
         VerticalLayout {
-            padding: 13px;
+            padding: Theme.card-inset;
             spacing: 6px;
             HorizontalLayout {
                 spacing: 7px;
                 Image {
                     source: root.icons[index];
-                    width: 15px;
-                    height: 15px;
+                    width: Theme.icon-size;
+                    height: Theme.icon-size;
                     y: (parent.height - self.height) / 2;
                     colorize: index == 0 ? #b49aff : index == 3 && root.warning ? #fbbf24 : Theme.muted;
                 }
                 Copy {
                     text: metric.label;
                     color: Theme.muted;
-                    font-size: 12px;
+                    font-size: Theme.secondary-size;
                     overflow: elide;
                     vertical-alignment: center;
                 }
             }
             Copy {
                 text: metric.value;
-                font-size: 25px;
+                font-size: 29px;
                 font-weight: 650;
                 color: index == 0 ? #c5b1ff : Theme.ink;
                 overflow: elide;
@@ -58,7 +58,7 @@ component MetricGrid inherits HorizontalLayout {
             if metric.hint != "": Copy {
                 text: metric.hint;
                 color: Theme.muted;
-                font-size: 11px;
+                font-size: Theme.caption-size;
                 overflow: elide;
             }
             if index == 1 && root.show-share: Rectangle {
@@ -119,18 +119,18 @@ component FocusDial inherits VerticalLayout {
             horizontal-alignment: center;
         }
     }
-    Copy { text: root.label; font-size: 11px; color: Theme.muted; horizontal-alignment: center; }
+    Copy { text: root.label; font-size: Theme.caption-size; color: Theme.muted; horizontal-alignment: center; }
 }
 
 component InputMinutes inherits VerticalLayout {
     in property <string> label;
     in-out property <string> value <=> input.text;
     spacing: 4px;
-    Copy { text: root.label; color: Theme.muted; font-size: 11px; }
+    Copy { text: root.label; color: Theme.muted; font-size: Theme.caption-size; }
     input := LineEdit {
         accessible-label: root.label;
         input-type: number;
-        height: 32px;
+        height: Theme.compact-control-height;
     }
 }
 
@@ -147,13 +147,13 @@ component DailyChart inherits VerticalLayout {
             ? root.days[root.hovered].label + "  ·  " + root.days[root.hovered].detail
             : "Blocked attempts";
         color: Theme.muted;
-        font-size: 11px;
-        height: 18px;
+        font-size: Theme.caption-size;
+        height: 20px;
         overflow: elide;
     }
     HorizontalLayout {
         spacing: 8px;
-        height: 178px;
+        height: 206px;
         Rectangle {
             width: 35px;
             for label[index] in root.axis: Copy {
@@ -288,17 +288,18 @@ export component DashboardPage inherits VerticalLayout {
     callback dashboard-target-selected(int);
     callback dashboard-clear();
     callback dashboard-retry();
-    padding: 22px;
-    spacing: 12px;
+    padding: self.width < 720px ? Theme.compact-inset : Theme.page-inset;
+    spacing: Theme.card-gap;
 
     VerticalLayout {
         spacing: 3px;
-        Copy { text: "Dashboard"; font-size: 28px; font-weight: 650; }
+        Copy { text: "Dashboard"; font-size: Theme.page-title-size; font-weight: 650; }
         Copy {
             text: root.dashboard-tab == 0
                 ? "See what’s blocking and start a focus session."
                 : "See what Focuser blocked and where you spent your time.";
             color: Theme.muted;
+            wrap: word-wrap;
         }
     }
     HorizontalLayout {
@@ -354,7 +355,7 @@ export component DashboardPage inherits VerticalLayout {
                 min-height: 59px;
                 border-color: #493465;
                 HorizontalLayout {
-                    padding: 13px;
+                    padding: Theme.card-inset;
                     spacing: 10px;
                     Image {
                         source: @image-url("hourglass.svg");
@@ -367,7 +368,7 @@ export component DashboardPage inherits VerticalLayout {
                         horizontal-stretch: 1;
                         spacing: 2px;
                         Copy { text: "Intentional Override active"; font-size: 13px; font-weight: 600; }
-                        Copy { text: root.dashboard-override-host; color: Theme.muted; font-size: 12px; overflow: elide; }
+                        Copy { text: root.dashboard-override-host; color: Theme.muted; font-size: Theme.secondary-size; overflow: elide; }
                     }
                     Copy {
                         text: root.dashboard-override-time;
@@ -403,6 +404,8 @@ export component DashboardPage inherits VerticalLayout {
                                 spacing: 8px;
                                 ComboBox {
                                     horizontal-stretch: 1;
+                                    preferred-width: 240px;
+                                    max-width: 360px;
                                     accessible-label: "Focus block list";
                                     model: root.dashboard-focus-lists;
                                     current-index: root.dashboard-focus-list;
@@ -423,6 +426,7 @@ export component DashboardPage inherits VerticalLayout {
                                     }
                                 }
                                 ActionButton { label: "Start focus"; primary: true; clicked => { root.dashboard-focus-action(0); } }
+                                Rectangle { horizontal-stretch: 1; }
                             }
                             if !root.dashboard-focus-custom: HorizontalLayout {
                                 spacing: 10px;
@@ -456,7 +460,7 @@ export component DashboardPage inherits VerticalLayout {
                                 if root.dashboard-lock-session: Copy {
                                     text: "rounds before pause, skip and stop become available";
                                     color: Theme.muted;
-                                    font-size: 11px;
+                                    font-size: Theme.caption-size;
                                     overflow: elide;
                                     vertical-alignment: center;
                                 }
@@ -469,7 +473,7 @@ export component DashboardPage inherits VerticalLayout {
                         HorizontalLayout {
                             spacing: 10px;
                             VerticalLayout {
-                                Copy { text: root.dashboard-focus-time; font-size: 44px; font-weight: 650; }
+                                Copy { text: root.dashboard-focus-time; font-size: 51px; font-weight: 650; }
                                 Copy { text: root.dashboard-focus-detail; color: Theme.muted; overflow: elide; }
                             }
                             if root.dashboard-focus-lock: Copy { text: "Session locked"; color: #fbbf24; vertical-alignment: center; }
@@ -523,7 +527,7 @@ export component DashboardPage inherits VerticalLayout {
             }
             HorizontalLayout {
                 spacing: 5px;
-                SectionTitle { text: "Blocked attempts per day"; horizontal-stretch: 1; }
+                SectionTitle { text: "Blocked attempts per day"; horizontal-stretch: 1; wrap: word-wrap; }
                 for label[index] in ["Bars", "Individual", "Detailed"]: TabButton {
                     label: label;
                     hint: root.dashboard-chart == index ? label + ", selected" : label;
@@ -533,7 +537,7 @@ export component DashboardPage inherits VerticalLayout {
             }
             Card {
                 VerticalLayout {
-                    padding: 13px;
+                    padding: Theme.card-inset;
                     spacing: 10px;
                     if root.dashboard-chart != 0 && root.dashboard-target-count == 0: Copy {
                         text: "No site or app activity in this date range.";
@@ -555,7 +559,7 @@ export component DashboardPage inherits VerticalLayout {
                             text: root.dashboard-chart-summary;
                             vertical-alignment: center;
                             color: Theme.muted;
-                            font-size: 11px;
+                            font-size: Theme.caption-size;
                             overflow: elide;
                         }
                     }
@@ -569,7 +573,7 @@ export component DashboardPage inherits VerticalLayout {
                             padding-right: 6px;
                             spacing: 6px;
                             Rectangle { width: 7px; height: 7px; border-radius: 4px; background: line.tint; y: (parent.height - self.height) / 2; }
-                            Copy { text: line.label; color: Theme.muted; font-size: 11px; overflow: elide; vertical-alignment: center; }
+                            Copy { text: line.label; color: Theme.muted; font-size: Theme.caption-size; overflow: elide; vertical-alignment: center; }
                         }
                     }
                     if root.dashboard-chart == 0 || root.dashboard-target-count > 0: DailyChart {
@@ -599,9 +603,9 @@ export component DashboardPage inherits VerticalLayout {
                         HorizontalLayout {
                             padding-left: 13px;
                             padding-right: 13px;
-                            Copy { text: "Site or app"; horizontal-stretch: 1; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
-                            Copy { text: "Attempts"; width: 68px; horizontal-alignment: right; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
-                            Copy { text: "Time"; width: 78px; horizontal-alignment: right; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                            Copy { text: "Site or app"; horizontal-stretch: 1; color: Theme.muted; font-size: Theme.caption-size; vertical-alignment: center; }
+                            Copy { text: "Attempts"; width: 80px; horizontal-alignment: right; color: Theme.muted; font-size: Theme.caption-size; vertical-alignment: center; }
+                            Copy { text: "Time"; width: 78px; horizontal-alignment: right; color: Theme.muted; font-size: Theme.caption-size; vertical-alignment: center; }
                         }
                     }
                     for row[index] in root.dashboard-ranked: Rectangle {
@@ -611,8 +615,8 @@ export component DashboardPage inherits VerticalLayout {
                             padding-left: 13px;
                             padding-right: 13px;
                             spacing: 8px;
-                            Copy { text: row.rank; width: 20px; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
-                            Copy { text: row.name; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; font-size: 12px; }
+                            Copy { text: row.rank; width: 20px; color: Theme.muted; font-size: Theme.caption-size; vertical-alignment: center; }
+                            Copy { text: row.name; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; font-size: Theme.secondary-size; }
                             Rectangle {
                                 width: 76px;
                                 height: 4px;
@@ -621,8 +625,8 @@ export component DashboardPage inherits VerticalLayout {
                                 background: #2b2a38;
                                 Rectangle { width: parent.width * row.share; height: parent.height; x: 0px; border-radius: 2px; background: #8158d5; }
                             }
-                            Copy { text: row.attempts; width: 60px; horizontal-alignment: right; vertical-alignment: center; font-size: 12px; }
-                            Copy { text: row.time; width: 70px; horizontal-alignment: right; vertical-alignment: center; color: Theme.muted; font-size: 12px; }
+                            Copy { text: row.attempts; width: 60px; horizontal-alignment: right; vertical-alignment: center; font-size: Theme.secondary-size; }
+                            Copy { text: row.time; width: 70px; horizontal-alignment: right; vertical-alignment: center; color: Theme.muted; font-size: Theme.secondary-size; }
                         }
                     }
                 }
@@ -630,7 +634,7 @@ export component DashboardPage inherits VerticalLayout {
             if root.dashboard-target-count > 10: Copy {
                 text: "Showing the top 10 of " + root.dashboard-target-count;
                 color: Theme.muted;
-                font-size: 11px;
+                font-size: Theme.caption-size;
             }
         }
     }

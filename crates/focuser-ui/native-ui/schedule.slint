@@ -46,7 +46,7 @@ component WeekGrid inherits Rectangle {
         clicked => { root.hour(index); }
         Copy {
             text: mod(index, 3) == 0 ? label : "·";
-            font-size: 11px;
+            font-size: Theme.caption-size;
             horizontal-alignment: center;
             vertical-alignment: center;
             color: heading.hovered ? Theme.ink : #6e6e88;
@@ -69,7 +69,7 @@ component WeekGrid inherits Rectangle {
                 text: entry.count;
                 horizontal-alignment: right;
                 vertical-alignment: center;
-                font-size: 11px;
+                font-size: Theme.caption-size;
                 color: entry.count == 0 ? #6e6e88 : Theme.violet;
             }
         }
@@ -129,13 +129,13 @@ component Tag inherits Rectangle {
     in property <string> label;
     in property <color> tone: Theme.violet;
     in property <color> fill: #28203d;
-    height: 17px;
+    height: 20px;
     border-radius: 8px;
     background: fill;
     HorizontalLayout {
         padding-left: 6px;
         padding-right: 6px;
-        Copy { text: root.label; color: root.tone; font-size: 11px; vertical-alignment: center; }
+        Copy { text: root.label; color: root.tone; font-size: Theme.caption-size; vertical-alignment: center; }
     }
 }
 
@@ -184,6 +184,7 @@ export component SchedulePage inherits Rectangle {
     callback relock;
     callback close-dialog;
     private property <bool> editable: root.dialog == 0;
+    private property <bool> show-preset-icons: root.width >= 820px;
     private property <string> grid-hover;
 
     scroll := ScrollView {
@@ -196,10 +197,7 @@ export component SchedulePage inherits Rectangle {
             x: (scroll.visible-width - self.width) / 2;
             y: 0;
             height: root.selected < 0 ? max(scroll.visible-height, self.preferred-height) : self.preferred-height;
-            padding-left: 20px;
-            padding-right: 20px;
-            padding-top: 27px;
-            padding-bottom: 27px;
+            padding: self.width < 720px ? Theme.compact-inset : Theme.page-inset;
             spacing: 20px;
 
             HorizontalLayout {
@@ -208,13 +206,13 @@ export component SchedulePage inherits Rectangle {
                 VerticalLayout {
                     horizontal-stretch: 1;
                     spacing: 6px;
-                    Copy { text: "Schedule"; font-size: 27px; font-weight: 600; }
+                    Copy { text: "Schedule"; font-size: Theme.page-title-size; font-weight: 600; }
                     Copy { text: "When this block list is active."; color: Theme.muted; }
                 }
-                if root.selected >= 0: Copy { text: "Block list"; color: Theme.muted; vertical-alignment: center; height: 36px; }
+                if root.selected >= 0: Copy { text: "Block list"; color: Theme.muted; vertical-alignment: center; height: Theme.control-height; }
                 if root.selected >= 0: ComboBox {
                     width: 192px;
-                    height: 36px;
+                    height: Theme.control-height;
                     model: root.lists;
                     current-index: root.selected;
                     enabled: root.editable;
@@ -311,7 +309,7 @@ export component SchedulePage inherits Rectangle {
                             VerticalLayout {
                                 alignment: center;
                                 spacing: 3px;
-                                Copy { text: entry.name; color: #a78bfa; font-size: 12px; horizontal-alignment: center; }
+                                Copy { text: entry.name; color: #a78bfa; font-size: Theme.secondary-size; horizontal-alignment: center; }
                                 Copy { text: "24h"; color: #a78bfa; font-size: 10px; horizontal-alignment: center; }
                             }
                         }
@@ -325,13 +323,13 @@ export component SchedulePage inherits Rectangle {
                     spacing: 14px;
                     HorizontalLayout {
                         spacing: 6px;
-                        Copy { text: "Presets"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
-                        ScheduleButton { label: "Work hours"; icon: root.width >= 720px ? @image-url("briefcase.svg") : @image-url(""); enabled: root.editable; outlined: true; clicked => { root.preset(0); } }
-                        ScheduleButton { label: "Evenings"; icon: root.width >= 720px ? @image-url("moon.svg") : @image-url(""); enabled: root.editable; outlined: true; clicked => { root.preset(1); } }
-                        ScheduleButton { label: "Weekends"; icon: root.width >= 720px ? @image-url("sunrise.svg") : @image-url(""); enabled: root.editable; outlined: true; clicked => { root.preset(2); } }
-                        ScheduleButton { label: "Every hour"; icon: root.width >= 720px ? @image-url("infinity.svg") : @image-url(""); enabled: root.editable; outlined: true; clicked => { root.preset(3); } }
+                        if root.width >= 680px: Copy { text: "Presets"; color: Theme.muted; font-size: Theme.secondary-size; vertical-alignment: center; }
+                        ScheduleButton { label: "Work hours"; icon: root.show-preset-icons ? @image-url("briefcase.svg") : @image-url(""); enabled: root.editable; outlined: true; clicked => { root.preset(0); } }
+                        ScheduleButton { label: "Evenings"; icon: root.show-preset-icons ? @image-url("moon.svg") : @image-url(""); enabled: root.editable; outlined: true; clicked => { root.preset(1); } }
+                        ScheduleButton { label: "Weekends"; icon: root.show-preset-icons ? @image-url("sunrise.svg") : @image-url(""); enabled: root.editable; outlined: true; clicked => { root.preset(2); } }
+                        ScheduleButton { label: "Every hour"; icon: root.show-preset-icons ? @image-url("infinity.svg") : @image-url(""); enabled: root.editable; outlined: true; clicked => { root.preset(3); } }
                         Rectangle { horizontal-stretch: 1; }
-                        ScheduleButton { label: "Clear"; icon: root.width >= 720px ? @image-url("eraser.svg") : @image-url(""); enabled: root.editable && !root.empty; clicked => { root.preset(4); } }
+                        ScheduleButton { label: "Clear"; icon: root.show-preset-icons ? @image-url("eraser.svg") : @image-url(""); enabled: root.editable && !root.empty; clicked => { root.preset(4); } }
                     }
 
                     grid-scroll := ScrollView {
@@ -358,12 +356,11 @@ export component SchedulePage inherits Rectangle {
                     HorizontalLayout {
                         spacing: 7px;
                         Rectangle { width: 10px; height: 10px; y: 4px; border-radius: 3px; background: Theme.violet; }
-                        Copy { text: "Blocking"; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+                        Copy { text: "Blocking"; font-size: Theme.secondary-size; color: Theme.muted; vertical-alignment: center; }
                         Rectangle { width: 8px; }
                         Rectangle { width: 10px; height: 10px; y: 4px; border-radius: 3px; background: #1c1c27; }
-                        Copy { text: "Off"; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
-                        Rectangle { horizontal-stretch: 1; }
-                        Copy { text: root.grid-hover == "" ? "Drag to paint · click a day or hour heading to fill the whole row or column" : root.grid-hover; font-size: 12px; color: #85859c; vertical-alignment: center; }
+                        Copy { text: "Off"; font-size: Theme.secondary-size; color: Theme.muted; vertical-alignment: center; }
+                        Copy { text: root.grid-hover == "" ? "Drag to paint · click a day or hour heading to fill the whole row or column" : root.grid-hover; font-size: Theme.secondary-size; color: Theme.muted; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
                     }
                 }
             }
@@ -381,12 +378,12 @@ export component SchedulePage inherits Rectangle {
                             HorizontalLayout {
                                 spacing: 6px;
                                 Image { source: @image-url("calendar-range.svg"); width: 14px; height: 14px; colorize: Theme.muted; }
-                                Copy { text: "Blocking each week"; color: Theme.muted; font-size: 12px; }
+                                Copy { text: "Blocking each week"; color: Theme.muted; font-size: Theme.secondary-size; }
                             }
                             HorizontalLayout {
                                 spacing: 9px;
                                 Copy { text: root.total; font-size: 30px; font-weight: 600; }
-                                Copy { text: "of 168 hours"; color: #85859c; font-size: 12px; vertical-alignment: bottom; }
+                                Copy { text: "of 168 hours"; color: #85859c; font-size: Theme.secondary-size; vertical-alignment: bottom; }
                             }
                         }
                         VerticalLayout {
@@ -394,7 +391,7 @@ export component SchedulePage inherits Rectangle {
                             alignment: end;
                             spacing: 8px;
                             HorizontalLayout {
-                                Copy { text: "Coverage"; color: #85859c; font-size: 12px; horizontal-stretch: 1; }
+                                Copy { text: "Coverage"; color: #85859c; font-size: Theme.secondary-size; horizontal-stretch: 1; }
                                 Tag { label: root.coverage + "%"; tone: root.coverage > 0 ? #a78bfa : Theme.muted; }
                             }
                             Rectangle {
@@ -414,7 +411,7 @@ export component SchedulePage inherits Rectangle {
                                     icon: root.dirty ? @image-url("") : @image-url("check.svg");
                                     primary: true;
                                     enabled: root.dirty && root.editable;
-                                    control-height: 36px;
+                                    control-height: Theme.control-height;
                                     clicked => { root.save(); }
                                 }
                             }
@@ -441,11 +438,11 @@ export component SchedulePage inherits Rectangle {
                                     }
                                     Copy {
                                         text: entry.count > 0 ? entry.duration : "off";
-                                        font-size: 12px;
+                                        font-size: Theme.secondary-size;
                                         color: entry.count > 0 ? #a78bfa : #85859c;
                                     }
                                 }
-                                Copy { text: entry.hours; font-size: 12px; color: Theme.muted; overflow: elide; }
+                                Copy { text: entry.hours; font-size: Theme.secondary-size; color: Theme.muted; overflow: elide; }
                             }
                         }
                     }
@@ -465,9 +462,9 @@ export component SchedulePage inherits Rectangle {
                         Copy { text: "Lock during schedule"; color: root.ending-hours ? Theme.ink : Theme.muted; vertical-alignment: center; }
                         if root.lock-state == 2: Tag { label: "LOCKED"; fill: #362819; tone: #fbbf24; }
                         if root.lock-state == 3: Tag { label: "UNLOCKED FOR EDITING"; fill: #143a31; tone: #34d399; }
-                        if root.lock-state > 0: Copy { text: root.lock-method; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+                        if root.lock-state > 0: Copy { text: root.lock-method; font-size: Theme.secondary-size; color: Theme.muted; vertical-alignment: center; wrap: word-wrap; }
                         Rectangle { horizontal-stretch: 1; }
-                        if root.lock-state == 1: Copy { text: "Locks when the schedule starts"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                        if root.lock-state == 1: Copy { text: "Locks when the schedule starts"; color: Theme.muted; font-size: Theme.secondary-size; vertical-alignment: center; wrap: word-wrap; }
                         if root.remaining == "" && root.lock-state > 0 && root.lock-state != 2 && !root.locked: ScheduleButton {
                             label: "Change unlock method"; enabled: root.editable; clicked => { root.lock-setup(); }
                         }
@@ -487,7 +484,7 @@ export component SchedulePage inherits Rectangle {
                     if !root.ending-hours: Rectangle { height: 1px; background: Theme.border; }
                     if !root.ending-hours: HorizontalLayout {
                         padding: 12px;
-                        Copy { text: "Scheduled protection needs a schedule with a gap. Set the hours above and save."; font-size: 12px; color: Theme.muted; }
+                        Copy { text: "Scheduled protection needs a schedule with a gap. Set the hours above and save."; font-size: Theme.secondary-size; color: Theme.muted; wrap: word-wrap; }
                     }
                 }
             }
@@ -506,7 +503,7 @@ export component SchedulePage inherits Rectangle {
             text: root.dialog == 1 ? "This schedule needs a gap"
                 : root.dialog == 3 ? "Edit exact times"
                 : "Lock " + root.lists[root.selected] + " during its schedule";
-            font-size: 19px; font-weight: 600; wrap: word-wrap;
+            font-size: Theme.section-title-size; font-weight: 600; wrap: word-wrap;
         }
         if root.dialog == 1: Copy { text: root.notice; color: Theme.muted; wrap: word-wrap; }
         if root.dialog == 2: VerticalLayout {
