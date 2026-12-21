@@ -56,6 +56,85 @@ component DurationPicker inherits VerticalLayout {
     }
 }
 
+// The board occupies the left 240px. Each tray slot holds a 4 by 4 mask.
+// Keep the tile under the pointer anchored as the piece expands to board size.
+export component BlockBoard inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <[bool]> board;
+    in property <[bool]> pieces;
+    in property <[bool]> legal;
+    callback place(int);
+    width: 378px;
+    height: 240px;
+    private property <int> slot: -1;
+    private property <int> grab-col;
+    private property <int> grab-row;
+    private property <int> drop-col: floor(pointer.mouse-x / 30px) - grab-col;
+    private property <int> drop-row: floor(pointer.mouse-y / 30px) - grab-row;
+    private property <int> target: slot * 64 + drop-row * 8 + drop-col;
+    private property <bool> on-board: pointer.mouse-x >= 0px && pointer.mouse-x < 240px
+        && pointer.mouse-y >= 0px && pointer.mouse-y < 240px;
+    private property <bool> fits: slot >= 0 && on-board && drop-col >= 0 && drop-row >= 0
+        && drop-col < 8 && drop-row < 8 && legal[max(0, min(191, target))];
+
+    for i in 64: Rectangle {
+        x: 2px + mod(i, 8) * 30px;
+        y: 2px + floor(i / 8) * 30px;
+        width: 26px; height: 26px; border-radius: 6px;
+        background: root.board[i] ? #b9a0ff : #322f44;
+    }
+    for n in 3: Rectangle {
+        x: 270px; y: 3px + n * 80px;
+        width: 108px; height: 74px; border-radius: 12px;
+        background: #272438;
+        for j in 16: Rectangle {
+            x: 22px + mod(j, 4) * 16px + 1px;
+            y: 4px + floor(j / 4) * 16px + 1px;
+            width: 14px; height: 14px; border-radius: 5px;
+            visible: root.pieces[n * 16 + j];
+            background: root.slot == n ? #5b507c : #c4b5fd;
+        }
+    }
+    if root.slot >= 0: Rectangle {
+        x: root.on-board ? root.drop-col * 30px : pointer.mouse-x - (root.grab-col + 0.5) * 30px;
+        y: root.on-board ? root.drop-row * 30px : pointer.mouse-y - (root.grab-row + 0.5) * 30px;
+        width: 120px; height: 120px;
+        for k in 16: Rectangle {
+            x: 2px + mod(k, 4) * 30px;
+            y: 2px + floor(k / 4) * 30px;
+            width: 26px; height: 26px; border-radius: 6px;
+            visible: root.pieces[max(0, root.slot) * 16 + k];
+            background: root.on-board && !root.fits ? #fb718590 : #a78bfad0;
+            border-width: 1px; border-color: #eeeaff;
+        }
+    }
+    changed enabled => { if !root.enabled { root.slot = -1; } }
+    pointer := TouchArea {
+        enabled: root.enabled;
+        private property <int> tray: floor(self.mouse-y / 80px);
+        private property <int> tile-x: floor((self.mouse-x - 292px) / 16px);
+        private property <int> tile-y: floor((self.mouse-y - self.tray * 80px - 7px) / 16px);
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.cancel {
+                root.slot = -1;
+            } else if event.button == PointerEventButton.left {
+                if event.kind == PointerEventKind.down {
+                    if self.tray >= 0 && self.tray < 3 && self.tile-x >= 0 && self.tile-x < 4
+                        && self.tile-y >= 0 && self.tile-y < 4
+                        && root.pieces[self.tray * 16 + self.tile-y * 4 + self.tile-x] {
+                        root.grab-col = self.tile-x;
+                        root.grab-row = self.tile-y;
+                        root.slot = self.tray;
+                    }
+                } else if event.kind == PointerEventKind.up {
+                    if root.fits { root.place(root.target); }
+                    root.slot = -1;
+                }
+            }
+        }
+    }
+}
+
 export component MindfulUnlock inherits VerticalLayout {
     in property <string> step;
     in property <bool> scheduled;
@@ -64,7 +143,10 @@ export component MindfulUnlock inherits VerticalLayout {
     in property <int> after;
     in property <string> prompt;
     in property <string> history;
-    in property <[bool]> lights;
+    in property <[bool]> board;
+    in property <[bool]> pieces;
+    in property <[bool]> legal;
+    in property <bool> puzzle-input: true;
     in property <string> challenge;
     in property <string> response;
     callback action(string, int);
@@ -74,7 +156,7 @@ export component MindfulUnlock inherits VerticalLayout {
     callback cancel();
     spacing: 16px;
     private property <bool> rating: step == "before" || step == "after";
-    private property <bool> timed: step == "reflect" || step == "move" || step == "puzzle" || step == "solved";
+    private property <bool> timed: step == "reflect" || step == "step-away" || step == "puzzle";
 
     Copy {
         text: root.scheduled ? "SCHEDULED LOCK" : "MANUAL LOCK";
@@ -103,47 +185,25 @@ export component MindfulUnlock inherits VerticalLayout {
     if root.step == "choose": VerticalLayout {
         spacing: 12px;
         Prompt { text: "Choose a three-minute break"; }
-        Detail { text: "Give your hands a quiet puzzle or step away from the screen."; }
         ActionButton {
-            outlined: true; control-height: 50px; label: "Violet lights  ·  Puzzle";
+            outlined: true; control-height: 50px; label: "Play a quiet puzzle";
             clicked => { root.action("puzzle", 0); }
         }
+        Detail { text: "Arrange blocks, clear lines, and give your mind a break."; }
         ActionButton {
-            outlined: true; control-height: 50px; label: "Movement break";
-            clicked => { root.action("move", 0); }
+            outlined: true; control-height: 50px; label: "Step away";
+            clicked => { root.action("step-away", 0); }
         }
+        Detail { text: "Stretch, grab some water, or simply take a moment away from your screen."; }
     }
-    if root.step == "move": VerticalLayout {
+    if root.step == "step-away": VerticalLayout {
         spacing: 10px;
-        Prompt { text: root.seconds > 120 ? "Let your shoulders drop" : root.seconds > 60 ? "Find an easy rhythm" : "Slow down and settle"; }
+        Prompt { text: "Step away"; }
         Detail {
-            text: root.seconds > 120 ? "Look away from the screen. Gently roll your shoulders if that feels comfortable."
-                : root.seconds > 60 ? "Take a few steps or move your feet while seated. Go at your own pace."
-                : "Rest your hands and notice where your feet meet the floor.";
+            text: root.seconds > 120 ? "Take a moment away from your screen. Stretch or get some water if you like."
+                : root.seconds > 60 ? "Move at a comfortable pace, or take a quiet moment to yourself."
+                : "Take your time. You can come back when you’re ready.";
         }
-    }
-    if root.step == "puzzle": VerticalLayout {
-        spacing: 8px;
-        Prompt { text: "Quiet the violet lights"; }
-        Detail { text: "Each tap flips one light and its neighbors above, below and to either side. Turn them all off at your own pace."; }
-        for row in 3: HorizontalLayout {
-            alignment: center; spacing: 8px;
-            for col in 3: ActionButton {
-                private property <int> cell: row * 3 + col;
-                primary: root.lights[self.cell];
-                label: self.primary ? "●" : "○";
-                hint: "Light \{self.cell + 1}, " + (self.primary ? "on" : "off");
-                width: 50px; control-height: 50px; border-radius: 25px;
-                outlined: true;
-                clicked => { root.action("tap", self.cell); }
-            }
-        }
-    }
-    if root.step == "solved": VerticalLayout {
-        spacing: 10px;
-        Prompt { text: "All quiet"; }
-        Detail { text: "Rest for a moment or try another pattern."; }
-        ActionButton { outlined: true; label: "Another pattern"; clicked => { root.action("again", 0); } }
     }
     if root.timed: VerticalLayout {
         spacing: 8px;
@@ -156,6 +216,20 @@ export component MindfulUnlock inherits VerticalLayout {
             Rectangle {
                 height: parent.height; border-radius: 3px; background: Theme.violet;
                 width: parent.width * (1 - root.seconds / (root.step == "reflect" ? 20 : 180));
+            }
+        }
+    }
+    if root.step == "puzzle": VerticalLayout {
+        spacing: 10px;
+        Detail { text: "Drag a shape onto the board. Complete a row or column to clear it."; }
+        HorizontalLayout {
+            alignment: center;
+            BlockBoard {
+                enabled: root.puzzle-input;
+                board: root.board;
+                pieces: root.pieces;
+                legal: root.legal;
+                place(target) => { root.action("place", target); }
             }
         }
     }

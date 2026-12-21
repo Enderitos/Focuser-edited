@@ -47,33 +47,73 @@ const PROMPTS: [&str; 6] = [
 pub(super) struct Session {
     list_id: EntityId,
     started_at: chrono::DateTime<chrono::Utc>,
-    deadline: Option<Instant>,
+    scheduled: bool,
+    stage: Stage,
+    before: u8,
     ticket: Option<EntityId>,
-    lights: [bool; 9],
+    blocks: blocks::Blocks,
+}
+
+#[path = "blocks.rs"]
+mod blocks;
+
+#[derive(Clone, Copy)]
+enum Stage {
+    Before,
+    Reflect(Instant),
+    Choose,
+    StepAway(Instant),
+    Puzzle(Instant),
+    After,
+    Results,
+    Verify,
+    Duration,
+    Confirm,
+}
+
+impl Stage {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Before => "before",
+            Self::Reflect(_) => "reflect",
+            Self::Choose => "choose",
+            Self::StepAway(_) => "step-away",
+            Self::Puzzle(_) => "puzzle",
+            Self::After => "after",
+            Self::Results => "results",
+            Self::Verify => "verify",
+            Self::Duration => "duration",
+            Self::Confirm => "confirm",
+        }
+    }
 }
 
 impl Session {
-    // Each tap affects a cross. Scramble by playing legal moves from the goal,
-    // so every board has a solution (the same taps in reverse).
-    fn tap(&mut self, cell: usize) {
-        for (index, light) in self.lights.iter_mut().enumerate() {
-            if (index / 3).abs_diff(cell / 3) + (index % 3).abs_diff(cell % 3) <= 1 {
-                *light = !*light;
-            }
+    fn set_stage(&mut self, view: &WebsitesWindow, stage: Stage) {
+        self.stage = stage;
+        view.set_mindful_step(stage.name().into());
+    }
+
+    fn update_clock(&mut self, view: &WebsitesWindow, now: Instant) {
+        let (deadline, next) = match self.stage {
+            Stage::Reflect(deadline) => (deadline, Stage::Choose),
+            Stage::StepAway(deadline) | Stage::Puzzle(deadline) => (deadline, Stage::After),
+            _ => return,
+        };
+        let remaining = deadline.saturating_duration_since(now);
+        let seconds = remaining.as_secs() as i32 + i32::from(remaining.subsec_nanos() != 0);
+        if view.get_mindful_seconds() != seconds {
+            view.set_mindful_seconds(seconds);
+        }
+        if remaining.is_zero() {
+            self.set_stage(view, next);
         }
     }
 
-    fn new_board(&mut self) {
-        self.lights.fill(false);
-        let moves = new_id().as_u128();
-        for i in 0..9 {
-            if moves & (1 << i) != 0 {
-                self.tap(i);
-            }
-        }
-        if !self.lights.contains(&true) {
-            self.tap(4);
-        }
+    fn publish_blocks(&self, view: &WebsitesWindow) {
+        view.set_mindful_board(model(self.blocks.board()));
+        view.set_mindful_pieces(model(self.blocks.pieces()));
+        view.set_mindful_legal(model(self.blocks.legal()));
     }
 }
 
@@ -126,15 +166,17 @@ impl Page {
         };
         view.set_protection_title(format!("Mindful Unlock · {}", list.name).into());
         view.set_mindful_scheduled(manual.is_none());
-        view.set_mindful_step("before".into());
+        view.set_mindful_step(Stage::Before.name().into());
         view.set_protection_notice("".into());
         view.set_protection_dialog(2);
         self.mindful = Some(Session {
             list_id: list.id,
             started_at: protection.started_at,
-            deadline: None,
+            scheduled: manual.is_none(),
+            stage: Stage::Before,
+            before: 0,
             ticket: None,
-            lights: [false; 9],
+            blocks: blocks::Blocks::default(),
         });
     }
 
@@ -148,59 +190,43 @@ impl Page {
         let Some(session) = self.mindful.as_mut() else {
             return;
         };
-        match (view.get_mindful_step().as_str(), action) {
-            ("before", "rate") if (0..=10).contains(&value) => {
+        if self.selected != Some(session.list_id) {
+            return;
+        }
+        match (session.stage, action) {
+            (_, "tick") => session.update_clock(view, now),
+            (Stage::Before, "rate") if (0..=10).contains(&value) => {
+                session.before = value as u8;
                 view.set_mindful_before(value);
                 view.set_mindful_prompt(
                     PROMPTS[new_id().as_u128() as usize % PROMPTS.len()].into(),
                 );
                 view.set_mindful_seconds(20);
-                session.deadline = Some(now + Duration::from_secs(20));
-                view.set_mindful_step("reflect".into());
+                session.set_stage(view, Stage::Reflect(now + Duration::from_secs(20)));
             }
-            ("reflect" | "move" | "puzzle" | "solved", "tick") => {
-                let Some(end) = session.deadline else { return };
-                let left = end.saturating_duration_since(now).as_secs_f64().ceil() as i32;
-                view.set_mindful_seconds(left);
-                if left == 0 {
-                    session.deadline = None;
-                    view.set_mindful_step(
-                        if view.get_mindful_step() == "reflect" {
-                            "choose"
-                        } else {
-                            "after"
-                        }
-                        .into(),
-                    );
-                }
-            }
-            ("choose", "move" | "puzzle") => {
-                if action == "puzzle" {
-                    session.new_board();
-                    view.set_mindful_lights(model(session.lights.to_vec()));
-                }
-                session.deadline = Some(now + Duration::from_secs(180));
+            (Stage::Choose, "step-away" | "puzzle") => {
+                let deadline = now + Duration::from_secs(180);
+                let stage = if action == "puzzle" {
+                    session.blocks.deal(new_id().as_u128());
+                    session.publish_blocks(view);
+                    Stage::Puzzle(deadline)
+                } else {
+                    Stage::StepAway(deadline)
+                };
                 view.set_mindful_seconds(180);
-                view.set_mindful_step(action.into());
+                session.set_stage(view, stage);
             }
-            ("puzzle", "tap") if (0..9).contains(&value) => {
-                session.tap(value as usize);
-                view.set_mindful_lights(model(session.lights.to_vec()));
-                if !session.lights.contains(&true) {
-                    view.set_mindful_step("solved".into());
+            (Stage::Puzzle(deadline), "place") if now < deadline && (0..192).contains(&value) => {
+                if session.blocks.place(value as usize, || new_id().as_u128()) {
+                    session.publish_blocks(view);
                 }
             }
-            ("solved", "again") => {
-                session.new_board();
-                view.set_mindful_lights(model(session.lights.to_vec()));
-                view.set_mindful_step("puzzle".into());
-            }
-            ("after", "rate") if (0..=10).contains(&value) => {
+            (Stage::After, "rate") if (0..=10).contains(&value) => {
                 view.set_mindful_after(value);
                 let history = match execute(
                     &self.state,
                     Command::RecordMindfulRatings {
-                        before: view.get_mindful_before() as u8,
+                        before: session.before,
                         after: value as u8,
                     },
                 ) {
@@ -211,19 +237,19 @@ impl Page {
                     Err(_) => "Local history is unavailable.".into(),
                 };
                 view.set_mindful_history(history.into());
-                view.set_mindful_step("results".into());
+                session.set_stage(view, Stage::Results);
             }
-            ("results", "continue") => self.prepare_protection_unlock(view),
-            ("duration", "permanent") => {
+            (Stage::Results, "continue") => self.prepare_protection_unlock(view),
+            (Stage::Duration, "permanent") => {
                 view.set_protection_notice("".into());
-                view.set_mindful_step("confirm".into());
+                session.set_stage(view, Stage::Confirm);
             }
-            ("confirm", "back") => view.set_mindful_step("duration".into()),
+            (Stage::Confirm, "back") => session.set_stage(view, Stage::Duration),
             _ => {}
         }
     }
 
-    fn prepare_protection_unlock(&self, view: &WebsitesWindow) {
+    fn prepare_protection_unlock(&mut self, view: &WebsitesWindow) {
         let Some(list) = self.selected_list() else {
             return;
         };
@@ -237,7 +263,7 @@ impl Page {
         });
         if session.list_id != list.id
             || started_at != Some(session.started_at)
-            || manual.is_none() != view.get_mindful_scheduled()
+            || manual.is_none() != session.scheduled
         {
             view.set_protection_notice(
                 "This lock has changed or ended. Close and refresh to see current protection."
@@ -263,7 +289,9 @@ impl Page {
             Some(Lock::Password { .. }) => String::new(),
             None => return,
         };
-        view.set_mindful_step("verify".into());
+        if let Some(session) = self.mindful.as_mut() {
+            session.set_stage(view, Stage::Verify);
+        }
         view.set_protection_challenge(challenge.into());
         view.set_protection_response("".into());
         view.set_protection_notice("".into());
@@ -316,7 +344,8 @@ impl Page {
             return;
         };
         let challenge = view.get_protection_challenge();
-        if view.get_mindful_step() != "verify"
+        if self.selected != Some(session.list_id)
+            || !matches!(session.stage, Stage::Verify)
             || response.is_empty()
             || (!challenge.is_empty()
                 && (response != challenge.as_str()
@@ -328,7 +357,7 @@ impl Page {
             &self.state,
             Command::AuthorizeProtectionUnlock {
                 list_id: session.list_id,
-                scheduled: view.get_mindful_scheduled(),
+                scheduled: session.scheduled,
                 started_at: session.started_at,
                 response: response.into(),
             },
@@ -343,12 +372,12 @@ impl Page {
                 view.set_protection_notice("".into());
                 view.set_protection_response("".into());
                 view.set_protection_challenge("".into());
-                view.set_mindful_step("duration".into());
+                session.set_stage(view, Stage::Duration);
             }
             Err(error) => {
                 if !challenge.is_empty() {
                     // A consumed or expired typing challenge cannot be retried.
-                    view.set_mindful_step("results".into());
+                    session.set_stage(view, Stage::Results);
                     self.prepare_protection_unlock(view);
                 }
                 view.set_protection_notice(error.to_string().into());
@@ -366,15 +395,18 @@ impl Page {
         let Some(session) = self.mindful.as_mut() else {
             return;
         };
-        let minutes = match (view.get_mindful_step().as_str(), permanent) {
-            ("duration", false) => match duration.trim().parse::<u32>() {
+        if self.selected != Some(session.list_id) {
+            return;
+        }
+        let minutes = match (session.stage, permanent) {
+            (Stage::Duration, false) => match duration.trim().parse::<u32>() {
                 Ok(minutes) if minutes > 0 => Some(minutes),
                 _ => {
                     view.set_protection_notice("Enter a positive whole number of minutes.".into());
                     return;
                 }
             },
-            ("confirm", true) => None,
+            (Stage::Confirm, true) => None,
             _ => return,
         };
         let Some(ticket) = session.ticket.take() else {
@@ -389,7 +421,7 @@ impl Page {
             },
         );
         if let Err(error) = result {
-            view.set_mindful_step("results".into());
+            session.set_stage(view, Stage::Results);
             view.set_protection_notice(error.to_string().into());
             return;
         }
@@ -428,6 +460,10 @@ impl Page {
         view.set_mindful_before(0);
         view.set_mindful_after(0);
         view.set_mindful_history("".into());
+        view.set_mindful_prompt("".into());
+        view.set_mindful_board(model(Vec::new()));
+        view.set_mindful_pieces(model(Vec::new()));
+        view.set_mindful_legal(model(Vec::new()));
         view.set_protection_dialog(0);
         view.set_protection_title("".into());
         view.set_protection_response("".into());

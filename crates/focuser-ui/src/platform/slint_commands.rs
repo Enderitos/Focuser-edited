@@ -1,6 +1,6 @@
 //! Translate Websites form selections into the existing engine commands.
 use focuser_app::{Command, command::WebsiteRuleKind};
-use focuser_common::host::website_wildcard_for_matching;
+use focuser_common::host::{host_and_page, website_wildcard_for_matching};
 use focuser_common::types::{EntityId, ExceptionType, WebsiteMatchType};
 use serde::Deserialize;
 
@@ -20,6 +20,96 @@ fn website_kind(index: i32) -> Result<WebsiteRuleKind, &'static str> {
         2 => Ok(WebsiteRuleKind::Wildcard),
         3 => Ok(WebsiteRuleKind::UrlPath),
         _ => Err("Choose a website rule type."),
+    }
+}
+
+fn address_parts(value: &str) -> (&str, &str) {
+    let value = value.trim();
+    let address = value
+        .split_once("://")
+        .filter(|(scheme, _)| !scheme.contains(['/', '?', '#']))
+        .map_or(value, |(_, address)| address);
+    let path = address.find(['/', '#']);
+    // A question mark inside a hostname glob stands for one character. An
+    // equals sign after it indicates a query pasted from a URL.
+    let query = address
+        .find('?')
+        .filter(|&i| address[i + 1..].contains('='));
+    let end = path.into_iter().chain(query).min().unwrap_or(address.len());
+    address.split_at(end)
+}
+
+pub(super) fn detect_rule_kind(value: &str, exception: bool) -> i32 {
+    if !exception && value.contains('*') && broad_pattern(value) {
+        return 2;
+    }
+    let (host, path) = address_parts(value);
+    if !path.is_empty() && path != "/" {
+        if exception { 2 } else { 3 }
+    } else if host.contains(['*', '?']) {
+        if exception { 1 } else { 2 }
+    } else {
+        0
+    }
+}
+
+fn validate_path(value: &str, exception: bool) -> Result<(), &'static str> {
+    let (host, path) = address_parts(value);
+    if host.contains(['*', '?']) {
+        return Err("URL path rules need a specific hostname. Use Wildcard for hostname patterns.");
+    }
+    if path.contains('*') {
+        // Blocked paths are substring matches. Exceptions match a page and
+        // descendants on a boundary, and normalize away the final slash.
+        // Neither matcher can encode an anchored slash followed by a glob.
+        return Err(if path.ends_with("/*") && path.matches('*').count() == 1 {
+            if exception {
+                "This exception cannot match only descendants. Remove /* to allow the page itself and its subpages."
+            } else {
+                "URL path rules match text anywhere in the address. Remove * to use a URL path, or select Wildcard to keep the pattern."
+            }
+        } else if exception {
+            "URL path exceptions do not support *. Enter a specific page address."
+        } else {
+            "URL path rules do not support *. Select Wildcard to keep the pattern."
+        });
+    }
+    if exception && path.contains('#') {
+        return Err(
+            "URL path exceptions cannot match a fragment. Enter the page address without the # section.",
+        );
+    }
+    if exception && host_and_page(value).is_none() {
+        return Err(
+            "Enter a hostname and a page path, such as example.com/messages. Use Domain to allow the entire site.",
+        );
+    }
+    Ok(())
+}
+
+fn website_value(kind: WebsiteRuleKind, value: &str) -> Result<&str, &'static str> {
+    match kind {
+        WebsiteRuleKind::UrlPath => {
+            // The official extension tests the full URL and its suffix forms.
+            // A glob with stars on both ends and no interior wildcards is
+            // already a substring match on that full URL. Limit conversion to
+            // path-only patterns so host-only native checks stay equivalent.
+            let value = value
+                .strip_prefix('*')
+                .and_then(|value| value.strip_suffix('*'))
+                .filter(|inner| {
+                    inner.starts_with('/') && !inner.contains(['*', '?']) && !broad_pattern(inner)
+                })
+                .unwrap_or(value);
+            validate_path(value, false)?;
+            Ok(value)
+        }
+        WebsiteRuleKind::Domain
+            if address_parts(value).1.contains('*') && !broad_pattern(value) =>
+        {
+            Err("Select URL path for a page address or Wildcard to keep the pattern.")
+        }
+        _ => Ok(value),
     }
 }
 
@@ -44,6 +134,7 @@ pub(super) fn add_website(
             return Err("Enter a website rule.");
         }
         let kind = website_kind(index)?;
+        let value = website_value(kind, value)?;
         let confirm = matches!(kind, WebsiteRuleKind::Domain | WebsiteRuleKind::Wildcard)
             && broad_pattern(value);
         (kind.rule(value).match_type, confirm)
@@ -59,6 +150,12 @@ pub(super) fn add_exception(
     let value = value.trim().to_owned();
     if index != 3 && value.is_empty() {
         return Err("Enter an exception.");
+    }
+    if index == 0 && address_parts(&value).0.contains('*') {
+        return Err("Select Wildcard for a hostname pattern.");
+    }
+    if index == 2 || (index == 0 && address_parts(&value).1.contains('*')) {
+        validate_path(&value, true)?;
     }
     let exception = match index {
         0 => ExceptionType::Domain(value),
@@ -76,11 +173,19 @@ pub(super) fn bulk_import(
     text: &str,
 ) -> Result<(Command, bool), &'static str> {
     let kind = website_kind(index)?;
-    let values: Vec<_> = text.lines().map(str::to_owned).collect();
-    if !values
-        .iter()
-        .any(|value| !value.trim().is_empty() && !value.trim_start().starts_with('#'))
-    {
+    let mut has_rules = false;
+    let values: Vec<_> = text
+        .lines()
+        .map(|line| {
+            let value = line.trim();
+            if value.is_empty() || value.starts_with('#') {
+                return Ok(line.to_owned());
+            }
+            has_rules = true;
+            website_value(kind, value).map(str::to_owned)
+        })
+        .collect::<Result<_, _>>()?;
+    if !has_rules {
         return Err("Enter at least one rule to import.");
     }
     let confirm = matches!(kind, WebsiteRuleKind::Domain | WebsiteRuleKind::Wildcard)
@@ -178,6 +283,66 @@ http://*/*"
                 exception: ExceptionType::LocalFiles,
                 ..
             }
+        ));
+    }
+
+    #[test]
+    fn native_rule_detection_distinguishes_hostname_globs_and_paths() {
+        let id = EntityId::nil();
+        for (value, blocked, exception) in [
+            ("facebook.com", 0, 0),
+            ("*.facebook.com", 2, 1),
+            ("face?ook.com", 2, 1),
+            ("https://*.facebook.com", 2, 1),
+            ("*casino*", 2, 1),
+            ("*.*", 2, 1),
+            ("facebook.com/messages/", 3, 2),
+            ("facebook.com/messages/*", 3, 2),
+            (" https://www.facebook.com/messages/e2ee/t/* ", 3, 2),
+        ] {
+            assert_eq!(detect_rule_kind(value, false), blocked, "{value}");
+            assert_eq!(detect_rule_kind(value, true), exception, "{value}");
+        }
+
+        let messenger = "https://www.facebook.com/messages/e2ee/t/*";
+        assert!(
+            add_exception(id, 2, messenger)
+                .unwrap_err()
+                .contains("page itself")
+        );
+        assert!(add_exception(id, 2, "facebook.com/*").is_err());
+        assert!(add_exception(id, 2, "*.facebook.com/messages/").is_err());
+        assert!(add_exception(id, 2, "facebook.com/messages/*/t").is_err());
+        assert!(
+            add_website(id, 3, messenger)
+                .unwrap_err()
+                .contains("Wildcard")
+        );
+        assert!(bulk_import(id, 3, "facebook.com/messages/\nfacebook.com/messages/*").is_err());
+        for catch_all in ["*/*", "http://*/*"] {
+            assert_eq!(detect_rule_kind(catch_all, false), 2);
+            assert!(add_website(id, 2, catch_all).unwrap().1);
+            assert!(add_website(id, 3, catch_all).is_err());
+        }
+        assert!(add_website(id, 2, messenger).is_ok());
+        assert!(add_website(id, 1, messenger).is_ok());
+
+        assert!(matches!(
+            add_exception(id, 2, messenger.trim_end_matches("/*")).unwrap(),
+            Command::AddException { exception, .. }
+                if matches!(exception.clone().normalized(), Some(ExceptionType::UrlPath(value)) if value == "facebook.com/messages/e2ee/t")
+        ));
+        assert!(matches!(
+            add_exception(id, 1, "*.facebook.com").unwrap(),
+            Command::AddException { exception: ExceptionType::Wildcard(value), .. } if value == "*.facebook.com"
+        ));
+        assert!(matches!(
+            add_website(id, 3, "*/messages/*").unwrap().0,
+            Command::AddWebsiteRule { rule: WebsiteMatchType::UrlPath(value), .. } if value == "/messages/"
+        ));
+        assert!(matches!(
+            bulk_import(id, 3, "*/messages/*").unwrap().0,
+            Command::BulkImportWebsites { values, .. } if values == ["/messages/"]
         ));
     }
 

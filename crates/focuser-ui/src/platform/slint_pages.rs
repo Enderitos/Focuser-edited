@@ -13,8 +13,8 @@ mod schedule;
 mod settings;
 use super::{ListRow, RuleRow, WebsitesWindow};
 use crate::platform::{
-    slint_commands::{self, EXCEPTION_KINDS, Starter, WEBSITE_KINDS},
     slint_backend::{Backend, Request, execute},
+    slint_commands::{self, EXCEPTION_KINDS, Starter, WEBSITE_KINDS},
 };
 use focuser_app::{Command, CommandResult, command::ProtectionInfo};
 use focuser_common::types::{
@@ -28,10 +28,7 @@ use std::{
     time::Instant,
 };
 
-pub(super) fn bind(
-    view: &WebsitesWindow,
-    state: Arc<Backend>,
-) -> anyhow::Result<()> {
+pub(super) fn bind(view: &WebsitesWindow, state: Arc<Backend>) -> anyhow::Result<()> {
     bind_with_clock(view, state, Instant::now)
 }
 
@@ -251,6 +248,9 @@ fn bind_with_clock(
     });
     on!(on_set_shared_allowance, |page, view, id, minutes| {
         page.set_shared_allowance(&view, &id, minutes);
+    });
+    view.on_detect_rule_kind(|value, exception| {
+        slint_commands::detect_rule_kind(&value, exception)
     });
     view.set_website_kinds(labels(WEBSITE_KINDS));
     view.set_exception_kinds(labels(EXCEPTION_KINDS));
@@ -793,7 +793,7 @@ impl Page {
                         format!("Imported {count} rules.")
                     }
                     CommandResult::WebsiteRule(_) | CommandResult::Exception(_) => {
-                        view.set_draft("".into());
+                        view.invoke_clear_rule_draft();
                         message.to_owned()
                     }
                     _ => message.to_owned(),
@@ -1006,8 +1006,8 @@ mod tests {
     use super::*;
     use crate::AppState;
     use crate::platform::slint_backend::ClassicRequest;
-    use focuser_app::execute;
     use std::sync::mpsc;
+    use focuser_app::execute;
     use focuser_core::{BlockEngine, Database};
     use slint::{
         Model, PlatformError,
@@ -1152,9 +1152,13 @@ mod tests {
         let (sender, receiver) = mpsc::sync_channel(8);
         let clock = Rc::new(std::cell::Cell::new(Instant::now()));
         let time = clock.clone();
-        bind_with_clock(&view, Backend::local(state.clone(), sender), move || time.get()).unwrap();
+        bind_with_clock(&view, Backend::local(state.clone(), sender), move || {
+            time.get()
+        })
+        .unwrap();
+        let elapse = |seconds| clock.set(clock.get() + std::time::Duration::from_secs(seconds));
         let advance = |seconds| {
-            clock.set(clock.get() + std::time::Duration::from_secs(seconds));
+            elapse(seconds);
             view.invoke_mindful_action("tick".into(), 0);
         };
         let complete_break = |activity: &str| {
@@ -1165,13 +1169,52 @@ mod tests {
             assert_eq!(view.get_mindful_step(), "reflect");
             advance(1);
             view.invoke_mindful_action(activity.into(), 0);
-            advance(179);
+            assert_eq!(view.get_mindful_seconds(), 180);
+            if activity == "puzzle" {
+                assert_eq!(view.get_mindful_board().row_count(), 64);
+                view.invoke_mindful_action("place".into(), 0);
+                assert!(view.get_mindful_board().iter().any(|occupied| occupied));
+                view.invoke_mindful_action("place".into(), 0);
+            }
+            let board: Vec<_> = view.get_mindful_board().iter().collect();
+            let pieces: Vec<_> = view.get_mindful_pieces().iter().collect();
+
+            let update = slint::platform::update_timers_and_animations;
+            view.set_mindful_window_active(false);
+            update();
+            elapse(75);
+            assert_eq!(view.get_mindful_seconds(), 180);
+            view.set_mindful_window_active(true);
+            update();
+            assert_eq!(view.get_mindful_seconds(), 105);
+
+            view.window().set_minimized(true);
+            update();
+            elapse(104);
+            assert_eq!(view.get_mindful_seconds(), 105);
+            view.window().set_minimized(false);
+            update();
+            assert_eq!(view.get_mindful_seconds(), 1);
+            assert!(view.get_mindful_board().iter().eq(board));
+            assert!(view.get_mindful_pieces().iter().eq(pieces));
             view.invoke_mindful_action("rate".into(), 0);
             assert_eq!(view.get_mindful_step(), activity);
-            advance(1);
+
+            view.set_mindful_window_active(false);
+            update();
+            elapse(10);
+            view.set_mindful_window_active(true);
+            update();
+            assert_eq!(view.get_mindful_step(), "after");
+            view.invoke_unlock_protection("secret".into());
+            view.invoke_confirm_unlock("".into(), true);
+            assert_eq!(view.get_mindful_step(), "after");
             view.invoke_mindful_action("rate".into(), 0);
             assert_eq!(view.get_mindful_step(), "results");
-            assert_eq!((view.get_mindful_before(), view.get_mindful_after()), (10, 0));
+            assert_eq!(
+                (view.get_mindful_before(), view.get_mindful_after()),
+                (10, 0)
+            );
         };
         view.set_page(1);
         view.invoke_create_list("Focus".into());
@@ -1211,7 +1254,15 @@ mod tests {
         view.invoke_open_protection(id.clone());
         view.invoke_unlock_protection("secret".into());
         assert_eq!(view.get_mindful_step(), "before");
-        complete_break("move");
+        view.invoke_mindful_action("rate".into(), 10);
+        advance(20);
+        view.invoke_mindful_action("step-away".into(), 0);
+        advance(90);
+        view.invoke_close_protection();
+        advance(180);
+        assert_eq!(view.get_protection_dialog(), 0);
+        view.invoke_open_protection(id.clone());
+        complete_break("step-away");
         view.invoke_close_protection();
         assert!(view.get_block_lists().row_data(0).unwrap().protected);
         view.invoke_open_protection(id.clone());
@@ -1229,7 +1280,7 @@ mod tests {
         assert_eq!(view.get_protection_dialog(), 0);
         view.set_block_lists_tab(0);
         view.invoke_open_protection(id.clone());
-        complete_break("move");
+        complete_break("step-away");
         view.invoke_mindful_action("continue".into(), 0);
         view.invoke_unlock_protection("secret".into());
         view.invoke_confirm_unlock("".into(), true);
@@ -1261,7 +1312,7 @@ mod tests {
         view.invoke_open_protection(id.clone());
         assert!(view.get_block_lists().row_data(0).unwrap().protected);
         view.invoke_open_protection(id.clone());
-        complete_break("move");
+        complete_break("step-away");
         view.invoke_mindful_action("continue".into(), 0);
         for key in view.get_protection_challenge().chars() {
             view.invoke_type_protection_challenge(key.to_string().into());

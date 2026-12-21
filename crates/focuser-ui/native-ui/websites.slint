@@ -321,6 +321,8 @@ export component WebsitesWindow inherits Window {
     }
     property <int> tab: 0;
     property <int> rule-kind: 0;
+    private property <bool> rule-kind-manual;
+    callback detect-rule-kind(string, bool) -> int;
     property <int> import-kind: 0;
     property <int> starter: 0;
     in-out property <int> kind-filter: 0;
@@ -411,12 +413,21 @@ export component WebsitesWindow inherits Window {
     in property <int> mindful-before;
     in property <int> mindful-after;
     in property <bool> mindful-scheduled;
-    in property <[bool]> mindful-lights;
+    in property <[bool]> mindful-board;
+    in property <[bool]> mindful-pieces;
+    in property <[bool]> mindful-legal;
+    in property <bool> mindful-window-active: true;
+    private property <bool> mindful-visible: root.mindful-window-active && !root.minimized;
+    changed mindful-visible => {
+        if root.mindful-visible && root.protection-dialog == 2 {
+            root.mindful-action("tick", 0);
+        }
+    }
     callback mindful-action(string, int);
     callback confirm-unlock(string, bool);
     Timer {
         interval: 1s;
-        running: !root.minimized && root.protection-dialog == 2 && root.mindful-seconds > 0;
+        running: root.mindful-visible && root.protection-dialog == 2 && root.mindful-seconds > 0;
         triggered => { root.mindful-action("tick", 0); }
     }
     in property <int> protection-dialog;
@@ -507,10 +518,15 @@ export component WebsitesWindow inherits Window {
         return "example.com";
     }
 
+    public function clear-rule-draft() {
+        root.rule-kind-manual = false;
+        root.draft = "";
+    }
+
     function switch-tab(next: int) {
         root.tab = next;
         root.rule-kind = 0;
-        root.draft = "";
+        root.clear-rule-draft();
         root.change-tab(next);
     }
 
@@ -763,13 +779,16 @@ export component WebsitesWindow inherits Window {
                                         model: root.tab == 0 ? root.website-kinds : root.exception-kinds;
                                         current-index <=> root.rule-kind;
                                         accessible-label: "Rule type";
+                                        selected => { root.rule-kind-manual = true; }
                                     }
                                     LineEdit {
                                         text <=> root.draft;
                                         placeholder-text: root.edit-placeholder();
                                         accessible-label: "Website rule";
                                         edited(text) => {
-                                            if text.ends-with("*") { root.rule-kind = root.tab == 0 ? 2 : 1; }
+                                            if !root.rule-kind-manual {
+                                                root.rule-kind = root.detect-rule-kind(text, root.tab == 1);
+                                            }
                                         }
                                         enabled: !(root.tab == 0 && root.rule-kind == 4) && !(root.tab == 1 && root.rule-kind == 3);
                                         accepted => { root.add-rule(root.rule-kind, root.draft); }
@@ -894,7 +913,10 @@ export component WebsitesWindow inherits Window {
                                     after: root.mindful-after;
                                     prompt: root.mindful-prompt;
                                     history: root.mindful-history;
-                                    lights: root.mindful-lights;
+                                    puzzle-input: root.mindful-visible;
+                                    board: root.mindful-board;
+                                    pieces: root.mindful-pieces;
+                                    legal: root.mindful-legal;
                                     action(name, value) => { root.mindful-action(name, value); }
                                     confirm(minutes, permanent) => { root.confirm-unlock(minutes, permanent); }
                                     challenge: root.protection-challenge;

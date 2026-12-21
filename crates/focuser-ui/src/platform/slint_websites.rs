@@ -4,7 +4,10 @@ use super::{
     slint_process::ViewRequest,
 };
 use focuser_common::types::EntityId;
-use slint::{ComponentHandle, winit_030::WinitWindowAccessor};
+use slint::{
+    ComponentHandle,
+    winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent},
+};
 use std::{cell::RefCell, sync::Arc};
 
 #[path = "slint_pages.rs"]
@@ -68,7 +71,11 @@ fn show_websites(state: Arc<Backend>, override_list: Option<EntityId>) -> anyhow
     if VIEW.with_borrow(|slot| {
         slot.as_ref()
             .map(|view| {
-                select(view);
+                // A shell activation can restore an existing window. Routing it
+                // through Websites navigation would cancel the active unlock.
+                if override_list.is_some() || view.get_protection_dialog() != 2 {
+                    select(view);
+                }
                 focus(view.window());
             })
             .is_some()
@@ -91,6 +98,15 @@ fn show_websites(state: Arc<Backend>, override_list: Option<EntityId>) -> anyhow
             quit_if_no_windows();
         });
         slint::CloseRequestResponse::HideWindow
+    });
+    let weak = view.as_weak();
+    view.window().on_winit_window_event(move |_, event| {
+        if let WindowEvent::Focused(active) = event
+            && let Some(view) = weak.upgrade()
+        {
+            view.set_mindful_window_active(*active);
+        }
+        EventResult::Propagate
     });
     view.show()?;
     focus(view.window());

@@ -128,7 +128,7 @@ export component TimedProtection inherits VerticalLayout {
         Copy { text: "min"; color: Theme.muted; vertical-alignment: center; }
         Rectangle { horizontal-stretch: 1; }
     }
-    until-unlocked := ProtectionGuard { label: "Until I unlock it"; }
+    until-unlocked := ProtectionGuard { label: "Until I unlock it"; checked: root.list-guards; }
     if until-unlocked.checked: Copy {
         text: "Choose a password or random text to end the lock.";
         color: Theme.muted; font-size: 12px; wrap: word-wrap;
