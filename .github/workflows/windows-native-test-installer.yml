@@ -51,6 +51,7 @@ jobs:
               throw 'Watchdog packaging is approved only for the reviewed Slint source in Enderitos/Focuser-edited'
             }
             $env:SOURCE_BRANCH = 'native-win32-watchdog'
+            "SOURCE_BRANCH=$env:SOURCE_BRANCH" >> $env:GITHUB_ENV
           }
 
           function Find-ValidatedRun($workflow, $jobName, $requiredSteps, $sourceSha, $runId) {
@@ -60,7 +61,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Could not query $workflow" }
             foreach ($runJson in $runs) {
               $run = $runJson | ConvertFrom-Json
-              if (($runId -and ($run.id -ne $runId -or $run.path -cne ".github/workflows/$workflow")) -or
+              if (($runId -and $run.id -ne $runId) -or $run.path -cne ".github/workflows/$workflow" -or
                   $run.event -cnotin @('push', 'workflow_dispatch') -or
                   $run.head_sha -cnotmatch '\A[0-9a-f]{40}\z' -or ($sourceSha -and $run.head_sha -cne $sourceSha) -or
                   $run.head_branch -cne $env:SOURCE_BRANCH -or $run.repository.full_name -cne $env:GITHUB_REPOSITORY -or
@@ -70,7 +71,7 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw "Could not inspect run $($run.id)" }
               foreach ($jobJson in $jobs) {
                 $job = $jobJson | ConvertFrom-Json
-                if ($job.name -cne $jobName -or $job.head_sha -cne $run.head_sha -or
+                if ($job.run_attempt -ne $run.run_attempt -or $job.name -cne $jobName -or $job.head_sha -cne $run.head_sha -or
                     $job.status -cne 'completed' -or $job.conclusion -cne 'success') { continue }
                 $passed = @($job.steps | Where-Object { $_.status -ceq 'completed' -and $_.conclusion -ceq 'success' } | Select-Object -ExpandProperty name)
                 $missing = @($requiredSteps | Where-Object { $_ -cnotin $passed })
@@ -96,16 +97,10 @@ jobs:
           }
 
           $traySteps = @('Test Windows startup task settings', 'Run native Win32 regressions')
-          $previewSteps = @('Check startup task settings')
           $previewRunId = $null
           $trayRunId = $null
           $trayJob = 'compile'
           if ($watchdog) {
-            $previewSteps = @(
-              'Test startup settings, maintenance guards, and exit recovery',
-              'Test native NSIS upgrade safety',
-              'Check scheduled Slint runtime validation and report hosted shell limits'
-            )
             $trayJob = 'uninstall'
             $traySteps = @(
               'Test native removal and account cleanup decisions',
@@ -118,12 +113,19 @@ jobs:
           }
           if ($env:PREVIEW_BUILD -eq 'true') {
             $requiredPreview = @(
-              'Check native runtime dependencies', 'Compile release preview and native messaging host',
+              'Check native runtime dependencies', 'Build release Slint UI, native messaging host and CLI',
               'Test the native preview and backend', 'Test isolated Win32 tray dispatch',
-              'Test the native messaging host'
-            ) + $previewSteps
+              'Test the native messaging host', 'Test startup settings, maintenance guards, and exit recovery',
+              'Test native NSIS upgrade safety', 'Test installer shortcuts and completion',
+              'Check scheduled Slint runtime validation and report hosted shell limits',
+              'Test payload rejection paths', 'Stage the release binaries and manifest', 'Upload the validated Slint payload'
+            )
             $preview = Find-ValidatedRun 'windows-slint-preview.yml' 'preview' $requiredPreview $env:SOURCE_SHA $previewRunId
             if (-not $preview) { throw "No successful windows-slint-preview.yml validation for $env:SOURCE_SHA on $env:SOURCE_BRANCH" }
+            $signedSteps = @('Attest immutable Slint payload', 'Verify published payload through the installer download path')
+            $signed = Find-ValidatedRun 'windows-slint-preview.yml' 'provenance' $signedSteps $env:SOURCE_SHA $preview.id
+            if (-not $signed -or $signed.run_attempt -ne $preview.run_attempt) { throw 'Missing validated Slint provenance for this attempt' }
+            "PREVIEW_ATTEMPT=$($preview.run_attempt)" >> $env:GITHUB_ENV
             "PREVIEW_CI=$($preview.id)" >> $env:GITHUB_ENV
           }
 
@@ -174,7 +176,20 @@ jobs:
       - name: Test maintenance process detection
         shell: powershell
         run: ./crates/focuser-ui/nsis/machine-startup.test.ps1
-      - name: Build native payload and inspect the NSIS package
+      - name: Check out the verifier from the packaging workflow revision
+        if: inputs.variant == 'native-slint'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: packaging-tools
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Fetch and verify the validated Slint payload
+        if: inputs.variant == 'native-slint'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python packaging-tools/.github/scripts/slint_payload.py fetch "$env:RUNNER_TEMP/verified-slint"
+      - name: Package native payload and inspect the NSIS installer
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -187,14 +202,17 @@ jobs:
           if ($deps -match '^(tauri(?:-| )|wry |webview2|electron|cef(?:-| )|wgpu |femtovg |skia-safe )') { throw 'Unexpected browser or GPU renderer dependency' }
           if ($preview -and -not ($deps -match '^i-slint-renderer-software ')) { throw 'Slint software renderer is missing' }
           if (-not $preview -and ($deps -match '^(slint |i-slint-)')) { throw 'Slint selected for ordinary native tray' }
-          cargo build --release @nativeFlags
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not $preview) {
+          if ($preview) {
+            $payload = (Resolve-Path "$env:RUNNER_TEMP/verified-slint").Path
+          } else {
+            cargo build --release @nativeFlags
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             cargo test --release @nativeFlags --bin focuser-ui platform::website_settings::tests
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo build --locked --release --target $target -p focuser-native -p focuser-cli
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $payload = (Resolve-Path "target/$target/release").Path
           }
-          cargo build --locked --release --target $target -p focuser-native -p focuser-cli
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $nsisHash = 'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8'
           $nsisZip = Join-Path $env:RUNNER_TEMP 'nsis-3.13.zip'
@@ -202,7 +220,6 @@ jobs:
           if ((Get-FileHash $nsisZip -Algorithm SHA256).Hash -ine $nsisHash) { throw 'NSIS checksum mismatch' }
           Expand-Archive $nsisZip -DestinationPath $env:RUNNER_TEMP
 
-          $payload = (Resolve-Path "target/$target/release").Path
           $stage = (New-Item -ItemType Directory native-test-output).FullName
           $installerName = if ($preview) { 'Focuser-Slint-Websites-Block-Lists-x64-setup.exe' } else { 'Focuser-Native-Prototype-x64-setup.exe' }
           if ($preview) {
@@ -317,6 +334,9 @@ jobs:
             workflow_run = $env:GITHUB_RUN_ID
             feature = $feature
             preview_ci = if ($preview) { $env:PREVIEW_CI } else { $null }
+            preview_attempt = $env:PREVIEW_ATTEMPT
+            slint_artifact_id = $env:SLINT_ARTIFACT_ID
+            slint_archive_sha256 = $env:SLINT_ARCHIVE_SHA256
             ordinary_tray_ci = $env:ORDINARY_CI
             uninstall_ci = $env:UNINSTALL_CI
             target = $target

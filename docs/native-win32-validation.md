@@ -102,3 +102,18 @@ Zen Browser blocked the GitHub Actions ZIP from commit `c8e5494` twice with a ma
 - Installer SHA-256 `529a79565b5b77effdfd01a16456997de1f380d9e55ac000ca8558dac583ed67`
 
 The website-management milestone is a separate functional change. Its package is for isolated validation with Defender enabled. The earlier download warning remains unresolved.
+
+### Reproduce the Slint release binaries from clean source
+
+On isolated Windows x64 with Defender enabled and the MSVC build tools installed, check out the exact source SHA in a fresh clone. From the repository root, run the following in PowerShell with Python 3.11+ available.
+
+```powershell
+rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal
+$env:RUSTUP_TOOLCHAIN = '1.100.1-x86_64-pc-windows-msvc'
+$env:CARGO_TARGET_DIR = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+python .github/scripts/slint_payload.py build
+if ($LASTEXITCODE -ne 0) { throw 'Clean build failed' }
+Get-FileHash "$env:CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release/focuser-*.exe"
+```
+
+Compare the three SHA-256 values with the manifest from the attested CI archive. Record the runner image, MSVC and SDK versions when investigating differences. This procedure builds binaries only. Installer packaging requires the approved source and CI runs, including a verified Slint payload from the selected attempt. Rerun all Slint jobs together when a new attempt needs a payload. The distribution hold continues to apply.

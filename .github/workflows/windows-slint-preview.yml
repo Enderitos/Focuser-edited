@@ -2,16 +2,26 @@ name: Windows Slint preview
 
 on:
   push:
-    branches: [native-win32-website-management, codex/slint-websites-ci]
+    branches: [native-win32-website-management, codex/slint-websites-ci, native-win32-watchdog]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  SOURCE_SHA: ${{ github.sha }}
+  SOURCE_BRANCH: ${{ github.ref_name }}
+  PREVIEW_CI: ${{ github.run_id }}
+  PREVIEW_ATTEMPT: ${{ github.run_attempt }}
+
 jobs:
   preview:
     runs-on: windows-2025
     timeout-minutes: 45
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.upload.outputs.artifact-digest }}
+      attempt: ${{ steps.stage.outputs.attempt }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -26,11 +36,14 @@ jobs:
           $deps = cargo tree --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --edges normal --prefix none
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($deps -match '^(tauri(?:-| )|wry |webview2|wgpu |femtovg |skia-safe )') { throw 'Unexpected browser or GPU renderer dependency' }
-      - name: Compile release preview and native messaging host
+      - name: Build release Slint UI, native messaging host and CLI
+        run: python .github/scripts/slint_payload.py build
+      - name: Stage the release binaries and manifest
+        id: stage
         run: |
-          cargo build --locked --release --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint
+          python .github/scripts/slint_payload.py stage "$env:RUNNER_TEMP/slint-payload"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo build --locked --release --target x86_64-pc-windows-msvc -p focuser-native
+          "attempt=$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
       - name: Test the native preview and backend
         shell: pwsh
         run: |
@@ -69,3 +82,46 @@ jobs:
       - name: Check scheduled Slint runtime validation and report hosted shell limits
         shell: powershell
         run: ./crates/focuser-ui/nsis/slint-scheduled.test.ps1 -ReportHostedShellLimitation
+      - name: Test payload rejection paths
+        run: python .github/scripts/test_slint_payload.py
+      - name: Upload the validated Slint payload
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: focuser-slint-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/slint-payload/*
+          if-no-files-found: error
+          retention-days: 14
+
+  provenance:
+    needs: preview
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      attestations: write
+      id-token: write
+    steps:
+      - name: Require a build from this attempt
+        env:
+          BUILT_ATTEMPT: ${{ needs.preview.outputs.attempt }}
+        run: |
+          if ($env:BUILT_ATTEMPT -cne $env:GITHUB_RUN_ATTEMPT) { throw 'Rerun all Slint jobs together' }
+      - name: Attest immutable Slint payload
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: focuser-slint-v1-${{ github.run_id }}-${{ github.run_attempt }}-${{ needs.preview.outputs.artifact_id }}.zip
+          subject-digest: sha256:${{ needs.preview.outputs.digest }}
+          create-storage-record: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: 1.100.1
+          targets: x86_64-pc-windows-msvc
+      - name: Verify published payload through the installer download path
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python .github/scripts/slint_payload.py fetch "$env:RUNNER_TEMP/verified-slint"
