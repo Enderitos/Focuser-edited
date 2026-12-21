@@ -322,9 +322,7 @@ pub(super) fn ending_hours(list: &BlockList) -> bool {
 
 impl Page {
     pub(super) fn selected_list(&self) -> Option<&BlockList> {
-        self.lists
-            .iter()
-            .find(|list| Some(list.id) == self.selected)
+        self.selected.and_then(|id| self.list(id))
     }
 
     pub(super) fn refresh_schedule(&mut self, view: &WebsitesWindow) {
@@ -334,6 +332,7 @@ impl Page {
         let list = self
             .lists
             .iter()
+            .map(|summary| &summary.list)
             .find(|list| Some(list.id) == self.selected);
         self.schedule.sync(list, false);
         self.publish_schedule_grid(view);

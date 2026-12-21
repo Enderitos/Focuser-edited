@@ -134,13 +134,13 @@ pub(super) fn remaining(list: &BlockList) -> String {
 impl Page {
     pub(super) fn open_protection(&mut self, view: &WebsitesWindow, id: &str) {
         let Ok(id) = id.parse() else { return };
-        if view.get_page() != 1 || !self.lists.iter().any(|list| list.id == id) {
+        if view.get_page() != 1 || self.list(id).is_none() {
             return;
         }
-        if view.get_modal_active() || !self.load_list_status(view) {
+        if view.get_modal_active() || !self.load_list_status(view, false) {
             return;
         }
-        let Some(list) = self.lists.iter().find(|list| list.id == id) else {
+        let Some(list) = self.list(id) else {
             return;
         };
         if list.temporary_unlock_until().is_some() {
@@ -150,9 +150,11 @@ impl Page {
                 "Temporary unlock ended.",
             );
         } else {
+            let setup_title =
+                (!list.has_active_protection()).then(|| format!("Lock {}", list.name));
             self.protection_target = Some(id);
-            if !list.has_active_protection() {
-                view.set_protection_title(format!("Lock {}", list.name).into());
+            if let Some(title) = setup_title {
+                view.set_protection_title(title.into());
                 view.set_protection_dialog(1);
             } else {
                 self.start_mindful(view);
@@ -198,9 +200,9 @@ impl Page {
 
     pub(super) fn start_mindful(&mut self, view: &WebsitesWindow) {
         let Some(list) = self
-            .lists
-            .iter()
-            .find(|list| Some(list.id) == self.protection_target.or(self.selected))
+            .protection_target
+            .or(self.selected)
+            .and_then(|id| self.list(id))
         else {
             return;
         };
@@ -341,25 +343,20 @@ impl Page {
                         })
                 })
         } else {
-            self.lists
-                .iter()
-                .find(|list| list.id == session.id)
-                .and_then(|list| {
-                    let manual = list.manual_protection();
-                    let started_at = manual.map(|p| p.started_at).or_else(|| {
-                        list.scheduled_protection_at(chrono::Local::now())
-                            .map(|p| p.started_at)
-                    });
-                    if started_at != Some(session.started_at)
-                        || manual.is_none() != session.scheduled
-                    {
-                        return None;
-                    }
-                    list.effective_lock().map(|lock| {
-                        matches!(lock, Lock::RandomText { .. })
-                            .then_some(Command::RequestUnlockChallenge { list_id: list.id })
-                    })
+            self.list(session.id).and_then(|list| {
+                let manual = list.manual_protection();
+                let started_at = manual.map(|p| p.started_at).or_else(|| {
+                    list.scheduled_protection_at(chrono::Local::now())
+                        .map(|p| p.started_at)
+                });
+                if started_at != Some(session.started_at) || manual.is_none() != session.scheduled {
+                    return None;
+                }
+                list.effective_lock().map(|lock| {
+                    matches!(lock, Lock::RandomText { .. })
+                        .then_some(Command::RequestUnlockChallenge { list_id: list.id })
                 })
+            })
         };
         let Some(request) = request else {
             view.set_protection_notice(

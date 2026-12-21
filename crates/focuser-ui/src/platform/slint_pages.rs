@@ -13,7 +13,7 @@ mod schedule;
 mod settings;
 use super::{ListRow, RuleRow, WebsitesWindow};
 use crate::platform::{
-    slint_backend::{Backend, execute},
+    slint_backend::{Backend, ListRules, ListSnapshot, ListSummary, Request, execute},
     slint_commands::{self, EXCEPTION_KINDS, Starter, WEBSITE_KINDS},
 };
 use focuser_app::{Command, CommandResult};
@@ -38,6 +38,7 @@ fn bind_with_clock(
         override_target: None,
         state,
         lists: Vec::new(),
+        rules: ListRules::default(),
         focus_lock: None,
         selected: None,
         query: String::new(),
@@ -215,7 +216,7 @@ fn bind_with_clock(
             } else {
                 view.set_schedule_remaining(remaining.into());
             }
-        } else if page.load_list_status(&view) {
+        } else if page.load_list_status(&view, false) {
             page.publish_list_rows(&view);
         }
     });
@@ -286,20 +287,18 @@ fn bind_with_clock(
     ));
     on!(on_open_schedule, |page, view, id| {
         if !id.is_empty() {
-            let Some(list) = id
-                .parse::<EntityId>()
-                .ok()
-                .and_then(|id| page.lists.iter().find(|list| list.id == id))
-            else {
+            let Some(list) = id.parse::<EntityId>().ok().and_then(|id| {
+                page.lists
+                    .iter()
+                    .map(|summary| &summary.list)
+                    .find(|list| list.id == id)
+            }) else {
                 return;
             };
-            let selected = list.id;
-            let set_hours = !schedule::ending_hours(list);
-            page.select(&view, Some(selected));
-            page.schedule.sync(
-                page.lists.iter().find(|list| list.id == selected),
-                set_hours,
-            );
+            page.schedule
+                .sync(Some(list), !schedule::ending_hours(list));
+            page.selected = Some(list.id);
+            feedback(&view, "", false);
         }
         view.set_page(2);
         page.cancel(&view);
@@ -393,7 +392,7 @@ fn bind_with_clock(
         }
     );
     on!(on_schedule_unlock, |page, view| {
-        if view.get_page() == 2 && page.load_list_status(&view) {
+        if view.get_page() == 2 && page.load_list_status(&view, false) {
             page.start_mindful(&view);
         }
     });
@@ -410,7 +409,7 @@ fn bind_with_clock(
     });
     on!(on_open_override_settings, |page, view, id| {
         if let Ok(id) = id.parse::<EntityId>()
-            && page.lists.iter().any(|list| list.id == id)
+            && page.list(id).is_some()
             && !view.get_modal_active()
         {
             page.override_target = Some(id);
@@ -436,7 +435,7 @@ fn bind_with_clock(
                     }
                     Err(error) => {
                         view.set_override_notice(error.to_string().into());
-                        page.load_list_status(&view);
+                        page.load_list_status(&view, false);
                         page.publish_override_settings(&view);
                     }
                 }
@@ -446,9 +445,7 @@ fn bind_with_clock(
     on!(on_toggle_override, |page, view, id| {
         if let Ok(list_id) = id.parse::<EntityId>()
             && let Some(config) = page
-                .lists
-                .iter()
-                .find(|list| list.id == list_id)
+                .list(list_id)
                 .and_then(|list| list.intentional_override.as_ref())
         {
             page.apply(
@@ -486,7 +483,7 @@ fn bind_with_clock(
         let id = usize::try_from(index)
             .ok()
             .and_then(|index| page.lists.get(index))
-            .map(|list| list.id);
+            .map(|summary| summary.list.id);
         page.select(&view, id);
     });
     on!(on_change_tab, |page, view, tab| {
@@ -625,7 +622,7 @@ fn bind_with_clock(
     });
     on!(on_toggle_list, |page, view, id| {
         if let Ok(id) = id.parse()
-            && let Some(list) = page.lists.iter().find(|list| list.id == id)
+            && let Some(list) = page.list(id)
         {
             let enabled = !list.enabled;
             page.apply(
@@ -641,7 +638,7 @@ fn bind_with_clock(
     });
     on!(on_delete_list, |page, view, id| {
         if let Ok(id) = id.parse()
-            && let Some(list) = page.lists.iter().find(|list| list.id == id)
+            && let Some(list) = page.list(id)
         {
             let message = format!("Delete “{}” and all its rules?", list.name);
             page.confirm(
@@ -670,7 +667,8 @@ struct Page {
     protection_target: Option<EntityId>,
     override_target: Option<EntityId>,
     state: Arc<Backend>,
-    lists: Vec<BlockList>,
+    lists: Vec<ListSummary>,
+    rules: ListRules,
     focus_lock: Option<EntityId>,
     selected: Option<EntityId>,
     query: String,
@@ -708,21 +706,34 @@ impl Page {
         }
     }
 
-    fn load_list_status(&mut self, view: &WebsitesWindow) -> bool {
-        match execute(&self.state, Command::ListBlockLists) {
-            Ok(CommandResult::BlockLists(lists)) => self.lists = lists,
+    fn list(&self, id: EntityId) -> Option<&BlockList> {
+        self.lists
+            .iter()
+            .map(|summary| &summary.list)
+            .find(|list| list.id == id)
+    }
+
+    fn load_list_status(&mut self, view: &WebsitesWindow, include_rules: bool) -> bool {
+        let snapshot: ListSnapshot = match self.state.call(Request::ListSnapshot {
+            selected: self.selected,
+            include_rules,
+        }) {
+            Ok(snapshot) => snapshot,
             Err(error) => {
-                feedback(view, &error.to_string(), true);
+                feedback(view, &error, true);
                 return false;
             }
-            _ => {
-                feedback(view, "Unexpected list response.", true);
-                return false;
+        };
+        if self.selected != snapshot.selected {
+            if self.selected.is_some() {
+                self.close_protection(view);
             }
+            self.rules = ListRules::default();
         }
-        if !self.lists.iter().any(|list| Some(list.id) == self.selected) {
-            self.close_protection(view);
-            self.selected = self.lists.first().map(|list| list.id);
+        self.selected = snapshot.selected;
+        self.lists = snapshot.lists;
+        if let Some(rules) = snapshot.rules {
+            self.rules = rules;
         }
         self.focus_lock = match execute(&self.state, Command::PomodoroStatus) {
             Ok(CommandResult::PomodoroStatus(Some(status))) if status.locked_rounds_left > 0 => {
@@ -734,13 +745,13 @@ impl Page {
     }
 
     fn refresh(&mut self, view: &WebsitesWindow) {
-        if !self.load_list_status(view) {
+        if !self.load_list_status(view, true) {
             return;
         }
         view.set_lists(model(
             self.lists
                 .iter()
-                .map(|list| list.name.as_str().into())
+                .map(|summary| summary.list.name.as_str().into())
                 .collect(),
         ));
         let warning = match execute(&self.state, Command::GetBlockingHealth) {
@@ -765,7 +776,19 @@ impl Page {
     }
 
     fn select(&mut self, view: &WebsitesWindow, selected: Option<EntityId>) {
+        let rules = match selected {
+            Some(id) => match self.state.call(Request::ListRules { id }) {
+                Ok(rules) => rules,
+                Err(error) => {
+                    self.refresh(view);
+                    feedback(view, &error, true);
+                    return;
+                }
+            },
+            None => ListRules::default(),
+        };
         self.selected = selected;
+        self.rules = rules;
         self.cancel(view);
         feedback(view, "", false);
         self.publish(view);
@@ -844,11 +867,10 @@ impl Page {
         let selected = self
             .lists
             .iter()
-            .position(|list| Some(list.id) == self.selected);
+            .position(|summary| Some(summary.list.id) == self.selected);
         view.set_selected(selected.map_or(-1, |index| index as i32));
-        let list = selected.map(|index| &self.lists[index]);
-        view.set_blocked_count(list.map_or(0, |list| list.websites.len() as i32));
-        view.set_exception_count(list.map_or(0, |list| list.exceptions.len() as i32));
+        view.set_blocked_count(self.rules.websites.len() as i32);
+        view.set_exception_count(self.rules.exceptions.len() as i32);
         let filter_kinds = if self.tab == 1 {
             &EXCEPTION_KINDS[..]
         } else {
@@ -870,9 +892,10 @@ impl Page {
                 tint: tile_tint(title),
             })
         };
-        let rows = list.map_or_else(Vec::new, |list| {
+        let rows = {
             if self.tab == 1 {
-                list.exceptions
+                self.rules
+                    .exceptions
                     .iter()
                     .filter_map(|exception| {
                         let (kind, title) = match &exception.exception_type {
@@ -885,7 +908,8 @@ impl Page {
                     })
                     .collect()
             } else {
-                list.websites
+                self.rules
+                    .websites
                     .iter()
                     .filter_map(|rule| {
                         let (kind, title) = match &rule.match_type {
@@ -899,10 +923,10 @@ impl Page {
                     })
                     .collect()
             }
-        });
+        };
         view.set_rules(model(rows));
         view.set_empty_message(
-            match list {
+            match selected {
                 None => "",
                 _ if !self.query.is_empty() || self.filter > 0 => "No rules match these filters.",
                 _ if self.tab == 1 => "This list has no exceptions.",
@@ -917,7 +941,8 @@ impl Page {
         let rows: Vec<_> = self
             .lists
             .iter()
-            .map(|list| {
+            .map(|summary| {
+                let list = &summary.list;
                 let lock = list.effective_protection();
                 let scheduled = list.scheduled_lock_state() == ScheduledLockState::Locked;
                 let focus = self.focus_lock == Some(list.id);
@@ -985,9 +1010,7 @@ impl Page {
                     can_change_lock,
                     counts: format!(
                         "{} sites · {} apps · {} exceptions",
-                        list.websites.len(),
-                        list.applications.len(),
-                        list.exceptions.len()
+                        summary.website_count, summary.application_count, summary.exception_count
                     )
                     .into(),
                 }
@@ -1904,10 +1927,28 @@ mod tests {
             "Reading"
         );
 
+        let second_index = view
+            .get_lists()
+            .iter()
+            .position(|name| name == "Second")
+            .unwrap();
+        view.invoke_select_list(second_index as i32);
+        assert_eq!(view.get_blocked_count(), 0);
+        view.invoke_add_rule(0, "second.test".into());
+        assert_eq!(view.get_rules().row_data(0).unwrap().title, "second.test");
+
+        let reading_index = view
+            .get_lists()
+            .iter()
+            .position(|name| name == "Reading")
+            .unwrap();
+        view.invoke_select_list(reading_index as i32);
+        assert_eq!(view.get_rules().row_data(0).unwrap().title, "example.com");
+
         view.invoke_delete_list(reading);
         view.invoke_confirm_pending();
         assert_eq!(view.get_lists().row_count(), 1);
-        assert_eq!(view.get_blocked_count(), 0);
+        assert_eq!(view.get_rules().row_data(0).unwrap().title, "second.test");
         view.invoke_delete_list(other.id.to_string().into());
         view.invoke_confirm_pending();
         assert_eq!(view.get_selected(), -1);

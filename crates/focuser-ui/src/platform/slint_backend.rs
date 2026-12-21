@@ -2,7 +2,7 @@
 use super::{slint_process::Client, tray};
 use crate::{AppState, autostart, sound};
 use focuser_app::{Command, CommandResult};
-use focuser_common::types::{BlockList, EntityId};
+use focuser_common::types::{BlockList, EntityId, ExceptionRule, WebsiteRule};
 use focuser_core::intentional_override::{OverrideReply, OverrideRequest};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 #[cfg(test)]
@@ -12,8 +12,17 @@ use std::sync::Arc;
 pub(super) enum Request {
     Command(Box<Command>),
     Override(Override),
-    OverrideSites { from_extension: bool },
+    OverrideSites {
+        from_extension: bool,
+    },
     OverrideGrants,
+    ListSnapshot {
+        selected: Option<EntityId>,
+        include_rules: bool,
+    },
+    ListRules {
+        id: EntityId,
+    },
     AllowanceLists,
     Settings,
     SetStartup(bool),
@@ -87,6 +96,69 @@ impl From<OverrideReply> for OverrideResult {
             OverrideReply::Granted => Self::Granted,
         }
     }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct ListSummary {
+    // Rule collections are empty. Keep the metadata used by the shared
+    // schedule and protection methods.
+    pub list: BlockList,
+    pub website_count: usize,
+    pub application_count: usize,
+    pub exception_count: usize,
+}
+
+impl From<&BlockList> for ListSummary {
+    fn from(list: &BlockList) -> Self {
+        Self {
+            list: BlockList {
+                id: list.id,
+                name: list.name.clone(),
+                enabled: list.enabled,
+                websites: Vec::new(),
+                applications: Vec::new(),
+                exceptions: Vec::new(),
+                lock: list.lock.clone(),
+                protection: list.protection.clone(),
+                schedule: list.schedule.clone(),
+                scheduled_protection: list.scheduled_protection.clone(),
+                schedule_unlocked_until: list.schedule_unlocked_until,
+                manual_edit_until: list.manual_edit_until,
+                scheduled_edit_until: list.scheduled_edit_until,
+                breaks: None,
+                shared_allowance: None,
+                intentional_override: list.intentional_override.clone(),
+                intentional_override_protection: list.intentional_override_protection.clone(),
+                created_at: list.created_at,
+                updated_at: list.updated_at,
+            },
+            website_count: list.websites.len(),
+            application_count: list.applications.len(),
+            exception_count: list.exceptions.len(),
+        }
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct ListRules {
+    pub websites: Vec<WebsiteRule>,
+    pub exceptions: Vec<ExceptionRule>,
+}
+
+impl From<&BlockList> for ListRules {
+    fn from(list: &BlockList) -> Self {
+        Self {
+            websites: list.websites.clone(),
+            exceptions: list.exceptions.clone(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct ListSnapshot {
+    pub lists: Vec<ListSummary>,
+    pub selected: Option<EntityId>,
+    pub rules: Option<ListRules>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -197,6 +269,35 @@ pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
                 .collect();
             drop(engine);
             reply(grants)
+        }
+        Request::ListSnapshot {
+            selected,
+            include_rules,
+        } => {
+            let engine = state.engine.lock().map_err(|_| "engine lock poisoned")?;
+            let lists = engine.block_lists();
+            let selected = lists
+                .iter()
+                .find(|list| Some(list.id) == selected)
+                .or_else(|| lists.first());
+            let snapshot = ListSnapshot {
+                lists: lists.iter().map(ListSummary::from).collect(),
+                selected: selected.map(|list| list.id),
+                rules: selected.filter(|_| include_rules).map(ListRules::from),
+            };
+            drop(engine);
+            reply(snapshot)
+        }
+        Request::ListRules { id } => {
+            let engine = state.engine.lock().map_err(|_| "engine lock poisoned")?;
+            let list = engine
+                .block_lists()
+                .iter()
+                .find(|list| list.id == id)
+                .ok_or("This block list no longer exists.")?;
+            let rules = ListRules::from(list);
+            drop(engine);
+            reply(rules)
         }
         Request::AllowanceLists => {
             let engine = state.engine.lock().map_err(|_| "engine lock poisoned")?;
@@ -324,5 +425,80 @@ fn allowed(command: &Command) -> bool {
             _ => false,
         },
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use focuser_common::types::AppRule;
+    use focuser_core::{BlockEngine, Database};
+
+    #[test]
+    fn startup_snapshot_transfers_only_the_selected_lists_rules() {
+        let db = Database::open_in_memory().unwrap();
+        let mut first = BlockList::new("First");
+        first.websites.push(WebsiteRule::domain("first.example"));
+        db.create_block_list(&first).unwrap();
+        let mut second = BlockList::new("Second");
+        second.created_at = first.created_at + chrono::Duration::seconds(1);
+        second
+            .websites
+            .extend((0..1_000).map(|i| WebsiteRule::domain(format!("site-{i}.example"))));
+        second.applications.push(AppRule::executable("second.exe"));
+        second
+            .exceptions
+            .push(ExceptionRule::domain("allowed.example"));
+        db.create_block_list(&second).unwrap();
+        let state = AppState::new_headless(BlockEngine::new(db).unwrap());
+
+        let full = dispatch(&state, Request::Command(Box::new(Command::ListBlockLists))).unwrap();
+        let initial = dispatch(
+            &state,
+            Request::ListSnapshot {
+                selected: None,
+                include_rules: true,
+            },
+        )
+        .unwrap();
+        let full_bytes = serde_json::to_vec(&full).unwrap().len();
+        let initial_bytes = serde_json::to_vec(&initial).unwrap().len();
+        eprintln!("Startup list response: {full_bytes} bytes before, {initial_bytes} after");
+        assert!(
+            initial_bytes < full_bytes / 10,
+            "{initial_bytes} vs {full_bytes} bytes"
+        );
+
+        let snapshot: ListSnapshot = serde_json::from_value(initial).unwrap();
+        assert_eq!(snapshot.selected, Some(first.id));
+        assert_eq!(snapshot.rules.unwrap().websites.len(), 1);
+        let summary = &snapshot.lists[1];
+        assert_eq!(summary.website_count, 1_000);
+        assert_eq!(summary.application_count, 1);
+        assert_eq!(summary.exception_count, 1);
+        assert!(summary.list.applications.is_empty());
+        assert!(summary.list.exceptions.is_empty());
+        assert!(
+            snapshot
+                .lists
+                .iter()
+                .all(|summary| summary.list.websites.is_empty())
+        );
+
+        let snapshot = dispatch(
+            &state,
+            Request::ListSnapshot {
+                selected: Some(second.id),
+                include_rules: false,
+            },
+        )
+        .unwrap();
+        let snapshot: ListSnapshot = serde_json::from_value(snapshot).unwrap();
+        assert_eq!(snapshot.selected, Some(second.id));
+        assert!(snapshot.rules.is_none());
+        let rules = dispatch(&state, Request::ListRules { id: second.id }).unwrap();
+        let rules: ListRules = serde_json::from_value(rules).unwrap();
+        assert_eq!(rules.websites.len(), 1_000);
+        assert_eq!(rules.exceptions.len(), 1);
     }
 }

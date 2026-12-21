@@ -16,11 +16,11 @@ use slint::{
     },
 };
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::Rc,
     sync::Arc,
 };
-use windows::Win32::Foundation::HWND;
+use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::GetForegroundWindow};
 
 #[path = "slint_acrylic.rs"]
 mod acrylic;
@@ -178,6 +178,8 @@ fn show_websites(state: Arc<Backend>) -> anyhow::Result<()> {
     let weak = view.as_weak();
     let backdrop_request = Rc::new(OnceCell::new());
     let event_backdrop_request = backdrop_request.clone();
+    let refreshed_focus = Rc::new(Cell::new(None));
+    let event_focus = refreshed_focus.clone();
     view.window().on_winit_window_event(move |_, event| {
         if matches!(
             event,
@@ -189,12 +191,7 @@ fn show_websites(state: Arc<Backend>) -> anyhow::Result<()> {
         if let WindowEvent::Focused(active) = event
             && let Some(view) = weak.upgrade()
         {
-            view.set_mindful_window_active(*active);
-            if *active {
-                // Defer backend reads until Slint has processed the focus event.
-                let weak = view.as_weak();
-                let _ = weak.upgrade_in_event_loop(|view| view.invoke_window_activated());
-            }
+            refresh_on_focus(&view, &event_focus, *active);
         }
         EventResult::Propagate
     });
@@ -202,8 +199,31 @@ fn show_websites(state: Arc<Backend>) -> anyhow::Result<()> {
     acrylic::refresh(&view, &backdrop_request);
     fit_initial_window(view.window());
     focus(view.window());
+    // The initial snapshot covers the foreground activation just requested.
+    // If Windows left the window in the background, refresh when it gains focus.
+    let foreground = view
+        .window()
+        .with_winit_window(win32_hwnd)
+        .flatten()
+        .is_some_and(|hwnd| {
+            // SAFETY: This query takes no arguments and does not change activation.
+            unsafe { GetForegroundWindow() == hwnd }
+        });
+    refreshed_focus.set(Some(foreground && !view.get_failed()));
     VIEW.with_borrow_mut(|slot| *slot = Some(view));
     Ok(())
+}
+
+fn refresh_on_focus(view: &WebsitesWindow, refreshed: &Cell<Option<bool>>, active: bool) {
+    view.set_mindful_window_active(active);
+    if refreshed.get().is_some() && refreshed.replace(Some(active)) == Some(false) && active {
+        // Defer backend reads until Slint has processed the focus event.
+        let _ = view.as_weak().upgrade_in_event_loop(|view| {
+            if view.window().is_visible() {
+                view.invoke_window_activated();
+            }
+        });
+    }
 }
 
 fn show_override(state: Arc<Backend>, sites: Vec<String>, preselect: bool) -> anyhow::Result<()> {
@@ -346,6 +366,28 @@ mod tests {
         state.request_website_override_offer();
         show(backend.clone(), extension).unwrap();
         let main = VIEW.with_borrow(|slot| slot.as_ref().unwrap().clone_strong());
+        let initial_rules = main.get_rules();
+        let focus_state = Cell::new(Some(true));
+        refresh_on_focus(&main, &focus_state, true);
+        assert!(
+            loop_events.try_recv().is_err(),
+            "startup focus needs no refresh"
+        );
+        assert!(initial_rules == main.get_rules());
+
+        refresh_on_focus(&main, &focus_state, false);
+        refresh_on_focus(&main, &focus_state, true);
+        refresh_on_focus(&main, &focus_state, true);
+        let Event::Run(refresh) = loop_events.try_recv().unwrap() else {
+            panic!("expected a refresh on regained focus");
+        };
+        refresh();
+        assert!(initial_rules != main.get_rules());
+        assert!(
+            loop_events.try_recv().is_err(),
+            "one refresh per focus gain"
+        );
+
         main.set_page(1);
         main.window().set_minimized(true);
         assert!(main.window().is_minimized());

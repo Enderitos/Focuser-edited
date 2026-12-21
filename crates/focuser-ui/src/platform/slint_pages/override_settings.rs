@@ -6,11 +6,7 @@ use focuser_common::types::Lock;
 
 impl Page {
     pub(super) fn publish_override_settings(&self, view: &WebsitesWindow) {
-        let Some(list) = self
-            .lists
-            .iter()
-            .find(|list| Some(list.id) == self.override_target)
-        else {
+        let Some(list) = self.override_target.and_then(|id| self.list(id)) else {
             return;
         };
         view.set_override_title(list.name.as_str().into());
@@ -47,11 +43,7 @@ impl Page {
     }
 
     pub(super) fn prepare_override_unlock(&self, view: &WebsitesWindow) {
-        let Some(list) = self
-            .lists
-            .iter()
-            .find(|list| Some(list.id) == self.override_target)
-        else {
+        let Some(list) = self.override_target.and_then(|id| self.list(id)) else {
             return;
         };
         let lock = list
