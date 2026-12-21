@@ -1187,9 +1187,13 @@ mod tests {
                     Err(error) => return Err(error.into()),
                 }
             };
+            // Winsock inherits the listener's nonblocking mode on accept.
+            connection.set_nonblocking(false)?;
             connection.set_read_timeout(Some(Duration::from_secs(5)))?;
             let mut line = String::new();
-            std::io::BufReader::new(&mut connection).read_line(&mut line)?;
+            std::io::BufReader::new(&mut connection)
+                .read_line(&mut line)
+                .context("read resident fixture readiness")?;
             let (enrolled, ui_pid, api): (Enrollment, u32, SocketAddrV4) =
                 serde_json::from_str(&line)?;
             assert_eq!(enrolled.pid, resident.id());
