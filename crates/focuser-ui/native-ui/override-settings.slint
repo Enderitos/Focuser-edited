@@ -44,7 +44,6 @@ export component OverrideSettings inherits VerticalLayout {
             enabled: !root.locked && !root.list-locked;
         }
         answer := LineEdit {
-            input-type: password;
             placeholder-text: root.configured ? "Leave blank to keep the saved answer" : "Correct answer";
             accessible-label: "Correct answer";
             enabled: !root.locked && !root.list-locked;

@@ -193,7 +193,7 @@ impl WebsiteWindow {
                         w!("Answer (leave blank to keep the saved answer)"),
                         (16, 435, 610, 18),
                     )?;
-                    let answer = edit((16, 456, 435, 25), WINDOW_STYLE(ES_PASSWORD as u32))?;
+                    let answer = edit((16, 456, 435, 25), WINDOW_STYLE::default())?;
                     button(w!("Save override"), (465, 456, 172, 26), SAVE_OVERRIDE)?;
                     (override_enabled, question, answer)
                 };
