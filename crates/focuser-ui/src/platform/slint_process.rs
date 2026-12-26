@@ -2,7 +2,7 @@
 use super::{
     instance,
     slint_backend::{Backend, Reply, Request, dispatch},
-    slint_launch, slint_websites,
+    slint_launch, slint_startup::Timing, slint_websites,
     tray::{grant_foreground, notify_window_open_failed},
 };
 use crate::AppState;
@@ -89,12 +89,25 @@ impl WindowProcess {
     }
 
     pub(super) fn open(&mut self, state: &Arc<AppState>, request: ViewRequest) {
+        let timing = if matches!(request, ViewRequest::Websites) {
+            Timing::enabled()
+        } else {
+            Timing::default()
+        };
+        timing.mark("open_request");
         if let Some(worker) = self.worker.as_ref()
             && !worker.thread.is_finished()
         {
             // A blocked child never makes the tray wait and never launches a duplicate.
             match worker.opens.try_send(request) {
-                Ok(()) | Err(queue::error::TrySendError::Full(_)) => return,
+                Ok(()) => {
+                    timing.mark("open_queued_existing_child");
+                    return;
+                }
+                Err(queue::error::TrySendError::Full(_)) => {
+                    timing.mark("open_queue_full");
+                    return;
+                }
                 Err(queue::error::TrySendError::Closed(_)) => {}
             }
         }
@@ -106,12 +119,13 @@ impl WindowProcess {
         let thread = thread::Builder::new()
             .name("focuser-slint-parent".into())
             .spawn(move || {
+                timing.mark("owner_worker_started");
                 let result = Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .map_err(anyhow::Error::from)
                     .and_then(|runtime| {
-                        runtime.block_on(parent(state, request, views, stopped, elevated))
+                        runtime.block_on(parent(state, request, views, stopped, elevated, timing))
                     });
                 if let Err(error) = result {
                     tracing::warn!(error = %format_args!("{error:#}"), "Focuser window launch failed");
@@ -141,24 +155,29 @@ async fn parent(
     views: queue::Receiver<ViewRequest>,
     mut stopped: oneshot::Receiver<bool>,
     elevated: bool,
+    timing: Timing,
 ) -> Result<()> {
     let id = new_id();
+    timing.mark("owner_pipe_create_started");
     let mut pipe =
         slint_launch::server(&pipe_name(id)).context("Could not create the window channel")?;
+    timing.mark("child_spawn_started");
     let child = slint_launch::spawn(
         &std::env::current_exe()?,
         &format!("--slint-child {id} {}", std::process::id()),
         elevated,
     )?;
+    timing.child_spawned(child.pid);
     grant_foreground(child.pid);
     let gracefully = {
         let session = async {
-            wait_for_child(&mut pipe, child.pid).await?;
+            wait_for_child(&mut pipe, child.pid, timing).await?;
             let result = parent_session(
                 pipe,
                 |request| dispatch(&state, request),
                 first_view,
                 views,
+                timing,
                 || {
                     grant_foreground(child.pid);
                 },
@@ -188,13 +207,15 @@ async fn parent(
     Ok(())
 }
 
-async fn wait_for_child(pipe: &mut NamedPipeServer, pid: u32) -> Result<()> {
+async fn wait_for_child(pipe: &mut NamedPipeServer, pid: u32, timing: Timing) -> Result<()> {
     timeout(CONNECT_TIMEOUT, async {
         pipe.connect()
             .await
             .context("Could not connect the window channel")?;
+        timing.mark("owner_pipe_connected");
         authenticate(pipe.as_raw_handle(), pid, Peer::Client)
             .context("Could not authenticate the window client")?;
+        timing.mark("owner_authenticated_child");
         // Only a child that has initialized Slint and verified the owner can
         // acknowledge the connection. Report a disconnect here as a launch failure.
         ensure!(
@@ -204,6 +225,7 @@ async fn wait_for_child(pipe: &mut NamedPipeServer, pid: u32) -> Result<()> {
                 == CHILD_READY,
             "Unexpected window initialization response"
         );
+        timing.mark("owner_received_child_ready");
         Ok(())
     })
     .await
@@ -215,6 +237,7 @@ async fn parent_session(
     handle_request: impl Fn(Request) -> Reply,
     first_view: ViewRequest,
     mut views: queue::Receiver<ViewRequest>,
+    timing: Timing,
     grant_for_open: impl Fn(),
 ) -> Result<()> {
     let (mut read, mut write) = tokio::io::split(pipe);
@@ -234,7 +257,9 @@ async fn parent_session(
         // Refresh the foreground handoff after the child is ready, as well as
         // immediately before each open sent to an existing child.
         grant_for_open();
+        timing.mark("owner_first_open_send_started");
         send(&mut write, &ToChild::Open(first_view)).await?;
+        timing.mark("owner_first_open_sent");
         loop {
             let message = tokio::select! {
                 biased;
@@ -290,6 +315,7 @@ impl Client {
 }
 
 pub(crate) fn child(elevated: bool) -> Result<()> {
+    Timing::enabled().mark("child_mode_entered");
     ensure!(!elevated, "The Focuser window process must be unelevated");
     let mut arguments = std::env::args().skip(2);
     let id: EntityId = arguments
@@ -306,11 +332,14 @@ pub(crate) fn child(elevated: bool) -> Result<()> {
 }
 
 fn run_child(id: EntityId, parent_pid: u32) -> Result<()> {
+    let timing = Timing::enabled();
+    timing.mark("slint_initialize_started");
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
         .select()
         .context("Could not initialize the software-rendered Slint backend")?;
+    timing.mark("slint_backend_selected");
     let (outgoing, requests) = queue::channel(1);
     let pending = Arc::new(Mutex::new(None));
     let backend = Arc::new(Backend::Child(Client {
@@ -319,6 +348,7 @@ fn run_child(id: EntityId, parent_pid: u32) -> Result<()> {
     }));
     // Enter the Slint event loop before the broker uses the Slint event proxy.
     slint::invoke_from_event_loop(move || {
+        timing.mark("slint_event_loop_entered");
         let broker = thread::Builder::new()
             .name("focuser-slint-child".into())
             .spawn(move || {
@@ -333,6 +363,7 @@ fn run_child(id: EntityId, parent_pid: u32) -> Result<()> {
                             backend,
                             requests,
                             pending.clone(),
+                            timing,
                         ))
                     });
                 if let Err(error) = result {
@@ -358,12 +389,15 @@ async fn child_session(
     backend: Arc<Backend>,
     mut outgoing: queue::Receiver<Request>,
     pending: Pending,
+    timing: Timing,
 ) -> Result<()> {
+    timing.mark("child_pipe_open_started");
     // Request identification only, so a pipe server cannot impersonate this user.
     let mut pipe = ClientOptions::new()
         .security_qos_flags(SECURITY_IDENTIFICATION)
         .open(pipe_name(id))
         .context("Could not open the resident window pipe")?;
+    timing.mark("child_pipe_opened");
     authenticate(pipe.as_raw_handle(), parent_pid, Peer::Server)
         .context("Could not authenticate the window server")?;
     let image = |pid| -> windows::core::Result<_> {
@@ -380,6 +414,7 @@ async fn child_session(
                     .context("Could not query the window child's session")?,
         "The window channel does not belong to this Focuser installation and session",
     );
+    timing.mark("child_authenticated_owner");
     timeout(IO_TIMEOUT, pipe.write_u8(CHILD_READY))
         .await
         .context("Window readiness reply timed out")?
@@ -392,11 +427,17 @@ async fn child_session(
         Ok(())
     };
     let responses = async {
+        let mut first_open = timing;
         while let Some(message) = read_frame(&mut read).await? {
             match message {
                 ToChild::Open(view) => {
+                    let timing = std::mem::take(&mut first_open);
+                    timing.mark("child_received_first_open");
                     let backend = backend.clone();
-                    slint::invoke_from_event_loop(move || slint_websites::open(backend, view))?;
+                    slint::invoke_from_event_loop(move || {
+                        timing.mark("ui_received_first_open");
+                        slint_websites::open(backend, view);
+                    })?;
                 }
                 ToChild::Reply(reply) => {
                     let sender = pending
@@ -610,7 +651,7 @@ mod tests {
                             fixture.notify_one();
                         }
                         dispatch(&state, request)
-                    }, ViewRequest::Websites, views, || {
+                    }, ViewRequest::Websites, views, Timing::default(), || {
                         granted.fetch_add(1, Ordering::Relaxed);
                     }).await
                 });
@@ -785,10 +826,10 @@ mod tests {
                 elevated,
             ).expect("spawn unelevated Slint child from the scheduled owner");
             tracing::info!("Waiting for authenticated Slint readiness");
-            wait_for_child(&mut pipe, child.pid).await.expect("wait for authenticated Slint readiness");
+            wait_for_child(&mut pipe, child.pid, Timing::default()).await.expect("wait for authenticated Slint readiness");
             tracing::info!("Slint child authenticated and ready");
             let (_opens, views) = queue::channel(1);
-            let session = parent_session(pipe, |request| dispatch(&state, request), ViewRequest::Websites, views, || {});
+            let session = parent_session(pipe, |request| dispatch(&state, request), ViewRequest::Websites, views, Timing::default(), || {});
             let open_and_close = async {
                 let window = loop {
                     assert!(!child.exited(), "Slint child exited before showing Websites");

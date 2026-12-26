@@ -15,6 +15,7 @@ use super::{ListRow, RuleRow, WebsitesWindow};
 use crate::platform::{
     slint_backend::{Backend, ListRules, ListSnapshot, ListSummary, Request, execute},
     slint_commands::{self, EXCEPTION_KINDS, Starter, WEBSITE_KINDS},
+    slint_startup::Timing,
 };
 use focuser_app::{Command, CommandResult};
 use focuser_common::types::{
@@ -28,17 +29,38 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) fn bind(view: &WebsitesWindow, state: Arc<Backend>) -> anyhow::Result<()> {
-    bind_with_clock(view, state, Instant::now)
+pub(super) fn bind_startup(
+    view: &WebsitesWindow,
+    state: Arc<Backend>,
+    timing: Timing,
+) -> anyhow::Result<()> {
+    bind_timed(view, state, Instant::now, timing)
 }
 
+#[cfg(test)]
+fn bind(view: &WebsitesWindow, state: Arc<Backend>) -> anyhow::Result<()> {
+    bind_startup(view, state, Timing::default())
+}
+
+#[cfg(test)]
 fn bind_with_clock(
     view: &WebsitesWindow,
     state: Arc<Backend>,
     now: impl Fn() -> Instant + 'static,
 ) -> anyhow::Result<()> {
+    bind_timed(view, state, now, Timing::default())
+}
+
+fn bind_timed(
+    view: &WebsitesWindow,
+    state: Arc<Backend>,
+    now: impl Fn() -> Instant + 'static,
+    timing: Timing,
+) -> anyhow::Result<()> {
+    timing.mark("model_bind_started");
     let page = Rc::new(RefCell::new(Page {
         now: Box::new(now),
+        first_filter: timing,
         mindful: None,
         protection_target: None,
         override_target: None,
@@ -512,7 +534,10 @@ fn bind_with_clock(
         if page.query != query {
             page.query = query;
             page.rules_dirty = true;
+            let timing = std::mem::take(&mut page.first_filter);
+            timing.mark("first_filter_edit_started");
             page.publish_rules(&view);
+            timing.mark("first_filter_edit_handled");
         }
     });
     on!(on_filter_kind, |page, view, index| {
@@ -679,7 +704,9 @@ fn bind_with_clock(
     on!(on_cancel_pending, |page, view| {
         page.cancel(&view);
     });
-    page.borrow_mut().refresh(view);
+    timing.mark("model_bind_completed");
+    page.borrow_mut().refresh_timed(view, timing);
+    timing.mark("initial_models_completed");
     Ok(())
 }
 
@@ -702,6 +729,7 @@ impl ListModels {
 
 struct Page {
     now: Box<dyn Fn() -> Instant>,
+    first_filter: Timing,
     mindful: Option<protection::Session>,
     protection_target: Option<EntityId>,
     override_target: Option<EntityId>,
@@ -778,10 +806,22 @@ impl Page {
     }
 
     fn load_list_status(&mut self, view: &WebsitesWindow, include_rules: bool) -> bool {
-        let snapshot: ListSnapshot = match self.state.call(Request::ListSnapshot {
+        self.load_list_status_timed(view, include_rules, Timing::default())
+    }
+
+    fn load_list_status_timed(
+        &mut self,
+        view: &WebsitesWindow,
+        include_rules: bool,
+        timing: Timing,
+    ) -> bool {
+        timing.mark("list_snapshot_read_started");
+        let snapshot = self.state.call(Request::ListSnapshot {
             selected: self.selected,
             include_rules,
-        }) {
+        });
+        timing.mark("list_snapshot_read_returned");
+        let snapshot: ListSnapshot = match snapshot {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 feedback(view, &error, true);
@@ -820,7 +860,10 @@ impl Page {
             .iter()
             .position(|summary| Some(summary.list.id) == self.selected);
         view.set_selected(index.map_or(-1, |index| index as i32));
-        self.focus_lock = match execute(&self.state, Command::PomodoroStatus) {
+        timing.mark("pomodoro_status_read_started");
+        let status = execute(&self.state, Command::PomodoroStatus);
+        timing.mark("pomodoro_status_read_returned");
+        self.focus_lock = match status {
             Ok(CommandResult::PomodoroStatus(Some(status))) if status.locked_rounds_left > 0 => {
                 Some(status.block_list_id)
             }
@@ -830,10 +873,18 @@ impl Page {
     }
 
     fn refresh(&mut self, view: &WebsitesWindow) {
-        if !self.load_list_status(view, true) {
+        self.refresh_timed(view, Timing::default());
+    }
+
+    fn refresh_timed(&mut self, view: &WebsitesWindow, timing: Timing) {
+        if !self.load_list_status_timed(view, true, timing) {
+            timing.mark("initial_snapshot_failed");
             return;
         }
-        let warning = match execute(&self.state, Command::GetBlockingHealth) {
+        timing.mark("blocking_health_read_started");
+        let health = execute(&self.state, Command::GetBlockingHealth);
+        timing.mark("blocking_health_read_returned");
+        let warning = match health {
             Ok(CommandResult::BlockingHealth(health)) if health.is_failing() => {
                 "Blocking is unavailable. Check the browser extension or hosts-file access."
             }
@@ -847,6 +898,7 @@ impl Page {
             }
             _ => "",
         };
+        timing.mark("model_publish_started");
         view.set_warning(warning.into());
         self.publish_rules(view);
         self.publish_list_rows();

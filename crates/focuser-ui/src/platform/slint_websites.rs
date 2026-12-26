@@ -2,6 +2,7 @@
 use super::{
     slint_backend::{Backend, Request},
     slint_process::ViewRequest,
+    slint_startup::Timing,
     tray::activate_window,
 };
 use slint::{
@@ -145,8 +146,11 @@ fn show_websites(state: Arc<Backend>) -> anyhow::Result<()> {
         focus(view.window());
         return Ok(());
     }
+    let timing = Timing::enabled();
+    timing.mark("websites_component_create_started");
     let view = WebsitesWindow::new()?;
-    pages::bind(&view, state.clone())?;
+    timing.mark("websites_component_created");
+    pages::bind_startup(&view, state.clone(), timing)?;
     view.on_open_intentional_override(move || {
         open(
             state.clone(),
@@ -180,7 +184,17 @@ fn show_websites(state: Arc<Backend>) -> anyhow::Result<()> {
     let event_backdrop_request = backdrop_request.clone();
     let refreshed_focus = Rc::new(Cell::new(None));
     let event_focus = refreshed_focus.clone();
+    let mut first_redraw = timing;
     view.window().on_winit_window_event(move |_, event| {
+        if first_redraw.is_enabled() && matches!(event, WindowEvent::RedrawRequested) {
+            let timing = std::mem::take(&mut first_redraw);
+            timing.mark("first_redraw_dispatched");
+            // The software renderer has no presentation callback. Winit draws
+            // after this filter returns; the queued turn is only a draw proxy.
+            let _ = slint::invoke_from_event_loop(move || {
+                timing.mark("event_loop_after_first_redraw");
+            });
+        }
         if matches!(
             event,
             WindowEvent::Focused(true) | WindowEvent::ThemeChanged(_)
@@ -195,7 +209,9 @@ fn show_websites(state: Arc<Backend>) -> anyhow::Result<()> {
         }
         EventResult::Propagate
     });
+    timing.mark("window_show_started");
     view.show()?;
+    timing.mark("window_show_returned");
     acrylic::refresh(&view, &backdrop_request);
     fit_initial_window(view.window());
     focus(view.window());
@@ -211,6 +227,7 @@ fn show_websites(state: Arc<Backend>) -> anyhow::Result<()> {
         });
     refreshed_focus.set(Some(foreground && !view.get_failed()));
     VIEW.with_borrow_mut(|slot| *slot = Some(view));
+    timing.mark("initial_ui_state_published");
     Ok(())
 }
 

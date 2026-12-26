@@ -13,6 +13,8 @@ pub(crate) mod slint_launch;
 #[cfg(feature = "native-slint")]
 pub(crate) mod slint_process;
 #[cfg(feature = "native-slint")]
+mod slint_startup;
+#[cfg(feature = "native-slint")]
 mod slint_websites;
 pub(crate) mod startup_recovery;
 pub mod tray;

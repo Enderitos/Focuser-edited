@@ -29,6 +29,8 @@ native-slint = [
     "windows/UI_ViewManagement",
     "windows/Win32_Graphics_Dwm",
     "windows/Win32_Security_Authorization",
+    "windows/Win32_System_Diagnostics_Debug",
+    "windows/Win32_System_Performance",
     "windows/Win32_System_Power",
     "windows/Win32_System_Variant",
     "windows/Win32_UI_Controls_Dialogs",

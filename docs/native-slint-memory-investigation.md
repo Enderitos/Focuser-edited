@@ -21,7 +21,7 @@ The child accounted for **63.97 MB working set and 19.72 MB reported private mem
 
 ## Ranked opportunities
 
-Benefits are estimates in kind. No MB savings have been measured.
+These are the original investigation's candidates, ranked before the Stage 4A and 4B results. Benefits are estimates in kind. No MB savings have been measured. The HTTP allocation work is complete, and other resident optimization is deferred pending new evidence. [Stage 4B live results](native-win32-validation.md#stage-4b-live-benchmark)
 
 | Rank | Candidate | Expected benefit | Risk / complexity | Regression evidence if approved |
 |---:|---|---|---|---|
@@ -68,11 +68,9 @@ Capture these columns for **Total, Image, Mapped File, Heap, Stack, and Private 
 
 Stage 4B therefore measures HTTP-path allocation requests and bytes as an independent churn target. It does not treat a lower synthetic allocation count as proof of lower resident working set.
 
-## Later Windows profiling
+## Stage 5A UI profiling
 
-If Stage 4A leaves the increase unexplained, consider additional VMMap checkpoints for a natural cooldown or a separate pass in the other official browser. A short WPR/WPA trace can then correlate process/thread activity, image loads, CPU, page faults and file I/O with enforcement activity. Reserve separate heap or VirtualAlloc tracing for significant private growth because tracing affects measurements.
-
-Open-window profiling is separate from Stage 4A. If later approved, record Slint child memory at first paint, after settling, after a representative Dashboard/Statistics visit, and after close, with physical dimensions and DPI.
+Stage 5A focuses on the unelevated UI child's startup, memory and responsiveness. The [startup analysis and Windows capture procedure](native-slint-startup-profiling.md) distinguishes first open, warm reopen and activating an existing window, and provides the ranked UI follow-ups.
 
 ## Stage 4B HTTP allocation benchmark
 
@@ -88,7 +86,7 @@ Baseline `e1e9df719be808d8a2ee4d696e40ec98a9b59b1a` isolates the existing HTTP f
 
 The request parser reads method/path without a vector, avoids lowercased copies of ASCII header lines, and reuses the input buffer for valid UTF-8 bodies. The large rules case saves **60,294 requested allocation bytes per response**. The HTTP writer sends the headers and the existing response body as separate slices in one vectored TCP write when accepted together. It handles short and interrupted writes. Existing routing, response bytes, and enforcement decisions are preserved.
 
-The table matched on Linux x64 and Windows x64 MSVC. The Windows run passed three wire tests including the allocation benchmark, all 37 loopback API tests, and the Slint-child IPC continuity regression. The focused tests cover header matching, lossy decoding, exact 200/304/302/204 responses and partial writes across the header/body boundary. Live Chrome and Firefox checks on the candidate were not performed. [Allocation harness and regression tests](../crates/focuser-ui/tests/http_wire.rs) · [Windows CI](https://github.com/Enderitos/Focuser-edited/actions/runs/51938601363)
+The table matched on Linux x64 and Windows x64 MSVC. The Windows run passed three wire tests including the allocation benchmark, all 37 loopback API tests, and the Slint-child IPC continuity regression. The focused tests cover header matching, lossy decoding, exact 200/304/302/204 responses and partial writes across the header/body boundary. The later consolidated Stage 4B build passed personal live checks with both official browser extensions. [Allocation harness and regression tests](../crates/focuser-ui/tests/http_wire.rs) · [Windows CI](https://github.com/Enderitos/Focuser-edited/actions/runs/51938601363) · [Live results](native-win32-validation.md#consolidated-personal-candidate-and-challenge-follow-up)
 
 From either revision, the harness can run without building the UI:
 

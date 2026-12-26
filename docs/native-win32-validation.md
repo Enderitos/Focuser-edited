@@ -140,6 +140,23 @@ The final working set was predominantly shareable and image-backed. Private heap
 
 Stage 4B allocation measurements and regression commands are recorded in the [HTTP wire investigation](native-slint-memory-investigation.md#stage-4b-http-allocation-benchmark). The laboratory allocation results do not establish a reduction in live Windows working set.
 
+### Stage 4B live benchmark
+
+User-reported, personal Windows x64 measurements in MiB. Previous build `fdda47de4d8eede96d3646ba275e3d8faad44939` → consolidated Stage 4B build `eba8a07e272d3ac996d95fd783c8e1487592118d`. The earlier values are reproduced as supplied for this comparison. The exact private-memory counter and per-sample conditions were not supplied.
+
+| Test | Working set (MiB) | Private memory (MiB) |
+|---|---:|---:|
+| Fresh startup | 6.78 → 12.30 | 4.31 → 4.28 |
+| Settled idle | 6.32 → 6.34 | 4.19 → 4.18 |
+| Websites open (combined) | 73.37 → 71.95 | 24.12 → 23.50 |
+| Immediately closed | 9.25 → 8.35 | 4.24 → 4.19 |
+| 10 open/close cycles | 8.98 → 9.39 | 4.62 → 4.67 |
+| 10-minute browsing | 21.27 → 21.88 | 4.66 → 4.68 |
+
+With Websites open, the Stage 4B UI child measured **63.51 MiB working set and 19.19 MiB reported private memory**. Active browsing CPU time fell from **4.547 to 2.266 seconds** in the observed runs. Browser activity and system conditions were not controlled, so the comparison does not establish a causal effect or guarantee a repeatable improvement. The fresh-start working-set sample was higher while reported private memory and settled idle were nearly flat. The snapshots do not identify the pages responsible for the startup difference.
+
+Stage 4B is functionally validated through the personal checks below. Further resident optimization is deferred pending new evidence. [Stage 5A UI profiling](native-slint-startup-profiling.md)
+
 ## Consolidated personal candidate and challenge follow-up
 
 Personal live testing of source `eba8a07e272d3ac996d95fd783c8e1487592118d` passed installation without Defender alerts, settings and list retention, native lock retention, official Chrome and Firefox extension connection and blocking, rule updates, reconnection, and Intentional Override and expiry. The operator confirmed that the settings answer field expanded while the actual challenge field stayed on one line and clipped long text.
@@ -152,6 +169,10 @@ Live checks remain pending for the changed candidate. Verify the exact-source st
 2. In both browsers, start an Intentional Override for a test site. Verify the correct answer, temporary access, expiry and blocking again. Check that active locks still guard edits.
 3. In the actual Override challenge, type a short answer, extend it to two rows, and scroll through text beyond two rows. Resize narrower and wider, then delete text until the field collapses. Check focus, caret and selection throughout. Confirm paste remains blocked in the challenge and available in Override settings. Validate the saved answer with different casing, the same internal spacing, and an incorrect answer. Repeat in classic Win32 if available.
 4. Keep the UI closed for the settled and ten-minute browsing samples. Record resident working set and private memory with the same counters as the benchmark, then record the resident and Slint child separately with Websites open, and sample the resident again after normal close.
+
+## Stage 5A live UI profiling
+
+The operator observed about **5 s cold** and **1.5 s warm** opening latency. For Slint child PID `12936`, initial → settled working set was **51,640 → 49,524 KiB**, private working set was **13,148 → 13,112 KiB**, and private bytes were **19,096 → 19,104 KiB**. The settled working set was **73.5% shareable**. The full VMMap table includes image, heap, private data and stack breakdowns. Prioritize startup latency. Phase attribution remains pending. [Stage 5A live profiling](native-slint-startup-profiling.md#stage-5a-live-windows-result)
 
 ## Distribution hold
 
