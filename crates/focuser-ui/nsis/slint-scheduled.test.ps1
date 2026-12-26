@@ -41,7 +41,8 @@ function Invoke-ScheduledSlintTest([string] $Executable, [string] $Temp) {
     $root = $scheduler.GetFolder('\')
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $name = 'Focuser-SlintTest-' + [guid]::NewGuid().ToString('N')
-    $log = Join-Path $temp "$name.log"
+    $logDirectory = if ($ExecutablePath) { Split-Path -Parent $Temp } else { $Temp }
+    $log = Join-Path $logDirectory "$name.log"
     $trace = Join-Path $temp "$name.trace"
     $definition = $scheduler.NewTask(0)
     $definition.Principal.UserId = $sid
@@ -73,7 +74,11 @@ function Invoke-ScheduledSlintTest([string] $Executable, [string] $Temp) {
         $ownerLog = @()
         foreach ($role in 'owner', 'child') {
             $diagnostic = [IO.Path]::ChangeExtension($trace, "$role.log")
-            if (Test-Path -LiteralPath $diagnostic) {
+            if (Test-Path -LiteralPath $diagnostic -PathType Leaf) {
+                if ($ExecutablePath -and ((Get-Item -LiteralPath $diagnostic -Force).Attributes -band
+                    [IO.FileAttributes]::ReparsePoint)) {
+                    throw 'Unexpected link in the scheduled test diagnostics.'
+                }
                 Write-Output "Scheduled Slint $role diagnostics"
                 $lines = @(Get-Content -LiteralPath $diagnostic)
                 $lines

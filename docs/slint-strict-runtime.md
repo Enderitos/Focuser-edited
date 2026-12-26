@@ -28,7 +28,8 @@ $proof = gh attestation verify $zip --repo $repo `
 if ($LASTEXITCODE -ne 0) { throw 'Attestation verification failed.' }
 $invocation = "https://github.com/$repo/actions/runs/$run/attempts/$attempt"
 $subject = "focuser-slint-strict-$run-$attempt-$artifact.zip"
-$verified = @($proof | Out-String | ConvertFrom-Json | Where-Object {
+$results = ConvertFrom-Json -InputObject ($proof -join [Environment]::NewLine)
+$verified = @($results | Where-Object {
     $_.verificationResult.signature.certificate.runInvocationURI -ceq $invocation -and
     @($_.verificationResult.statement.subject | Where-Object {
         $_.name -ceq $subject -and $_.digest.sha256 -ieq $zipSha
@@ -84,7 +85,7 @@ If the manifest lists `VCRUNTIME140.dll` or another MSVC runtime DLL absent from
 
 ## 2. Run from the same account's elevated desktop shell
 
-Open 64-bit Windows PowerShell as administrator from the same Explorer session. Enter the values printed in step 1. The short bootstrap verifies the wrapper inside an administrator-owned, protected directory before executing it under your normal PowerShell policy. The wrapper separately stages and rehashes the executable under Program Files, grants the desktop token read/execute access to that image, and permits the child to create diagnostic files in a separate directory. The original test filters, task settings, and pass conditions apply.
+From the ordinary 64-bit Windows PowerShell session, open an elevated shell with `Start-Process (Join-Path $PSHOME 'powershell.exe') -ArgumentList '-NoProfile' -Verb RunAs`. Use the same desktop account. Enter the values printed in step 1. The short bootstrap verifies the wrapper inside an administrator-owned, protected directory before executing it under your normal PowerShell policy. The wrapper separately stages and rehashes the executable under Program Files, grants the desktop token read/execute access to that image, and permits the child to create diagnostic files in a separate directory. The owner’s libtest result log stays in the protected directory. The original test filters, task settings, and pass conditions apply.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -92,7 +93,6 @@ $wrapper = Read-Host 'Verified Wrapper path'
 $wrapperSha = Read-Host 'Verified WrapperSha'
 $exe = Read-Host 'Verified Exe path'
 $exeSha = Read-Host 'Verified ExeSha'
-$evidence = Join-Path $env:LOCALAPPDATA ('FocuserSlintRuntime-' + [guid]::NewGuid().ToString('N') + '.log')
 $admins = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
 $acl = [Security.AccessControl.DirectorySecurity]::new()
 $acl.SetOwner($admins)
@@ -104,28 +104,36 @@ foreach ($account in 'S-1-5-32-544','S-1-5-18','S-1-3-4') {
         $sid, $rights, 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
 }
 $boot = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) ('Focuser-SlintWrapper-' + [guid]::NewGuid().ToString('N'))
-Start-Transcript -LiteralPath $evidence -NoClobber
+Write-Host "Wrapper staging directory $boot"
+if (Test-Path -LiteralPath $boot) { throw 'Wrapper staging directory already exists.' }
+$null = [IO.Directory]::CreateDirectory($boot, $acl)
 try {
-    Write-Host "Wrapper staging directory $boot"
-    if (Test-Path -LiteralPath $boot) { throw 'Wrapper staging directory already exists.' }
-    $null = [IO.Directory]::CreateDirectory($boot, $acl)
+    $trusted = Join-Path $boot 'slint-scheduled.test.ps1'
+    [IO.File]::Copy($wrapper, $trusted)
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $trusted).Hash -ine $wrapperSha) {
+        throw 'Staged wrapper digest mismatch.'
+    }
+    $evidence = Join-Path $boot 'runtime.log'
+    Start-Transcript -LiteralPath $evidence -NoClobber
     try {
-        $trusted = Join-Path $boot 'slint-scheduled.test.ps1'
-        [IO.File]::Copy($wrapper, $trusted)
-        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $trusted).Hash -ine $wrapperSha) {
-            throw 'Staged wrapper digest mismatch.'
-        }
         & $trusted -ExecutablePath $exe -ExpectedSha256 $exeSha
+    } finally {
+        Stop-Transcript
+    }
+} finally {
+    try {
+        if ($evidence -and (Test-Path -LiteralPath $evidence)) {
+            Write-Host 'Copy the following transcript from the console before closing this window.'
+            Get-Content -LiteralPath $evidence | Write-Host
+        }
     } finally {
         Remove-Item -LiteralPath $boot -Recurse -Force
     }
-} finally {
-    Stop-Transcript
 }
 ```
 
 ## 3. Confirm the result and clean up
 
-Send the transcript with the executable SHA-256, the exact `ok platform::slint_process::tests::scheduled_owner_opens_unelevated_slint_window` line, `Scheduled Slint runtime validation passed.`, and the staging cleanup message. The wrapper unregisters its temporary task and removes its protected scratch directory on normal exit or failure. The bootstrap removes its own protected directory. Afterward, remove the verification scratch directory from step 1 and the downloaded ZIP when you no longer need them. Retain the transcript.
+Copy and send the console transcript with the executable SHA-256, the exact `ok platform::slint_process::tests::scheduled_owner_opens_unelevated_slint_window` line, `Scheduled Slint runtime validation passed.`, and the staging cleanup message. The wrapper unregisters its temporary task and removes its protected scratch directory on normal exit or failure. The bootstrap removes its own protected directory. Afterward, remove the verification scratch directory from step 1 and the downloaded ZIP when you no longer need them. Retain the transcript.
 
-If Windows or PowerShell stopped abruptly, use the transcript to recover the exact test task name and the two protected directory paths. From the same elevated shell, remove only the printed GUID task after confirming its single action points to the exact test executable in that run's printed staging directory. Then remove the two printed scratch directories. Re-run from step 1 for fresh evidence. Existing `\Focuser` and `\Focuser Recovery` tasks are outside this procedure.
+If Windows or PowerShell stopped abruptly, use the console output or the protected `runtime.log` in the printed wrapper staging directory to recover the exact test task name and the two protected directory paths. From the same elevated shell, remove only the printed GUID task after confirming its single action points to the exact test executable in that run's printed staging directory. Then remove the two printed scratch directories. Re-run from step 1 for fresh evidence. Existing `\Focuser` and `\Focuser Recovery` tasks are outside this procedure.
