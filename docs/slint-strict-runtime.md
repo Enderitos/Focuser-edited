@@ -71,8 +71,21 @@ git clone -q --no-checkout --single-branch --branch codex/slint-strict-runtime "
 if ($LASTEXITCODE -ne 0) { throw 'Git clone failed.' }
 git -C $checkout -c core.autocrlf=false checkout -q --detach $workflow
 if ($LASTEXITCODE -ne 0) { throw 'Workflow checkout failed.' }
-$expectedLock = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $checkout 'Cargo.lock')).Hash
-if ($manifest.cargo_lock_sha256 -ine $expectedLock) { throw 'Cargo.lock digest mismatch.' }
+git -C $checkout diff --quiet $source $workflow -- Cargo.lock
+if ($LASTEXITCODE -ne 0) { throw 'Cargo.lock differs from the pinned source.' }
+$lockPath = Join-Path $checkout 'Cargo.lock'
+$lockHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $lockPath).Hash
+# Windows runners can materialize the same Git blob with CRLF line endings.
+$lockText = [IO.File]::ReadAllText($lockPath).Replace("`r`n", "`n").Replace("`n", "`r`n")
+$hasher = [Security.Cryptography.SHA256]::Create()
+try {
+    $crlfHash = [BitConverter]::ToString($hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($lockText))).Replace('-', '')
+} finally {
+    $hasher.Dispose()
+}
+if ($manifest.cargo_lock_sha256 -ine $lockHash -and $manifest.cargo_lock_sha256 -ine $crlfHash) {
+    throw 'Cargo.lock digest mismatch.'
+}
 $wrapper = Join-Path $checkout 'crates\focuser-ui\nsis\slint-scheduled.test.ps1'
 if ((Get-FileHash -Algorithm SHA256 -LiteralPath $wrapper).Hash -ine $wrapperSha) {
     throw 'Wrapper digest mismatch.'
