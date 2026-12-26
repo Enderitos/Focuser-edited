@@ -1,0 +1,74 @@
+name: Attest the passive Windows startup collector
+
+on:
+  push:
+    branches: [codex/slint-startup-capture]
+    paths:
+      - docs/tools/Measure-FocuserStartup.ps1
+      - .github/workflows/windows-slint-startup-capture.yml
+
+permissions:
+  contents: read
+
+jobs:
+  attest:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Review syntax and stage only the collector and hash manifest
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = (Resolve-Path docs/tools/Measure-FocuserStartup.ps1).Path
+          $tokens = $errors = $null
+          $null = [Management.Automation.Language.Parser]::ParseFile($source, [ref] $tokens, [ref] $errors)
+          if ($errors.Count) { throw ($errors -join "`n") }
+          $dir = Join-Path $env:RUNNER_TEMP 'startup-capture'
+          $null = New-Item -ItemType Directory -Path $dir
+          Copy-Item -LiteralPath $source -Destination $dir
+          [ordered]@{
+            repository = $env:GITHUB_REPOSITORY
+            source_sha = $env:GITHUB_SHA
+            workflow_sha = $env:GITHUB_WORKFLOW_SHA
+            run_id = $env:GITHUB_RUN_ID
+            attempt = $env:GITHUB_RUN_ATTEMPT
+            script = 'Measure-FocuserStartup.ps1'
+            sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $source).Hash.ToLowerInvariant()
+          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $dir 'manifest.json') -Encoding UTF8
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: upload
+        with:
+          name: focuser-passive-startup-capture
+          path: ${{ runner.temp }}/startup-capture/*
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: focuser-passive-startup-capture-${{ steps.upload.outputs.artifact-id }}.zip
+          subject-digest: sha256:${{ steps.upload.outputs.artifact-digest }}
+          create-storage-record: false
+      - name: Verify published archive and provenance
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARCHIVE_SHA: ${{ steps.upload.outputs.artifact-digest }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'startup-capture.zip'
+          gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$env:ARTIFACT_ID/zip" > $zip
+          if ($LASTEXITCODE -ne 0) { throw 'Download failed.' }
+          if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ine $env:ARCHIVE_SHA) { throw 'ZIP hash mismatch.' }
+          gh attestation verify $zip --repo $env:GITHUB_REPOSITORY `
+            --signer-workflow "$env:GITHUB_REPOSITORY/.github/workflows/windows-slint-startup-capture.yml" `
+            --signer-digest $env:GITHUB_SHA --source-digest $env:GITHUB_SHA --source-ref $env:GITHUB_REF `
+            --deny-self-hosted-runners
+          if ($LASTEXITCODE -ne 0) { throw 'Verification failed.' }
