@@ -47,7 +47,7 @@ jobs:
           if ($watchdog) {
             if ($env:GITHUB_REPOSITORY -cne 'Enderitos/Focuser-edited' -or
                 $env:NATIVE_VARIANT -cne 'native-slint' -or
-                $env:SOURCE_SHA -cne 'fdda47de4d8eede96d3646ba275e3d8faad44939') {
+                $env:SOURCE_SHA -cne 'eba8a07e272d3ac996d95fd783c8e1487592118d') {
               throw 'Watchdog packaging is approved only for the reviewed Slint source in Enderitos/Focuser-edited'
             }
             $env:SOURCE_BRANCH = 'native-win32-watchdog'
@@ -108,8 +108,8 @@ jobs:
               'Test safe application data deletion',
               'Test preservation of unrelated hosts entries'
             )
-            $previewRunId = 51926936635
-            $trayRunId = 51926936654
+            $previewRunId = 51942044687
+            $trayRunId = 51942044675
           }
           if ($env:PREVIEW_BUILD -eq 'true') {
             $requiredPreview = @(
@@ -141,7 +141,7 @@ jobs:
               )
               $trayCompile = Find-ValidatedRun 'windows-native-tray.yml' 'compile' $trayCompileSteps $env:SOURCE_SHA $trayRunId
               if (-not $trayCompile) { throw "Missing native-tray compile and protection validation for $env:SOURCE_SHA" }
-              Write-Output 'Approved for personal Windows validation only. Exact-source strict scheduled Slint runtime passed with Defender enabled on 2026-12-26 (test run 51924599780, artifact 17903321179).'
+              Write-Output 'Approved for personal Windows validation only. Exact-source strict scheduled Slint runtime passed with Defender enabled on 2026-12-26 (test run 51942066167, artifact 17909904041).'
               "UNINSTALL_CI=$($tray.id)" >> $env:GITHUB_ENV
             } else {
               "ORDINARY_CI=$($tray.id)" >> $env:GITHUB_ENV

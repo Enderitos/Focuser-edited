@@ -170,3 +170,16 @@ The operator reported successful provenance, manifest, executable, and wrapper c
 This validates the strict runtime for the stated source. The installer and the official browser extensions still require personal live checks. The existing distribution hold applies.
 
 The exact-source installer prerequisites passed in [Slint preview and provenance run 51926936635](https://github.com/Enderitos/Focuser-edited/actions/runs/51926936635) and [native tray and uninstall run 51926936654](https://github.com/Enderitos/Focuser-edited/actions/runs/51926936654), both attempt 1. The candidate retains selected-rule loading, model reuse and deduplicated refreshes, Intentional Override improvements, and the startup task battery settings.
+
+## Consolidated Stage 4B and animated answer-field candidate
+
+**PASSED** on December 26, 2026, on the operator's personal Windows PC. The transcript records the elevated scheduled owner in interactive session 1, authenticated unelevated Slint child readiness, the Websites window handle, a normal window-close request, IPC returning `Ok(())`, and normal event-loop and process exit. It records the exact libtest pass, cleanup of both protected staging directories, and Defender and real-time protection enabled with no detection reported.
+
+- Source `eba8a07e272d3ac996d95fd783c8e1487592118d`
+- Workflow `41e74a691d69fb9941d1a3e94023583b43b0fa4c`, run `51942066167`, attempt 1, artifact `17909904041`. [Attested strict test artifact](https://github.com/Enderitos/Focuser-edited/actions/runs/51942066167/artifacts/17909904041)
+- Executable SHA-256 `d02f71a812094dc9a035ea85727b77db890570f076b7834809e8c669a807911c`, checked against the downloaded test ZIP.
+- Supplied transcript SHA-256 `7e43115a1287bc56bf7b55cf32d8db212e7abb3bb2ca408dbc2d38a4e3cf3447`.
+
+The exact candidate passed both Windows CI prerequisites on attempt 1. [Slint preview and provenance](https://github.com/Enderitos/Focuser-edited/actions/runs/51942044687) · [Native tray and uninstall](https://github.com/Enderitos/Focuser-edited/actions/runs/51942044675)
+
+Packaging is approved for this exact source for the operator's personal testing. The installer and official browser extensions still require personal live checks. The distribution hold remains in effect.
