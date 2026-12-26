@@ -1,0 +1,48 @@
+name: Windows HTTP wire validation
+
+on:
+  push:
+    branches: [codex/http-allocation-stage-4b]
+
+permissions:
+  contents: read
+
+jobs:
+  http-wire:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: e1e9df719be808d8a2ee4d696e40ec98a9b59b1a
+          path: http-wire-baseline
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: 1.100.1
+          targets: x86_64-pc-windows-msvc
+      - name: Compare HTTP allocation baseline and candidate
+        shell: pwsh
+        run: |
+          $cases = [ordered]@{
+              baseline = 'http-wire-baseline/crates/focuser-ui/tests/http_wire.rs'
+              candidate = 'crates/focuser-ui/tests/http_wire.rs'
+          }
+          foreach ($case in $cases.GetEnumerator()) {
+              Write-Output "HTTP wire $($case.Key)"
+              $exe = Join-Path $env:RUNNER_TEMP "http-wire-$($case.Key).exe"
+              rustc --edition 2024 --test -O $case.Value -o $exe
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              & $exe --nocapture
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Test browser HTTP routes with native Slint
+        shell: pwsh
+        run: |
+          cargo test --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --bin focuser-ui -- api::tests:: --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --bin focuser-ui -- platform::slint_process::tests::official_http_rules_survive_an_unresponsive_and_terminated_ui --exact
+          exit $LASTEXITCODE

@@ -74,14 +74,18 @@ fn measure(mut run: impl FnMut()) -> Allocations {
 
 #[test]
 fn allocation_benchmark() {
-    for (label, input) in [
+    for (label, input, max_calls, max_bytes) in [
         (
             "parse_rules",
             "GET /api/rules HTTP/1.1\r\nHost: 127.0.0.1:17549\r\nX-Focuser-Browser: Chrome\r\nIf-None-Match: \"test\"\r\nConnection: close\r\n\r\n",
+            6,
+            8340,
         ),
         (
             "parse_show",
             "POST /api/show HTTP/1.1\r\nHost: 127.0.0.1:17549\r\noRiGiN: moz-extension://example\r\nContent-Type: application/json\r\nContent-Length: 2\r\nX-Focuser-Browser: Firefox\r\n\r\n{}",
+            7,
+            8380,
         ),
     ] {
         let stats = measure(|| {
@@ -101,6 +105,10 @@ fn allocation_benchmark() {
             "{label}: {} allocations, {} allocated bytes/request",
             stats.calls, stats.bytes
         );
+        assert!(
+            stats.calls <= max_calls && stats.bytes <= max_bytes,
+            "{label}: {stats:?}"
+        );
     }
 
     let large = format!(
@@ -109,10 +117,10 @@ fn allocation_benchmark() {
     );
     let mut output = vec![0; large.len() + 1024];
     let extra = "ETag: \"test\"\r\nCache-Control: no-cache\r\n";
-    for (label, status, body) in [
-        ("rules_200_small", "200 OK", "{}"),
-        ("rules_200_large", "200 OK", large.as_str()),
-        ("rules_304", "304 Not Modified", ""),
+    for (label, status, body, max_calls) in [
+        ("rules_200_small", "200 OK", "{}", 2),
+        ("rules_200_large", "200 OK", large.as_str(), 2),
+        ("rules_304", "304 Not Modified", "", 1),
     ] {
         let stats = measure(|| {
             let mut writer = Cursor::new(output.as_mut_slice());
@@ -129,5 +137,115 @@ fn allocation_benchmark() {
             "{label}: {} allocations, {} allocated bytes/response",
             stats.calls, stats.bytes
         );
+        assert!(
+            stats.calls <= max_calls && stats.bytes < 1024,
+            "{label}: {stats:?}"
+        );
+    }
+}
+
+#[test]
+fn parsing_preserves_header_matching_and_body_bytes() {
+    let mut input = &b" POST\t/api/show HTTP/1.1\r\n\
+        CoNtEnT-LeNgTh: 7\r\ncontent-length: 3\r\n\
+        ORIGIN: moz-extension://example\r\nContent-Type: APPLICATION/JSON\r\n\
+        If-None-Match : \"first\"\r\nIF-NONE-MATCH: \"last\"\r\n\
+        X-FoCuSeR-BrOwSeR: Chrome\r\nX-Other: caf\xc3\xa9 X-Focuser-Browser: Firefox\r\n\r\n\
+        a\xffbignored"[..];
+    let head = http_wire::read_head(&mut input).unwrap();
+    assert_eq!(head.method_and_path(), ("POST", "/api/show"));
+    assert_eq!(head.origin.as_deref(), Some("moz-extension://example"));
+    assert!(head.json_request);
+    assert_eq!(head.if_none_match.as_deref(), Some("\"last\""));
+    assert_eq!(head.focuser_browser.as_deref(), Some("Firefox"));
+    assert_eq!(
+        http_wire::read_body(&mut input, head.content_length),
+        "a\u{fffd}b"
+    );
+    assert_eq!(input, b"ignored");
+    assert_eq!(http_wire::read_body(&mut &b"{}"[..], 2), "{}");
+}
+
+#[test]
+fn response_bytes_survive_interrupted_and_partial_writes() {
+    use std::io::{self, IoSlice, Write};
+
+    #[derive(Default)]
+    struct ShortWriter {
+        bytes: Vec<u8>,
+        writes: usize,
+        flushed: bool,
+    }
+
+    impl Write for ShortWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.write_vectored(&[IoSlice::new(bytes)])
+        }
+
+        fn write_vectored(&mut self, buffers: &[IoSlice<'_>]) -> io::Result<usize> {
+            self.writes += 1;
+            if self.writes == 1 {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let remaining: usize = buffers.iter().map(|buffer| buffer.len()).sum();
+            let count = if buffers.len() > 1 {
+                // Leave part of the body unwritten after crossing the slice boundary.
+                (buffers[0].len() + 1).min(remaining)
+            } else {
+                remaining.min(7)
+            };
+            let mut left = count;
+            for buffer in buffers {
+                let take = buffer.len().min(left);
+                self.bytes.extend_from_slice(&buffer[..take]);
+                left -= take;
+            }
+            Ok(count)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushed = true;
+            Ok(())
+        }
+    }
+
+    let cors = "Access-Control-Allow-Origin: *\r\n\
+        Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
+        Access-Control-Allow-Headers: Content-Type\r\nConnection: close\r\n\r\n";
+    let etag = "ETag: \"test\"\r\nCache-Control: no-cache\r\n";
+    let json = "Content-Type: application/json\r\n";
+    let redirect = "Location: https://example.test/\r\n";
+    for (status, extra, body, expected) in [
+        (
+            "200 OK",
+            etag,
+            "{\"site\":\"café.example\"}",
+            format!(
+                "HTTP/1.1 200 OK\r\n{etag}{json}Content-Length: 24\r\n{cors}{{\"site\":\"café.example\"}}"
+            ),
+        ),
+        (
+            "304 Not Modified",
+            etag,
+            "",
+            format!("HTTP/1.1 304 Not Modified\r\n{etag}{cors}"),
+        ),
+        (
+            "302 Found",
+            redirect,
+            "",
+            format!("HTTP/1.1 302 Found\r\n{redirect}{json}Content-Length: 0\r\n{cors}"),
+        ),
+        (
+            "204 No Content",
+            "",
+            "",
+            format!("HTTP/1.1 204 No Content\r\n{json}Content-Length: 0\r\n{cors}"),
+        ),
+    ] {
+        let mut writer = ShortWriter::default();
+        http_wire::write_response(&mut writer, status, extra, body);
+        assert_eq!(String::from_utf8(writer.bytes).unwrap(), expected);
+        assert!(writer.flushed && writer.writes > 2);
     }
 }
