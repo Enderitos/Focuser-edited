@@ -183,3 +183,14 @@ The exact-source installer prerequisites passed in [Slint preview and provenance
 The exact candidate passed both Windows CI prerequisites on attempt 1. [Slint preview and provenance](https://github.com/Enderitos/Focuser-edited/actions/runs/51942044687) · [Native tray and uninstall](https://github.com/Enderitos/Focuser-edited/actions/runs/51942044675)
 
 Packaging is approved for this exact source for the operator's personal testing. The installer and official browser extensions still require personal live checks. The distribution hold remains in effect.
+
+## Consolidated startup timing candidate
+
+**PASSED** on the operator’s Windows PC on AC power on December 27, 2026 (local date). The supplied transcript records a fresh highest-privilege scheduled run, exact libtest pass, authenticated unelevated child, normal Websites close, IPC shutdown, child exit, task and staging cleanup, and Defender enabled with no reported detection.
+
+- Source `4331c6604f2f8e952139809ff701e8409203570e`, workflow `fd67645df88585179123f24e1cf98367bc068258`, run `51984123244`, attempt 1, artifact `17925508636`. [Attested strict test ZIP](https://github.com/Enderitos/Focuser-edited/actions/runs/51984123244/artifacts/17925508636)
+- Test executable SHA-256 `a778afeb9c2069d5cb568735a7e93c2b337010f1538031ab0a50f7f17bc9c3d3`. Supplied transcript SHA-256 `4f33e8a1396e87d6f572d02505509a6f4cc650f91d6698a62222cd987a0cb4a4`.
+
+The earlier inconclusive attempts are consistent with the temporary test task’s default battery launch restrictions. Their evidence did not establish the cause. Run this procedure on AC power. The strict fixture does not set the production task’s explicit battery settings, so this pass does not validate production startup on battery. The unsigned launcher rejection remains a separate policy block.
+
+The exact source passed [Slint preview and provenance](https://github.com/Enderitos/Focuser-edited/actions/runs/51984123638) and [native tray and uninstall](https://github.com/Enderitos/Focuser-edited/actions/runs/51984123629) on attempt 1. Packaging is approved for personal Windows testing of this exact source. The distribution hold remains in effect.
