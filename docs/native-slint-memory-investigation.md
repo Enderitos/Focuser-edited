@@ -73,3 +73,26 @@ Stage 4B therefore measures HTTP-path allocation requests and bytes as an indepe
 If Stage 4A leaves the increase unexplained, consider additional VMMap checkpoints for a natural cooldown or a separate pass in the other official browser. A short WPR/WPA trace can then correlate process/thread activity, image loads, CPU, page faults and file I/O with enforcement activity. Reserve separate heap or VirtualAlloc tracing for significant private growth because tracing affects measurements.
 
 Open-window profiling is separate from Stage 4A. If later approved, record Slint child memory at first paint, after settling, after a representative Dashboard/Statistics visit, and after close, with physical dimensions and DPI.
+
+## Stage 4B HTTP allocation benchmark
+
+Baseline `e1e9df719be808d8a2ee4d696e40ec98a9b59b1a` isolates the existing HTTP framing and measures it before the optimization. Candidate `a70db73b44c26f6187077beba9919d4aa0a01483` uses the same fixture, inputs, Rust 1.100.1 and optimized test build. The harness warms up once and measures 1,000 operations per case. Counts include allocation, zeroed allocation, and reallocation requests. Bytes sum the requested sizes, including the full requested size of reallocations. They are neither live bytes nor peak memory. The parser includes the existing 8 KiB buffered read. The response fixture starts with a prebuilt body and preformatted route-specific headers. Socket, thread, database and rules-generation work are outside this measurement.
+
+| Case | Calls before → after | Bytes before → after |
+|---|---:|---:|
+| Parse rules polling GET | 11 → 6 | 8,454 → 8,298 |
+| Parse mixed-case JSON show POST | 14 → 7 | 8,519 → 8,318 |
+| Write rules 200, small body | 2 → 2 | 416 → 416 |
+| Write rules 200, 60,036-byte body | 3 → 2 | 60,710 → 416 |
+| Write rules 304 | 1 → 1 | 316 → 316 |
+
+The request parser reads method/path without a vector, avoids lowercased copies of ASCII header lines, and reuses the input buffer for valid UTF-8 bodies. The large rules case saves **60,294 requested allocation bytes per response**. The HTTP writer sends the headers and the existing response body as separate slices in one vectored TCP write when accepted together. It handles short and interrupted writes. Existing routing, response bytes, and enforcement decisions are preserved.
+
+The table matched on Linux x64 and Windows x64 MSVC. The Windows run passed three wire tests including the allocation benchmark, all 37 loopback API tests, and the Slint-child IPC continuity regression. The focused tests cover header matching, lossy decoding, exact 200/304/302/204 responses and partial writes across the header/body boundary. Live Chrome and Firefox checks on the candidate were not performed. [Allocation harness and regression tests](../crates/focuser-ui/tests/http_wire.rs) · [Windows CI](https://github.com/Enderitos/Focuser-edited/actions/runs/51938601363)
+
+From either revision, the harness can run without building the UI:
+
+```powershell
+rustc +1.100.1 --edition 2024 --test -O crates/focuser-ui/tests/http_wire.rs -o "$env:TEMP/focuser-http-wire.exe"
+if ($LASTEXITCODE -eq 0) { & "$env:TEMP/focuser-http-wire.exe" --nocapture }
+```

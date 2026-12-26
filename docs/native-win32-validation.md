@@ -138,6 +138,8 @@ User-reported measurements from the installed consolidated Windows build, same r
 
 The final working set was predominantly shareable and image-backed. Private heap commit accounted for 760 of the 764 KiB increase in private bytes. The two snapshots provide no significant evidence of a leak. [Stage 4A interpretation](native-slint-memory-investigation.md#stage-4a-result)
 
+Stage 4B allocation measurements and regression commands are recorded in the [HTTP wire investigation](native-slint-memory-investigation.md#stage-4b-http-allocation-benchmark). The laboratory allocation results do not establish a reduction in live Windows working set.
+
 ## Pending UI improvement
 
 - Animated two-row Intentional Override answer field. Pending separate approval and implementation.
