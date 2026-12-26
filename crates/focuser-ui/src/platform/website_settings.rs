@@ -7,7 +7,7 @@ use windows::{
         Graphics::Gdi::{COLOR_WINDOW, HBRUSH},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Controls::EM_SETLIMITTEXT, Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*,
+            Controls::{EM_FMTLINES, EM_SETLIMITTEXT}, Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*,
         },
     },
     core::{PCWSTR, w},
@@ -15,6 +15,7 @@ use windows::{
 
 use crate::AppState;
 
+mod answer;
 mod policy;
 use policy::{PolicyKind, PolicyWindow};
 
@@ -64,6 +65,7 @@ pub(super) struct WebsiteWindow {
     question: HWND,
 
     answer: HWND,
+    answer_rows: answer::Rows,
 
     override_enabled: HWND,
     status: HWND,
@@ -193,7 +195,18 @@ impl WebsiteWindow {
                         w!("Answer (leave blank to keep the saved answer)"),
                         (16, 435, 610, 18),
                     )?;
-                    let answer = edit((16, 456, 435, 25), WINDOW_STYLE::default())?;
+                    let answer = child(
+                        w!("EDIT"), w!(""),
+                        WS_TABSTOP
+                            | WS_BORDER
+                            | WS_VSCROLL
+                            | WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL) as u32),
+                        (16, 456, 435, answer::HEIGHT),
+                        answer::ID,
+                    )?;
+                    SendMessageW(answer, EM_SETLIMITTEXT, WPARAM(INPUT_LIMIT), LPARAM(0));
+                    // Keep soft wraps out of the value returned by GetWindowTextW.
+                    SendMessageW(answer, EM_FMTLINES, WPARAM(0), LPARAM(0));
                     button(w!("Save override"), (465, 456, 172, 26), SAVE_OVERRIDE)?;
                     (override_enabled, question, answer)
                 };
@@ -220,6 +233,7 @@ impl WebsiteWindow {
                     question,
 
                     answer,
+                    answer_rows: answer::Rows::new(answer)?,
 
                     override_enabled,
                     status,
@@ -289,6 +303,14 @@ impl WebsiteWindow {
                     // SAFETY: The window belongs to this thread and is destroyed once.
                     let _ = unsafe { DestroyWindow(self.window) };
                     self.window = HWND::default();
+                    return true;
+                }
+                answer::LAYOUT => {
+                    self.answer_rows.update(self.window, self.answer);
+                    return true;
+                }
+                WM_TIMER if message.wParam.0 == answer::TIMER => {
+                    self.answer_rows.tick(self.window, self.answer);
                     return true;
                 }
                 ACTION => {
@@ -594,6 +616,7 @@ unsafe extern "system" fn window_proc(
     let notification = wparam.0 >> 16;
     let next = match message {
         WM_CLOSE => CLOSE,
+        WM_COMMAND if id == answer::ID && notification == EN_CHANGE as usize => answer::LAYOUT,
         WM_COMMAND if id == IDCANCEL.0 as usize => CLOSE,
         WM_COMMAND
             if (id == LIST || policy::is_selection(id))
@@ -680,6 +703,59 @@ mod tests {
         assert_eq!(selection(window.rules, LB_GETCURSEL), Some(19));
         assert_eq!(selection(window.rules, LB_GETTOPINDEX), Some(15));
         assert_eq!(send(window.lists, CB_GETITEMDATA, 0), 31);
+    }
+
+    #[test]
+    fn native_override_answer_reflows_without_replacing_text_or_selection() {
+        use windows::Win32::UI::{
+            Controls::{EM_GETLINECOUNT, EM_GETSEL, EM_SETSEL},
+            Input::KeyboardAndMouse::GetFocus,
+        };
+
+        let state =
+            AppState::new_headless(BlockEngine::new(Database::open_in_memory().unwrap()).unwrap());
+        let instance = HINSTANCE(unsafe { GetModuleHandleW(None) }.unwrap().0);
+        register_for_test(instance);
+        let mut window = WebsiteWindow::open(HWND::default(), &state).unwrap();
+        let edit = window.answer;
+        let settle = |window: &mut WebsiteWindow| {
+            window.answer_rows.update(window.window, edit);
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            window.answer_rows.tick(window.window, edit);
+            let mut rect = windows::Win32::Foundation::RECT::default();
+            unsafe { GetWindowRect(edit, &mut rect).unwrap() };
+            rect.bottom - rect.top
+        };
+        assert_eq!(settle(&mut window), answer::HEIGHT);
+        let text = "A long configured answer with spaces ".repeat(8);
+        set_text(edit, &text);
+        unsafe {
+            let _ = SetFocus(edit);
+            SendMessageW(edit, EM_SETSEL, WPARAM(1), LPARAM(6));
+        }
+        assert!(send(edit, EM_GETLINECOUNT, 0) > 2);
+        assert!(settle(&mut window) > answer::HEIGHT);
+        let selected = send(edit, EM_GETSEL, 0);
+        assert_eq!(selected, (6 << 16) | 1);
+
+        unsafe {
+            SetWindowPos(
+                edit,
+                None,
+                0,
+                0,
+                4000,
+                43,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+            .unwrap()
+        };
+        // The native edit folds the same answer into one visual line when widened.
+        assert_eq!(send(edit, EM_GETLINECOUNT, 0), 1);
+        assert_eq!(settle(&mut window), answer::HEIGHT);
+        assert_eq!(read_text(edit), text);
+        assert_eq!(send(edit, EM_GETSEL, 0), selected);
+        assert_eq!(unsafe { GetFocus() }, edit);
     }
 
     #[test]

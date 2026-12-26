@@ -1,6 +1,92 @@
-import { CheckBox } from "std-widgets.slint";
+import { CheckBox, ScrollView } from "std-widgets.slint";
 import { ActionButton, Copy, Theme, LineEdit } from "theme.slint";
 import { ProtectionUnlock } from "protection.slint";
+
+// Keep the same single-line editing rules while laying out wrapped text.
+export component OverrideAnswerEdit inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder-text;
+    in property <bool> enabled: true;
+    out property <length> wrapped-height: input.preferred-height;
+    out property <length> row-height: sample.preferred-height;
+    private property <length> vertical-padding: max(4px, (Theme.control-height - root.row-height) / 2);
+    private property <length> field-height: max(Theme.control-height,
+        min(input.preferred-height, 2 * root.row-height) + 2 * root.vertical-padding);
+    animate field-height { duration: 140ms; easing: ease-out; }
+
+    height: root.field-height;
+    min-width: 120px;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    forward-focus: input;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.violet : Theme.border;
+    background: #1c1c27;
+    clip: true;
+
+    sample := TextInput {
+        visible: false;
+        text: "Mg";
+        font-size: Theme.body-size;
+    }
+
+    ContextMenuArea {
+        enabled: root.enabled;
+        Menu {
+            MenuItem { title: "Undo"; activated => { input.undo(); } }
+            MenuItem { title: "Redo"; activated => { input.redo(); } }
+            MenuSeparator { }
+            MenuItem { title: "Cut"; enabled: input.has-selection; activated => { input.cut(); } }
+            MenuItem { title: "Copy"; enabled: input.has-selection; activated => { input.copy(); } }
+            MenuItem { title: "Paste"; activated => { input.paste(); } }
+            MenuItem { title: "Select All"; enabled: root.text != ""; activated => { input.select-all(); } }
+        }
+
+        scroll := ScrollView {
+            x: 10px;
+            y: root.vertical-padding;
+            width: root.width - 12px;
+            height: root.height - 2 * root.vertical-padding;
+            enabled: root.enabled;
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, input.preferred-height);
+
+            Copy {
+                visible: root.text == "";
+                text: root.placeholder-text;
+                color: Theme.muted;
+                overflow: elide;
+                width: input.width;
+                height: root.row-height;
+                vertical-alignment: center;
+            }
+            input := TextInput {
+                // The Fluent scrollbar overlays the viewport. Reserve its gutter
+                // so toggling it cannot change the wrap threshold or hide text.
+                width: max(1px, scroll.visible-width - 14px);
+                height: max(root.row-height, self.preferred-height);
+                font-size: Theme.body-size;
+                color: root.enabled ? Theme.ink : Theme.muted;
+                enabled: root.enabled;
+                single-line: true;
+                wrap: char-wrap;
+                page-height: scroll.visible-height;
+                accessible-label: "Correct answer";
+
+                cursor-position-changed(position) => {
+                    if position.y + scroll.content-y < 0px {
+                        scroll.content-y = -position.y;
+                    } else if position.y + root.row-height + scroll.content-y > scroll.visible-height {
+                        scroll.content-y = scroll.visible-height - position.y - root.row-height;
+                    }
+                    scroll.content-y = clamp(scroll.content-y, scroll.visible-height - scroll.content-height, 0px);
+                }
+            }
+        }
+    }
+}
 
 export component OverrideSettings inherits VerticalLayout {
     in property <string> list-name;
@@ -43,9 +129,8 @@ export component OverrideSettings inherits VerticalLayout {
             accessible-label: "Question";
             enabled: !root.locked && !root.list-locked;
         }
-        answer := LineEdit {
+        answer := OverrideAnswerEdit {
             placeholder-text: root.configured ? "Leave blank to keep the saved answer" : "Correct answer";
-            accessible-label: "Correct answer";
             enabled: !root.locked && !root.list-locked;
         }
         HorizontalLayout {

@@ -16,6 +16,8 @@ native-tray = [
     "windows/Win32_System_RemoteDesktop",
     "windows/Win32_System_Com",
     "windows/Win32_System_Environment",
+    "windows/Win32_System_DataExchange",
+    "windows/Win32_System_Memory",
     "windows/Win32_System_JobObjects",
     "windows/Win32_System_TaskScheduler",
     "windows/Win32_System_Pipes",

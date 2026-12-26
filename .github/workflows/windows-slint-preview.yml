@@ -69,6 +69,14 @@ jobs:
             Write-Output "::error::$diagnostic"
             exit $testStatus
           }
+      - name: Test HTTP wire bytes and allocation limits
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP 'focuser-http-wire.exe'
+          rustc --edition 2024 --test -O crates/focuser-ui/tests/http_wire.rs -o $exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $exe --nocapture
+          exit $LASTEXITCODE
       - name: Test isolated Win32 tray dispatch
         if: ${{ !cancelled() }}
         shell: pwsh

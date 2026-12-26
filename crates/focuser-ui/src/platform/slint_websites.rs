@@ -318,7 +318,15 @@ mod tests {
         }
     }
 
+    thread_local! {
+        static TEST_CLIPBOARD: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
     impl Platform for Offscreen {
+        fn clipboard_text(&self, _: slint::platform::Clipboard) -> Option<String> {
+            TEST_CLIPBOARD.with(|text| text.borrow().clone())
+        }
+
         fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
             Some(Box::new(self.clone()))
         }
@@ -331,6 +339,70 @@ mod tests {
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
             Ok(MinimalSoftwareWindow::new(Default::default()))
         }
+    }
+
+    slint::slint! {
+        #[edition = "1.19"]
+        import { OverrideAnswerEdit } from "native-ui/override-settings.slint";
+        export component AnswerFixture inherits Window {
+            in property <length> field-width: 200px;
+            in-out property <string> value <=> field.text;
+            out property <length> field-height: field.height;
+            out property <length> wrapped-height: field.wrapped-height;
+            out property <length> row-height: field.row-height;
+            public function focus-answer() { field.focus(); }
+
+            field := OverrideAnswerEdit { width: root.field-width; }
+        }
+    }
+
+    #[test]
+    fn configured_answer_wraps_and_keeps_the_same_keyboard_input() {
+        let (events, _loop_events) = mpsc::channel();
+        slint::platform::set_platform(Box::new(Offscreen(events))).unwrap();
+        let view = AnswerFixture::new().unwrap();
+        view.show().unwrap();
+        view.invoke_focus_answer();
+        let short = view.get_field_height();
+        use slint::platform::Key;
+        let key = |text: slint::SharedString, pressed| {
+            view.window().dispatch_event(if pressed {
+                WindowEvent::KeyPressed { text }
+            } else {
+                WindowEvent::KeyReleased { text }
+            });
+        };
+        let shortcut = |letter: &str| {
+            key(Key::Control.into(), true);
+            key(letter.into(), true);
+            key(letter.into(), false);
+            key(Key::Control.into(), false);
+        };
+        let long = "A long answer with interior spaces that can wrap at a narrow window width.";
+        key("A ".into(), true);
+        TEST_CLIPBOARD.with(|text| *text.borrow_mut() = Some(long[2..].into()));
+        shortcut("v");
+        assert_eq!(view.get_value().as_str(), long);
+        assert!(view.get_wrapped_height() > 2.0 * view.get_row_height());
+
+        let settle = || {
+            // Evaluating the binding starts the transition before advancing time.
+            let _ = view.get_field_height();
+            std::thread::sleep(std::time::Duration::from_millis(160));
+            slint::platform::update_timers_and_animations();
+            view.get_field_height()
+        };
+        assert!(settle() > short);
+        view.set_field_width(1100.0);
+        assert_eq!(settle(), short);
+        key(Key::Backspace.into(), true);
+        assert_eq!(view.get_value().as_str(), &long[..long.len() - 1]);
+        view.set_field_width(200.0);
+        assert!(settle() > short);
+        shortcut("a");
+        key("Short".into(), true);
+        assert_eq!(view.get_value(), "Short");
+        assert_eq!(settle(), short);
     }
 
     fn grant(dialog: &OverrideDialog, site: &str) {

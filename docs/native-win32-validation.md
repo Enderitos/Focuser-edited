@@ -140,9 +140,16 @@ The final working set was predominantly shareable and image-backed. Private heap
 
 Stage 4B allocation measurements and regression commands are recorded in the [HTTP wire investigation](native-slint-memory-investigation.md#stage-4b-http-allocation-benchmark). The laboratory allocation results do not establish a reduction in live Windows working set.
 
-## Pending UI improvement
+## Next consolidated personal candidate
 
-- Animated two-row Intentional Override answer field. Pending separate approval and implementation.
+The configured Intentional Override answer field has animated wrapping in Slint and classic Win32. Slint reflows as the window width changes. The classic Websites window retains its fixed sizing and uses its native edit control for reflow and scrolling. At larger system font sizes it uses one full row and scrolls if two rows would overlap the next controls. The challenge field keeps its existing no-paste policy.
+
+Live checks remain pending for the changed candidate. Verify the exact-source strict scheduled-runtime pass with Defender enabled before changing the packaging approval pins. Once a personal installer is approved and verified, use this checklist.
+
+1. In Chrome and Firefox, confirm the unmodified official extension connects. For each browser, check an allowed site and ordinary blocking, update a rule and observe the browser applying it, then restart the browser and verify reconnection and enforcement.
+2. In both browsers, start an Intentional Override for a test site. Verify the correct answer, temporary access, expiry and blocking again. Check that active locks still guard edits.
+3. In Override settings, type a short answer, extend it to two rows, delete text until it collapses, then paste a long single-line answer and navigate beyond the two-row viewport. Resize the Slint window narrower and wider. Confirm focus, caret, text selection and visible characters survive reflow, and try the classic Win32 form if available through the existing fallback. Validate the saved answer with different casing, the same internal spacing, and an incorrect answer.
+4. Keep the UI closed for the settled and ten-minute browsing samples. Record resident working set and private memory with the same counters as the benchmark, then record the resident and Slint child separately with Websites open, and sample the resident again after normal close.
 
 ## Distribution hold
 
