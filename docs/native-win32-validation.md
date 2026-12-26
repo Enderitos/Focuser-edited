@@ -101,6 +101,47 @@ The confirmation page keeps application data by default. Unattended removal uses
 The command requires administrator privileges and returns a nonzero exit code if
 removal cannot complete.
 
+## Consolidated Slint memory benchmark
+
+User-reported live Windows x64 measurements for the personal consolidated build. Application source `fdda47de4d8eede96d3646ba275e3d8faad44939`. Packaging run `51928013104`, artifact `17904556047`. Values and units below are as reported. The private-memory counter definition, Windows build, rule and allowance workload, display DPI and exact sample spacing were not supplied.
+
+| Stage | Working set (MB) | Private memory (MB) |
+|---|---:|---:|
+| Windows restart | 6.78 | 4.31 |
+| Settled background | 6.32 | 4.19 |
+| Websites window open | 73.37 | 24.12 |
+| Immediately after closing | 9.25 | 4.24 |
+| After 10 open/close cycles | 8.98 | 4.62 |
+| After 10 minutes of active browsing | 21.27 | 4.66 |
+
+With Websites open, the resident measured **9.40 MB working set / 4.40 MB private**, and the Slint child measured **63.97 MB working set / 19.72 MB private**. Only the resident remained after browsing. Its cumulative CPU rose from 1.640625 to 6.1875 seconds over approximately ten minutes, with a 0.04 MB private-memory increase. The ten-cycle test passed. The fifty-cycle test was intentionally omitted.
+
+Calculated from the samples, browsing added 12.29 MB of resident working set relative to the ten-cycle checkpoint, while using about 0.76% of one logical CPU on average over the approximate interval. These samples provide no significant evidence of a leak. Page ownership and the causes of the working-set change require live profiling. [Source review, candidate ranking and profiling plan](native-slint-memory-investigation.md)
+
+Stage 4A is approved for resident profiling only. Use the [two-snapshot VMMap procedure](native-slint-memory-investigation.md#stage-4a--two-resident-vmmap-snapshots) with the existing installation.
+
+### Stage 4A VMMap result
+
+User-reported measurements from the installed consolidated Windows build, same resident PID `5708`. Values are KiB.
+
+| VMMap metric | Before browsing | After browsing | Change |
+|---|---:|---:|---:|
+| Total working set | 24,840 | 23,668 | −1,172 |
+| Private working set | 2,468 | 2,704 | +236 |
+| Shareable working set | 22,372 | 20,964 | −1,408 |
+| Private bytes | 4,796 | 5,560 | +764 |
+| Image working set | 22,564 | 21,164 | −1,400 |
+| Heap working set | 1,032 | 1,304 | +272 |
+| Private heap commit | 1,760 | 2,520 | +760 |
+| Stack commit | 212 | 212 | 0 |
+| Total committed | 117,040 | 117,804 | +764 |
+
+The final working set was predominantly shareable and image-backed. Private heap commit accounted for 760 of the 764 KiB increase in private bytes. The two snapshots provide no significant evidence of a leak. [Stage 4A interpretation](native-slint-memory-investigation.md#stage-4a-result)
+
+## Pending UI improvement
+
+- Animated two-row Intentional Override answer field. Pending separate approval and implementation.
+
 ## Distribution hold
 
 Zen Browser blocked the GitHub Actions ZIP from commit `c8e5494` twice with a malware download warning. Windows Defender showed no new detection in the reported test. The browser's underlying reason and any specific flagged payload remain unresolved. The investigation is paused and that artifact remains on hold.
