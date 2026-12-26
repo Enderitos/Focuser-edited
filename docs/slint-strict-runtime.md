@@ -1,6 +1,6 @@
 # Run the attested Slint test on Windows x64
 
-The Windows workflow compiles source `89370d21577e45e9b1831f1d78dc289066dbb959`. You need Git, a current GitHub CLI with `gh attestation verify` (a portable copy is sufficient), and 64-bit Windows PowerShell 5.1. Sign in as the same administrator account whose normal Explorer desktop runs unelevated. Keep the desktop unlocked, the PC on AC power, and Defender real-time protection enabled. Leave your existing Focuser installation and tasks in place. Stop on a Defender detection, policy block, or failed verification.
+The Windows workflow compiles source `fdda47de4d8eede96d3646ba275e3d8faad44939`. You need Git, a current GitHub CLI with `gh attestation verify` (a portable copy is sufficient), and 64-bit Windows PowerShell 5.1. Sign in as the same administrator account whose normal Explorer desktop runs unelevated. Keep the desktop unlocked, the PC on AC power, and Defender real-time protection enabled. Leave your existing Focuser installation and tasks in place. Stop on a Defender detection, policy block, or failed verification.
 
 ## 1. Verify as the desktop user
 
@@ -10,7 +10,7 @@ Use the artifact link and trusted workflow SHA, run ID, attempt, artifact ID, ZI
 $ErrorActionPreference = 'Stop'
 $repo = 'Enderitos/Focuser-edited'
 $ref = 'refs/heads/codex/slint-strict-runtime'
-$source = '89370d21577e45e9b1831f1d78dc289066dbb959'
+$source = 'fdda47de4d8eede96d3646ba275e3d8faad44939'
 $workflow = Read-Host 'Trusted workflow SHA'
 $run = Read-Host 'Run ID'
 $attempt = Read-Host 'Run attempt'
@@ -156,3 +156,17 @@ If Windows or PowerShell stopped abruptly, use the console output or the protect
 **FAILED** on a personal Windows PC with Defender and real-time protection enabled. Source `89370d21577e45e9b1831f1d78dc289066dbb959`, run `51912119752`, artifact `17898880563`. Provenance and hashes passed. The elevated owner in session 1 authenticated the unelevated child, then the test timed out waiting for normal closure and IPC shutdown after posting `WM_CLOSE`. Task result `0x00000065`. The operator confirmed cleanup and reported no Defender detection.
 
 The original HWND search kept the last visible window owned by the child. Winit's untitled event-target helper qualifies for that search even though it is a zero-size, transparent tool window. The corrected fixture requires the Websites caption `Focuser` in addition to visibility and child PID and logs IPC completion and process exit separately. A fresh strict run is required for the corrected source. [Failed run's artifact](https://github.com/Enderitos/Focuser-edited/actions/runs/51912119752/artifacts/17898880563)
+
+## Corrected live result
+
+**PASSED** on December 26, 2026, on the user's personal Windows PC with Defender and real-time protection enabled throughout.
+
+- Source `fdda47de4d8eede96d3646ba275e3d8faad44939`
+- Workflow `08478d096d52be3c1b980929adeb6e23a9c1a154`, run `51924599780`, attempt `1`, artifact `17903321179`
+- Executable SHA-256 `7912a0f54603ed79ac8c4a2a2fe9205f53886cff0260ef0ae4f503821b1f5a53`
+
+The operator reported successful provenance, manifest, executable, and wrapper checks. The supplied transcript recorded an elevated owner in interactive session 1, successful authentication of the unelevated child, the Websites HWND, normal window closure, IPC ending with `Ok(())`, and successful child event-loop return and process exit. It contains the exact libtest pass line and confirms protected staging cleanup with Defender enabled. [Attested strict test artifact](https://github.com/Enderitos/Focuser-edited/actions/runs/51924599780/artifacts/17903321179)
+
+This validates the strict runtime for the stated source. The installer and the official browser extensions still require personal live checks. The existing distribution hold applies.
+
+The exact-source installer prerequisites passed in [Slint preview and provenance run 51926936635](https://github.com/Enderitos/Focuser-edited/actions/runs/51926936635) and [native tray and uninstall run 51926936654](https://github.com/Enderitos/Focuser-edited/actions/runs/51926936654), both attempt 1. The candidate retains selected-rule loading, model reuse and deduplicated refreshes, Intentional Override improvements, and the startup task battery settings.

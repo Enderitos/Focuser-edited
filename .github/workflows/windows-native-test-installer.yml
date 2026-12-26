@@ -47,7 +47,7 @@ jobs:
           if ($watchdog) {
             if ($env:GITHUB_REPOSITORY -cne 'Enderitos/Focuser-edited' -or
                 $env:NATIVE_VARIANT -cne 'native-slint' -or
-                $env:SOURCE_SHA -cne '3de59e1c0e9a598aff833b1df86336d488dc5c49') {
+                $env:SOURCE_SHA -cne 'fdda47de4d8eede96d3646ba275e3d8faad44939') {
               throw 'Watchdog packaging is approved only for the reviewed Slint source in Enderitos/Focuser-edited'
             }
             $env:SOURCE_BRANCH = 'native-win32-watchdog'
@@ -108,8 +108,8 @@ jobs:
               'Test safe application data deletion',
               'Test preservation of unrelated hosts entries'
             )
-            $previewRunId = 50897412170
-            $trayRunId = 50897412241
+            $previewRunId = 51926936635
+            $trayRunId = 51926936654
           }
           if ($env:PREVIEW_BUILD -eq 'true') {
             $requiredPreview = @(
@@ -141,7 +141,7 @@ jobs:
               )
               $trayCompile = Find-ValidatedRun 'windows-native-tray.yml' 'compile' $trayCompileSteps $env:SOURCE_SHA $trayRunId
               if (-not $trayCompile) { throw "Missing native-tray compile and protection validation for $env:SOURCE_SHA" }
-              Write-Output 'Approved for personal Windows validation only. Hosted scheduled Slint runtime validation was BLOCKED by an elevated shell. Manual Windows validation is pending for this source.'
+              Write-Output 'Approved for personal Windows validation only. Exact-source strict scheduled Slint runtime passed with Defender enabled on 2026-12-26 (test run 51924599780, artifact 17903321179).'
               "UNINSTALL_CI=$($tray.id)" >> $env:GITHUB_ENV
             } else {
               "ORDINARY_CI=$($tray.id)" >> $env:GITHUB_ENV
@@ -361,6 +361,25 @@ jobs:
             native-test-output/*.exe
             native-test-output/build-evidence.json
           push-to-registry: false
+
+      - name: Verify personal installer and evidence attestations
+        if: github.ref_name == 'native-win32-watchdog'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'native-test-output'
+          $subjects = @(Get-ChildItem -LiteralPath $stage -Filter '*.exe' -File)
+          if ($subjects.Count -ne 1) { throw 'Expected one installer to verify.' }
+          $subjects += Get-Item -LiteralPath (Join-Path $stage 'build-evidence.json')
+          foreach ($subject in $subjects) {
+            gh attestation verify $subject.FullName --repo $env:GITHUB_REPOSITORY `
+              --signer-workflow "$env:GITHUB_REPOSITORY/.github/workflows/windows-native-test-installer.yml" `
+              --signer-digest $env:PACKAGING_WORKFLOW_SHA --source-digest $env:GITHUB_SHA `
+              --source-ref $env:GITHUB_REF --deny-self-hosted-runners
+            if ($LASTEXITCODE -ne 0) { throw "Attestation verification failed for $($subject.Name)." }
+          }
 
       # Upload the staging contents so the downloaded ZIP has files at its root.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
