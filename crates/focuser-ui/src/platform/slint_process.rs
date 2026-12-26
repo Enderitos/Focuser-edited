@@ -647,13 +647,13 @@ mod tests {
             .init();
     }
 
-    #[test]
-    #[ignore = "launched by the highest-privilege interactive test task"]
-    fn scheduled_owner_opens_unelevated_slint_window() {
+    fn visible_websites_window(
+        pid: u32,
+    ) -> windows::core::Result<Option<windows::Win32::Foundation::HWND>> {
         use windows::Win32::{
-            Foundation::{BOOL, HWND, LPARAM, WPARAM},
+            Foundation::{BOOL, HWND, LPARAM},
             UI::WindowsAndMessaging::{
-                EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+                EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
             },
         };
 
@@ -663,17 +663,104 @@ mod tests {
         }
 
         unsafe extern "system" fn find_window(window: HWND, data: LPARAM) -> BOOL {
-            // SAFETY: EnumWindows synchronously calls back with this live search.
+            // SAFETY: EnumWindows synchronously calls back with this live search and HWND.
             let search = unsafe { &mut *(data.0 as *mut WindowSearch) };
             let mut pid = 0;
-            unsafe {
+            let visible = unsafe {
                 GetWindowThreadProcessId(window, Some(&mut pid));
-                if pid == search.pid && IsWindowVisible(window).as_bool() {
+                pid == search.pid && IsWindowVisible(window).as_bool()
+            };
+            if visible {
+                // The Winit event-target helper is also a visible top-level window
+                // owned by this PID. Match the WebsitesWindow caption instead.
+                let mut title = [0; 32];
+                let len = unsafe { GetWindowTextW(window, &mut title) } as usize;
+                if title[..len].iter().copied().eq("Focuser".encode_utf16()) {
                     search.found = Some(window);
                 }
             }
             true.into()
         }
+
+        let mut search = WindowSearch { pid, found: None };
+        // SAFETY: the callback uses the search only during this synchronous call.
+        unsafe {
+            EnumWindows(
+                Some(find_window),
+                LPARAM((&mut search as *mut WindowSearch) as isize),
+            )
+        }?;
+        Ok(search.found)
+    }
+
+    #[test]
+    fn websites_window_search_ignores_visible_winit_helper() {
+        use windows::{
+            Win32::{
+                Foundation::HWND,
+                UI::WindowsAndMessaging::{
+                    CreateWindowExW, DestroyWindow, IsWindowVisible, WINDOW_EX_STYLE,
+                    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+                },
+            },
+            core::{PCWSTR, w},
+        };
+
+        struct TestWindow(HWND);
+        impl Drop for TestWindow {
+            fn drop(&mut self) {
+                // SAFETY: The HWND was created and is destroyed on this test thread.
+                let _ = unsafe { DestroyWindow(self.0) };
+            }
+        }
+        let create = |style, title| {
+            // SAFETY: The class and title are static strings and no pointers are retained.
+            TestWindow(
+                unsafe {
+                    CreateWindowExW(
+                        style,
+                        w!("STATIC"),
+                        title,
+                        WS_POPUP | WS_VISIBLE,
+                        0,
+                        0,
+                        0,
+                        0,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                }
+                .expect("create a visible test HWND"),
+            )
+        };
+        let helper = create(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, PCWSTR::null());
+        // SAFETY: The fixture owns the live window handle.
+        assert!(unsafe { IsWindowVisible(helper.0) }.as_bool());
+        let pid = std::process::id();
+        assert_eq!(visible_websites_window(pid).unwrap(), None);
+
+        let other = create(
+            WINDOW_EX_STYLE::default(),
+            w!("Focuser · Intentional Override"),
+        );
+        assert_eq!(visible_websites_window(pid).unwrap(), None);
+
+        let websites = create(WINDOW_EX_STYLE::default(), w!("Focuser"));
+        assert_eq!(visible_websites_window(pid).unwrap(), Some(websites.0));
+        drop(websites);
+        assert_eq!(visible_websites_window(pid).unwrap(), None);
+        drop((other, helper));
+    }
+
+    #[test]
+    #[ignore = "launched by the highest-privilege interactive test task"]
+    fn scheduled_owner_opens_unelevated_slint_window() {
+        use windows::Win32::{
+            Foundation::{LPARAM, WPARAM},
+            UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE},
+        };
 
         let trace = std::env::args().last().expect("scheduled diagnostic path");
         scheduled_diagnostics(std::path::Path::new(&trace), "owner");
@@ -705,25 +792,29 @@ mod tests {
             let open_and_close = async {
                 let window = loop {
                     assert!(!child.exited(), "Slint child exited before showing Websites");
-                    let mut search = WindowSearch { pid: child.pid, found: None };
-                    // SAFETY: the callback uses the search only during this synchronous call.
-                    unsafe { EnumWindows(Some(find_window), LPARAM((&mut search as *mut WindowSearch) as isize)) }.expect("enumerate windows on the scheduled owner's desktop");
-                    if let Some(window) = search.found {
+                    if let Some(window) = visible_websites_window(child.pid)
+                        .expect("enumerate Windows captions on the scheduled owner's desktop")
+                    {
                         break window;
                     }
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 };
                 // SAFETY: send the normal close request to the verified child window.
-                tracing::info!("Slint Websites window appeared; requesting normal close");
+                tracing::info!(hwnd = ?window, "Found the Slint Websites HWND; requesting normal close");
                 unsafe { PostMessageW(window, WM_CLOSE, WPARAM(0), LPARAM(0)) }
                     .expect("post WM_CLOSE to the Slint window");
                 while !child.exited() {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
+                tracing::info!("Slint child process exited after the normal close request");
             };
             timeout(CONNECT_TIMEOUT, async {
                 // A closed child pipe may be observed as EOF or broken pipe.
-                let (_, ()) = tokio::join!(session, open_and_close);
+                let log_session_end = async {
+                    let result = session.await;
+                    tracing::info!(?result, "Scheduled Slint IPC session ended");
+                };
+                tokio::join!(log_session_end, open_and_close);
             }).await.expect("Slint child did not show and close its Websites window");
         });
     }
@@ -743,6 +834,7 @@ mod tests {
         assert!(!crate::elevation_status().expect("query Slint child elevation"));
         tracing::info!("Starting Slint child initialization");
         run_child(id.parse().unwrap(), owner.parse().unwrap()).expect("run the Slint child");
+        tracing::info!("Scheduled Slint child event loop returned");
     }
 
     fn assert_official_rules(address: SocketAddr) {
