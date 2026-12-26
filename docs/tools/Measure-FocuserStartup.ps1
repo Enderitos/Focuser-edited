@@ -56,7 +56,7 @@ function Measure-Opening([string] $Label) {
                 if (!$details -or $details.SessionId -ne $session -or
                     $details.ExecutablePath -ine $installedExe -or
                     $details.CommandLine -notmatch $ownerPattern) {
-                    throw 'The new process is not the installed owner’s Slint child.'
+                    throw 'Could not verify that the installed owner launched the new Slint child.'
                 }
                 $candidate = $processes[0]
             }
