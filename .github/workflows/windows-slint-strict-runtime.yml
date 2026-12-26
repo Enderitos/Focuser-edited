@@ -2,13 +2,13 @@ name: Build strict Slint runtime test
 
 on:
   push:
-    branches: [codex/slint-strict-runtime]
+    branches: [codex/override-answer-runtime]
 
 permissions:
   contents: read
 
 env:
-  SOURCE_SHA: 89370d21577e45e9b1831f1d78dc289066dbb959
+  SOURCE_SHA: d2be84e20b0386de374bf73391951fbec3e000cc
   RUST_VERSION: 1.100.1
   TARGET: x86_64-pc-windows-msvc
   CARGO_INCREMENTAL: '0'
@@ -86,6 +86,30 @@ jobs:
               }
           } | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 (Join-Path $out.FullName 'manifest.json')
           "attempt=$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
+      - name: Run Windows HWND, Slint lifecycle and IPC regressions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $env:RUNNER_TEMP 'strict-slint-test/focuser-slint-test.exe'
+          $tests = @(
+              'platform::slint_process::tests::websites_window_search_ignores_visible_winit_helper',
+              'platform::slint_websites::tests::open_focuser_routes_using_fresh_eligible_reports',
+              'platform::slint_process::tests::official_http_rules_survive_an_unresponsive_and_terminated_ui'
+          )
+          foreach ($testName in $tests) {
+              $log = Join-Path $env:RUNNER_TEMP ('slint-regression-' + [guid]::NewGuid() + '.log')
+              try {
+                  $arguments = '--exact {0} --logfile "{1}"' -f $testName, $log
+                  $process = Start-Process -FilePath $exe -ArgumentList $arguments -Wait -PassThru
+                  $lines = @(if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log })
+                  $lines | Write-Output
+                  if ($process.ExitCode -ne 0 -or $lines -cnotcontains "ok $testName") {
+                      throw "Windows regression failed: $testName (exit $($process.ExitCode))."
+                  }
+              } finally {
+                  if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
+              }
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         id: upload
         with:

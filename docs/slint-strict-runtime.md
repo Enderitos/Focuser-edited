@@ -1,6 +1,6 @@
 # Run the attested Slint test on Windows x64
 
-The Windows workflow compiles source `fdda47de4d8eede96d3646ba275e3d8faad44939`. You need Git, a current GitHub CLI with `gh attestation verify` (a portable copy is sufficient), and 64-bit Windows PowerShell 5.1. Sign in as the same administrator account whose normal Explorer desktop runs unelevated. Keep the desktop unlocked, the PC on AC power, and Defender real-time protection enabled. Leave your existing Focuser installation and tasks in place. Stop on a Defender detection, policy block, or failed verification.
+The Windows workflow compiles source `d2be84e20b0386de374bf73391951fbec3e000cc`. You need Git, a current GitHub CLI with `gh attestation verify` (a portable copy is sufficient), and 64-bit Windows PowerShell 5.1. Sign in as the same administrator account whose normal Explorer desktop runs unelevated. Keep the desktop unlocked, the PC on AC power, and Defender real-time protection enabled. Leave your existing Focuser installation and tasks in place. Stop on a Defender detection, policy block, or failed verification.
 
 ## 1. Verify as the desktop user
 
@@ -9,8 +9,8 @@ Use the artifact link and trusted workflow SHA, run ID, attempt, artifact ID, ZI
 ```powershell
 $ErrorActionPreference = 'Stop'
 $repo = 'Enderitos/Focuser-edited'
-$ref = 'refs/heads/codex/slint-strict-runtime'
-$source = 'fdda47de4d8eede96d3646ba275e3d8faad44939'
+$ref = 'refs/heads/codex/override-answer-runtime'
+$source = 'd2be84e20b0386de374bf73391951fbec3e000cc'
 $workflow = Read-Host 'Trusted workflow SHA'
 $run = Read-Host 'Run ID'
 $attempt = Read-Host 'Run attempt'
@@ -67,7 +67,7 @@ if ($exeSha -ine $manifest.executable.sha256) { throw 'Executable digest mismatc
 
 # Obtain the wrapper from the verified workflow revision, without line-ending conversion.
 $checkout = Join-Path $scratch 'workflow'
-git clone -q --no-checkout --single-branch --branch codex/slint-strict-runtime "https://github.com/$repo.git" $checkout
+git clone -q --no-checkout --single-branch --branch codex/override-answer-runtime "https://github.com/$repo.git" $checkout
 if ($LASTEXITCODE -ne 0) { throw 'Git clone failed.' }
 git -C $checkout -c core.autocrlf=false checkout -q --detach $workflow
 if ($LASTEXITCODE -ne 0) { throw 'Workflow checkout failed.' }
