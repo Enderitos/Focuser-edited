@@ -10,7 +10,7 @@ import { Theme, Card, Copy, ActionButton, Toggle, TabButton, EmptyState, Button,
 export { Theme }
 import { MindfulUnlock } from "mindful.slint";
 import { TimedProtection } from "protection.slint";
-import { OverrideSettings } from "override-settings.slint";
+import { OverrideAnswerEdit, OverrideSettings } from "override-settings.slint";
 import { SchedulePage, ScheduleCell, ScheduleDay, ScheduleSpan } from "schedule.slint";
 export { ScheduleCell, ScheduleDay, ScheduleSpan }
 import { AllowancesPage, AllowanceRow, SharedAllowanceRow } from "allowances.slint";
@@ -1123,6 +1123,9 @@ export component OverrideDialog inherits Window {
     in property <styled-text> prompt;
     in-out property <string> error;
     in-out property <string> value;
+    out property <length> answer-field-height: answer-input.height;
+    out property <length> answer-wrapped-height: answer-input.wrapped-height;
+    out property <length> answer-row-height: answer-input.row-height;
     callback edited(string);
     callback submit();
     callback dismiss();
@@ -1191,32 +1194,14 @@ export component OverrideDialog inherits Window {
                     }
                     accepted => { root.submit(); }
                 }
-                Rectangle {
+                answer-input := OverrideAnswerEdit {
                     visible: stage == OverrideStage.answer;
-                    height: self.visible ? Theme.control-height : 0px;
-                    border-radius: 6px;
-                    border-width: 1px;
-                    border-color: answer-input.has-focus ? Theme.violet : Theme.border;
-                    background: #1c1c27;
-                    clip: true;
-                    answer-input := TextInput {
-                        x: 10px;
-                        width: parent.width - 20px;
-                        height: parent.height;
-                        vertical-alignment: center;
-                        color: Theme.ink;
-                        text <=> root.value;
-                        accessible-label: "Answer";
-                        key-pressed(event) => {
-                            if (event.modifiers.control && (event.text == "v" || event.text == "V"))
-                                || (event.modifiers.shift && event.text == Key.Insert) {
-                                return accept;
-                            }
-                            return reject;
-                        }
-                        edited => { root.edited(self.text); }
-                        accepted => { root.submit(); }
-                    }
+                    height: self.visible ? self.field-height : 0px;
+                    text <=> root.value;
+                    allow-paste: false;
+                    input-label: "Answer";
+                    edited(value) => { root.edited(value); }
+                    accepted => { root.submit(); }
                 }
                 if root.error != "": Copy {
                     text: root.error;

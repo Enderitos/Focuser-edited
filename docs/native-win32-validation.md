@@ -140,15 +140,17 @@ The final working set was predominantly shareable and image-backed. Private heap
 
 Stage 4B allocation measurements and regression commands are recorded in the [HTTP wire investigation](native-slint-memory-investigation.md#stage-4b-http-allocation-benchmark). The laboratory allocation results do not establish a reduction in live Windows working set.
 
-## Next consolidated personal candidate
+## Consolidated personal candidate and challenge follow-up
 
-The configured Intentional Override answer field has animated wrapping in Slint and classic Win32. Slint reflows as the window width changes. The classic Websites window retains its fixed sizing and uses its native edit control for reflow and scrolling. At larger system font sizes it uses one full row and scrolls if two rows would overlap the next controls. The challenge field keeps its existing no-paste policy.
+Personal live testing of source `eba8a07e272d3ac996d95fd783c8e1487592118d` passed installation without Defender alerts, settings and list retention, native lock retention, official Chrome and Firefox extension connection and blocking, rule updates, reconnection, and Intentional Override and expiry. The operator confirmed that the settings answer field expanded while the actual challenge field stayed on one line and clipped long text.
+
+The challenge follow-up uses the adaptive Slint field and the classic Win32 edit with native wrapping and scrolling. The challenge retains its existing paste restrictions.
 
 Live checks remain pending for the changed candidate. Verify the exact-source strict scheduled-runtime pass with Defender enabled before changing the packaging approval pins. Once a personal installer is approved and verified, use this checklist.
 
 1. In Chrome and Firefox, confirm the unmodified official extension connects. For each browser, check an allowed site and ordinary blocking, update a rule and observe the browser applying it, then restart the browser and verify reconnection and enforcement.
 2. In both browsers, start an Intentional Override for a test site. Verify the correct answer, temporary access, expiry and blocking again. Check that active locks still guard edits.
-3. In Override settings, type a short answer, extend it to two rows, delete text until it collapses, then paste a long single-line answer and navigate beyond the two-row viewport. Resize the Slint window narrower and wider. Confirm focus, caret, text selection and visible characters survive reflow, and try the classic Win32 form if available through the existing fallback. Validate the saved answer with different casing, the same internal spacing, and an incorrect answer.
+3. In the actual Override challenge, type a short answer, extend it to two rows, and scroll through text beyond two rows. Resize narrower and wider, then delete text until the field collapses. Check focus, caret and selection throughout. Confirm paste remains blocked in the challenge and available in Override settings. Validate the saved answer with different casing, the same internal spacing, and an incorrect answer. Repeat in classic Win32 if available.
 4. Keep the UI closed for the settled and ten-minute browsing samples. Record resident working set and private memory with the same counters as the benchmark, then record the resident and Slint child separately with Websites open, and sample the resident again after normal close.
 
 ## Distribution hold

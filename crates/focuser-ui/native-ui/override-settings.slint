@@ -7,10 +7,14 @@ export component OverrideAnswerEdit inherits Rectangle {
     in-out property <string> text <=> input.text;
     in property <string> placeholder-text;
     in property <bool> enabled: true;
+    in property <bool> allow-paste: true;
+    in property <string> input-label: "Correct answer";
+    callback edited(string);
+    callback accepted();
     out property <length> wrapped-height: input.preferred-height;
     out property <length> row-height: sample.preferred-height;
     private property <length> vertical-padding: max(4px, (Theme.control-height - root.row-height) / 2);
-    private property <length> field-height: max(Theme.control-height,
+    out property <length> field-height: max(Theme.control-height,
         min(input.preferred-height, 2 * root.row-height) + 2 * root.vertical-padding);
     animate field-height { duration: 140ms; easing: ease-out; }
 
@@ -32,7 +36,7 @@ export component OverrideAnswerEdit inherits Rectangle {
     }
 
     ContextMenuArea {
-        enabled: root.enabled;
+        enabled: root.enabled && root.allow-paste;
         Menu {
             MenuItem { title: "Undo"; activated => { input.undo(); } }
             MenuItem { title: "Redo"; activated => { input.redo(); } }
@@ -73,7 +77,16 @@ export component OverrideAnswerEdit inherits Rectangle {
                 single-line: true;
                 wrap: char-wrap;
                 page-height: scroll.visible-height;
-                accessible-label: "Correct answer";
+                accessible-label: root.input-label;
+                key-pressed(event) => {
+                    if !root.allow-paste && ((event.modifiers.control && (event.text == "v" || event.text == "V"))
+                        || (event.modifiers.shift && event.text == Key.Insert)) {
+                        return accept;
+                    }
+                    return reject;
+                }
+                edited => { root.edited(self.text); }
+                accepted => { root.accepted(); }
 
                 cursor-position-changed(position) => {
                     if position.y + scroll.content-y < 0px {

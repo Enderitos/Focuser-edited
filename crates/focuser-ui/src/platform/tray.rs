@@ -998,7 +998,7 @@ mod tests {
         #[cfg(not(feature = "native-slint"))]
         super::super::website_settings::register_for_test(instance);
         #[cfg(not(feature = "native-slint"))]
-        super::super::website_override::register(instance).unwrap();
+        super::super::website_override::register_for_test(instance);
         let _icon = TrayIcon::load().unwrap();
         // SAFETY: All messages use scalar parameters and the test owns the window.
         unsafe {

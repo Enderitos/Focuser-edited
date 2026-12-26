@@ -1,4 +1,4 @@
-//! The classic configured-answer edit keeps native wrapping and selection.
+//! The classic Intentional Override answer edit keeps native wrapping and selection.
 use std::time::{Duration, Instant};
 use windows::Win32::{
     Foundation::{HGLOBAL, HWND, LPARAM, LRESULT, RECT, WPARAM},
@@ -26,10 +26,11 @@ pub(super) struct Rows {
     from: i32,
     target: i32,
     started: Instant,
+    max_height: Option<i32>,
 }
 
 impl Rows {
-    pub(super) fn new(control: HWND) -> anyhow::Result<Self> {
+    pub(super) fn new(control: HWND, max_height: Option<i32>) -> anyhow::Result<Self> {
         // SAFETY: The control is owned by this thread; the callback holds no references.
         anyhow::ensure!(
             unsafe { SetWindowSubclass(control, Some(single_line_edit), 1, 0) }.as_bool(),
@@ -40,19 +41,23 @@ impl Rows {
             from: HEIGHT,
             target: HEIGHT,
             started: Instant::now(),
+            max_height,
         })
+    }
+
+    pub(super) fn height(&self) -> i32 {
+        self.height
     }
 
     pub(super) fn update(&mut self, window: HWND, control: HWND) {
         // SAFETY: The native edit returns its current number of visual rows.
         let lines = unsafe { SendMessageW(control, EM_GETLINECOUNT, WPARAM(0), LPARAM(0)) }.0;
-        // The classic window has a fixed row above the next group of buttons.
         let row = line_height(control);
         let two_rows = row * 2 + 6;
-        let target = if lines > 1 && two_rows <= 43 {
+        let target = if lines > 1 && self.max_height.is_none_or(|limit| two_rows <= limit) {
             two_rows.max(HEIGHT)
         } else {
-            // A larger system font keeps one full row and native scrolling.
+            // The fixed settings layout may have room for just one full row.
             (row + 6).max(HEIGHT)
         };
         if self.target == target {

@@ -15,7 +15,7 @@ use windows::{
 
 use crate::AppState;
 
-mod answer;
+use super::override_answer as answer;
 mod policy;
 use policy::{PolicyKind, PolicyWindow};
 
@@ -233,7 +233,7 @@ impl WebsiteWindow {
                     question,
 
                     answer,
-                    answer_rows: answer::Rows::new(answer)?,
+                    answer_rows: answer::Rows::new(answer, Some(43))?,
 
                     override_enabled,
                     status,

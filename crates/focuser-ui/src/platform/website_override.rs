@@ -3,10 +3,10 @@ use focuser_common::types::EntityId;
 use focuser_core::intentional_override::{OverrideReply, OverrideRequest};
 use windows::{
     Win32::{
-        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Controls::EM_SETLIMITTEXT,
+            Controls::{EM_FMTLINES, EM_SETLIMITTEXT},
             Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONTROL, VK_INSERT, VK_SHIFT},
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::*,
@@ -15,11 +15,13 @@ use windows::{
     core::{PCWSTR, w},
 };
 
+use super::override_answer as answer;
 use crate::AppState;
 
 const CLASS: PCWSTR = w!("FocuserNativeOverride");
 const ADVANCE: u32 = WM_APP + 3;
 const CLOSE: u32 = WM_APP + 4;
+const RESIZE: u32 = WM_APP + 40;
 const INPUT_LIMIT: usize = 4096;
 
 enum Stage {
@@ -39,6 +41,8 @@ pub struct OverrideWindow {
     window: HWND,
     label: HWND,
     input: HWND,
+    answer: HWND,
+    answer_rows: answer::Rows,
     button: HWND,
     status: HWND,
     stage: Stage,
@@ -64,6 +68,12 @@ pub fn register(instance: HINSTANCE) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+pub(super) fn register_for_test(instance: HINSTANCE) {
+    static REGISTERED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    REGISTERED.get_or_init(|| register(instance).unwrap());
+}
+
 impl OverrideWindow {
     pub fn open(owner: HWND, sites: &[String]) -> anyhow::Result<Self> {
         // SAFETY: All native controls are created and used on the tray thread.
@@ -73,11 +83,11 @@ impl OverrideWindow {
                 WS_EX_APPWINDOW,
                 CLASS,
                 w!("Focuser · Intentional Override"),
-                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 570,
-                325,
+                350,
                 owner,
                 None,
                 instance,
@@ -118,6 +128,24 @@ impl OverrideWindow {
                     522,
                     100,
                 )?;
+                let answer = child(
+                    w!("EDIT"),
+                    WS_EX_CLIENTEDGE,
+                    WS_TABSTOP | WS_VSCROLL | WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL) as u32),
+                    159,
+                    answer::HEIGHT,
+                    522,
+                    answer::ID as i32,
+                )?;
+                let _ = ShowWindow(answer, SW_HIDE);
+                // A zero limit uses the native multiline maximum. Soft wraps stay out of the answer.
+                SendMessageW(answer, EM_SETLIMITTEXT, WPARAM(0), LPARAM(0));
+                SendMessageW(answer, EM_FMTLINES, WPARAM(0), LPARAM(0));
+                let answer_rows = answer::Rows::new(answer, None)?;
+                anyhow::ensure!(
+                    SetWindowSubclass(answer, Some(block_answer_paste), 1, 0).as_bool(),
+                    "could not secure the Intentional Override answer field"
+                );
                 let button = child(
                     w!("BUTTON"),
                     WINDOW_EX_STYLE::default(),
@@ -141,6 +169,8 @@ impl OverrideWindow {
                     window,
                     label,
                     input,
+                    answer,
+                    answer_rows,
                     button,
                     status,
                     stage: Stage::Site,
@@ -174,7 +204,7 @@ impl OverrideWindow {
         // SAFETY: The window and input are owned by the tray thread.
         super::tray::activate_window(self.window);
         unsafe {
-            let _ = SetFocus(self.input);
+            let _ = SetFocus(self.active_input());
         }
     }
 
@@ -186,6 +216,20 @@ impl OverrideWindow {
             match message.message {
                 CLOSE => {
                     self.close();
+                    return true;
+                }
+                RESIZE => {
+                    self.layout();
+                    self.answer_rows.update(self.window, self.answer);
+                    return true;
+                }
+                answer::LAYOUT => {
+                    self.answer_rows.update(self.window, self.answer);
+                    return true;
+                }
+                WM_TIMER if message.wParam.0 == answer::TIMER => {
+                    self.answer_rows.tick(self.window, self.answer);
+                    self.layout_actions();
                     return true;
                 }
                 ADVANCE => {
@@ -203,10 +247,7 @@ impl OverrideWindow {
     }
 
     fn advance(&mut self, state: &AppState) {
-        let mut buffer = [0; INPUT_LIMIT + 1];
-        // SAFETY: Win32 writes at most the length of the supplied buffer.
-        let length = unsafe { GetWindowTextW(self.input, &mut buffer) } as usize;
-        let value = String::from_utf16_lossy(&buffer[..length]);
+        let value = read_text(self.active_input());
         let url = match &self.stage {
             Stage::Site => {
                 let site = value.trim();
@@ -236,36 +277,24 @@ impl OverrideWindow {
                 list_name,
                 question,
             }) => {
+                self.stage = Stage::Answer {
+                    url: url.clone(),
+                    list_id,
+                };
                 self.display(
                     &format!("{url} · {list_name}\r\n\r\n{question}"),
                     "Continue",
                 );
-                // SAFETY: The input is owned by this thread. The subclass is removed
-                // before the field is reused for the duration.
-                if !unsafe { SetWindowSubclass(self.input, Some(block_answer_paste), 1, 0) }
-                    .as_bool()
-                {
-                    set_text(self.status, "Could not secure the answer field.");
-                    self.stage = Stage::Site;
-                    return;
-                }
-                self.stage = Stage::Answer { url, list_id };
             }
             Some(OverrideReply::Verified { ticket }) => {
                 if let Stage::Answer { list_id, .. } = self.stage {
-                    // SAFETY: The subclass belongs to this input on the current thread.
-                    unsafe {
-                        let _ = RemoveWindowSubclass(self.input, Some(block_answer_paste), 1);
-                    }
-                    self.display(
-                        &format!("{url}\r\n\r\nEnter the duration in minutes."),
-                        "Start override",
-                    );
+                    let prompt = format!("{url}\r\n\r\nEnter the duration in minutes.");
                     self.stage = Stage::Duration {
                         url,
                         list_id,
                         ticket,
                     };
+                    self.display(&prompt, "Start override");
                 }
             }
             Some(OverrideReply::Granted) => {
@@ -279,10 +308,6 @@ impl OverrideWindow {
                 set_text(self.status, "Enter a positive whole number of minutes.")
             }
             Some(OverrideReply::Unavailable | OverrideReply::AlreadyActive { .. }) => {
-                // SAFETY: Removing a subclass that is not installed is harmless.
-                unsafe {
-                    let _ = RemoveWindowSubclass(self.input, Some(block_answer_paste), 1);
-                }
                 self.stage = Stage::Site;
                 self.display(
                     "Enter the blocked website or full address.",
@@ -301,15 +326,59 @@ impl OverrideWindow {
         self.window = HWND::default();
     }
 
+    fn active_input(&self) -> HWND {
+        if matches!(self.stage, Stage::Answer { .. }) {
+            self.answer
+        } else {
+            self.input
+        }
+    }
+
+    fn client_width(&self) -> i32 {
+        let mut rect = RECT::default();
+        // SAFETY: The dialog and rectangle are live on the current thread.
+        let _ = unsafe { GetClientRect(self.window, &mut rect) };
+        (rect.right - 32).max(1)
+    }
+
+    fn layout(&self) {
+        let width = self.client_width();
+        // SAFETY: Resize existing controls on their owning thread without moving focus.
+        unsafe {
+            let _ = MoveWindow(self.label, 16, 16, width, 140, true);
+            let _ = MoveWindow(self.input, 16, 159, width, 25, true);
+            let _ = MoveWindow(self.answer, 16, 159, width, self.answer_rows.height(), true);
+        }
+        self.layout_actions();
+    }
+
+    fn layout_actions(&self) {
+        let extra = if matches!(self.stage, Stage::Answer { .. }) {
+            self.answer_rows.height() - answer::HEIGHT
+        } else {
+            0
+        };
+        // SAFETY: These child controls belong to this dialog and thread.
+        unsafe {
+            let _ = MoveWindow(self.button, 16, 194 + extra, 170, 30, true);
+            let _ = MoveWindow(self.status, 16, 233 + extra, self.client_width(), 42, true);
+        }
+    }
+
     fn display(&self, prompt: &str, button: &str) {
         set_text(self.label, prompt);
         set_text(self.input, "");
+        set_text(self.answer, "");
         set_text(self.button, button);
         set_text(self.status, "");
+        let answering = matches!(self.stage, Stage::Answer { .. });
         // SAFETY: The handles belong to the GUI thread.
         unsafe {
-            let _ = SetFocus(self.input);
+            let _ = ShowWindow(self.input, if answering { SW_HIDE } else { SW_SHOW });
+            let _ = ShowWindow(self.answer, if answering { SW_SHOW } else { SW_HIDE });
+            let _ = SetFocus(self.active_input());
         }
+        self.layout_actions();
     }
 }
 
@@ -343,6 +412,15 @@ unsafe extern "system" fn block_answer_paste(
     unsafe { DefSubclassProc(control, message, wparam, lparam) }
 }
 
+fn read_text(window: HWND) -> String {
+    // SAFETY: The edit belongs to this thread and cannot change between these calls.
+    unsafe {
+        let mut buffer = vec![0; GetWindowTextLengthW(window) as usize + 1];
+        let length = GetWindowTextW(window, &mut buffer) as usize;
+        String::from_utf16_lossy(&buffer[..length])
+    }
+}
+
 fn set_text(window: HWND, text: &str) {
     let wide: Vec<_> = text.encode_utf16().chain([0]).collect();
     // SAFETY: The string is terminated and remains live for the call.
@@ -357,6 +435,17 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     let next = match message {
         WM_CLOSE => CLOSE,
+        WM_SIZE => RESIZE,
+        WM_GETMINMAXINFO => {
+            // SAFETY: This message supplies a writable MINMAXINFO for the duration of the call.
+            let limits = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+            limits.ptMinTrackSize.x = limits.ptMinTrackSize.x.max(390);
+            limits.ptMinTrackSize.y = limits.ptMinTrackSize.y.max(350);
+            return LRESULT(0);
+        }
+        WM_COMMAND if wparam.0 & 0xffff == answer::ID && wparam.0 >> 16 == EN_CHANGE as usize => {
+            answer::LAYOUT
+        }
         WM_COMMAND if wparam.0 & 0xffff == IDOK.0 as usize => ADVANCE,
         WM_COMMAND if wparam.0 & 0xffff == IDCANCEL.0 as usize => CLOSE,
         _ => {
@@ -367,4 +456,96 @@ unsafe extern "system" fn window_proc(
     // SAFETY: Post the action so the Rust state is accessed only in the outer message loop.
     let _ = unsafe { PostMessageW(window, next, WPARAM(0), LPARAM(0)) };
     LRESULT(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use focuser_common::types::{BlockList, IntentionalOverride, WebsiteRule};
+    use focuser_core::{BlockEngine, Database};
+    use windows::Win32::UI::{
+        Controls::{EM_GETFIRSTVISIBLELINE, EM_GETLINECOUNT, EM_GETSEL, EM_SCROLLCARET, EM_SETSEL},
+        Input::KeyboardAndMouse::GetFocus,
+    };
+
+    #[test]
+    fn native_challenge_wraps_and_submits_exactly_what_was_typed() {
+        let db = Database::open_in_memory().unwrap();
+        let expected = "Planned research with an exact answer and interior spaces. ".repeat(9);
+        let expected = expected.trim_end();
+        let mut list = BlockList::new("Focus");
+        list.websites.push(WebsiteRule::domain("example.test"));
+        list.intentional_override = Some(IntentionalOverride {
+            enabled: true,
+            question: "Read the prompt".into(),
+            answer_hash: IntentionalOverride::hash_answer(expected).unwrap(),
+        });
+        db.create_block_list(&list).unwrap();
+        let state = AppState::new_headless(BlockEngine::new(db).unwrap());
+        state.note_website_block("example.test");
+        let instance = HINSTANCE(unsafe { GetModuleHandleW(None) }.unwrap().0);
+        register_for_test(instance);
+        let mut dialog = OverrideWindow::open(HWND::default(), &[]).unwrap();
+        set_text(dialog.input, "example.test/watch");
+        dialog.advance(&state);
+        assert!(matches!(dialog.stage, Stage::Answer { .. }));
+        let edit = dialog.active_input();
+        let send = |msg, wparam, lparam| unsafe {
+            SendMessageW(edit, msg, WPARAM(wparam), LPARAM(lparam)).0
+        };
+        let settle = |dialog: &mut OverrideWindow| {
+            dialog.answer_rows.update(dialog.window, edit);
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            dialog.answer_rows.tick(dialog.window, edit);
+            dialog.layout_actions();
+            dialog.answer_rows.height()
+        };
+        let one_row = settle(&mut dialog);
+        let typed = expected.to_ascii_uppercase();
+        set_text(edit, &typed);
+        assert!(send(EM_GETLINECOUNT, 0, 0) > 2);
+        assert!(settle(&mut dialog) > one_row);
+        assert_eq!(read_text(edit), typed);
+        send(EM_SETSEL, typed.len(), typed.len() as isize);
+        send(EM_SCROLLCARET, 0, 0);
+        assert!(send(EM_GETFIRSTVISIBLELINE, 0, 0) > 0);
+        send(EM_SETSEL, 1, 6);
+        let selection = send(EM_GETSEL, 0, 0);
+        let hwnd = dialog.window;
+        let resize = |width| unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                width,
+                350,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+            .unwrap();
+        };
+        resize(6000);
+        dialog.layout();
+        assert_eq!(send(EM_GETLINECOUNT, 0, 0), 1);
+        assert_eq!(settle(&mut dialog), one_row);
+        assert_eq!(send(EM_GETSEL, 0, 0), selection);
+        assert_eq!(unsafe { GetFocus() }, edit);
+        assert_eq!(read_text(edit), typed);
+        resize(570);
+        dialog.layout();
+        assert!(settle(&mut dialog) > one_row);
+
+        send(WM_CHAR, 13, 0);
+        assert_eq!(read_text(edit), typed);
+        set_text(edit, "Wrong");
+        assert_eq!(settle(&mut dialog), one_row);
+        dialog.advance(&state);
+        assert!(matches!(dialog.stage, Stage::Answer { .. }));
+        assert!(read_text(dialog.status).contains("does not match"));
+        set_text(edit, &typed);
+        dialog.advance(&state);
+        assert!(matches!(dialog.stage, Stage::Duration { .. }));
+        assert_eq!(dialog.active_input(), dialog.input);
+        dialog.close();
+    }
 }

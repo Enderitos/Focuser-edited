@@ -237,10 +237,13 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let mut list = BlockList::new("Focus");
         list.websites.push(WebsiteRule::domain("example.test"));
+        let correct_answer =
+            "Planned research with an exact answer and interior spaces. ".repeat(6);
+        let correct_answer = correct_answer.trim_end();
         list.intentional_override = Some(IntentionalOverride {
             enabled: true,
             question: "Read the prompt".into(),
-            answer_hash: IntentionalOverride::hash_answer("Planned research").unwrap(),
+            answer_hash: IntentionalOverride::hash_answer(correct_answer).unwrap(),
         });
         db.create_block_list(&list).unwrap();
 
@@ -282,8 +285,32 @@ mod tests {
                 WindowEvent::KeyReleased { text }
             });
         };
+        let settle = || {
+            let _ = view.get_answer_field_height();
+            std::thread::sleep(std::time::Duration::from_millis(160));
+            slint::platform::update_timers_and_animations();
+            view.get_answer_field_height()
+        };
+        let one_row = settle();
+        let row = view.get_answer_row_height();
+        let typed = correct_answer.to_uppercase();
+        key(typed.as_str().into(), true);
+        assert_eq!(view.get_value(), typed.as_str());
+        assert!(view.get_answer_wrapped_height() > 2.0 * row);
+        assert!((settle() - one_row - row).abs() < 1.0);
+        surface.set_size(slint::PhysicalSize::new(5000, height));
+        assert_eq!(settle(), one_row);
+        key(Key::Backspace.into(), true);
+        assert_eq!(view.get_value(), &typed[..typed.len() - 1]);
+        surface.set_size(slint::PhysicalSize::new(width, height));
+        assert!((settle() - one_row - row).abs() < 1.0);
+        key(Key::Control.into(), true);
+        key("a".into(), true);
+        key("a".into(), false);
+        key(Key::Control.into(), false);
         key("a".into(), true);
         assert_eq!(view.get_value(), "a");
+        assert_eq!(settle(), one_row);
         key(Key::Control.into(), true);
         key("v".into(), true);
         key("v".into(), false);
@@ -309,8 +336,8 @@ mod tests {
         assert!(view.get_error().contains("does not match"));
         assert!(view.window().is_visible());
 
-        view.set_value("Planned research".into());
-        view.invoke_submit();
+        key(typed.as_str().into(), true);
+        key(Key::Return.into(), true);
         assert_eq!(view.get_stage(), OverrideStage::Duration);
         assert!(matches!(
             state
@@ -332,7 +359,7 @@ mod tests {
                 .website_override(OverrideRequest::answer(
                     "https://example.test/watch".into(),
                     list.id,
-                    "Planned research".into(),
+                    correct_answer.into(),
                 ))
                 .unwrap(),
             OverrideReply::Verified { .. }
@@ -343,7 +370,7 @@ mod tests {
         assert!(view.get_error().contains("no eligible override"));
         assert!(view.window().is_visible());
 
-        for value in ["example.test/watch", "Planned research", "5"] {
+        for value in ["example.test/watch", correct_answer, "5"] {
             view.set_value(value.into());
             view.invoke_submit();
         }
