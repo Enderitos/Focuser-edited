@@ -323,10 +323,6 @@ mod tests {
     }
 
     impl Platform for Offscreen {
-        fn clipboard_text(&self, _: slint::platform::Clipboard) -> Option<String> {
-            TEST_CLIPBOARD.with(|text| text.borrow().clone())
-        }
-
         fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
             Some(Box::new(self.clone()))
         }
@@ -339,6 +335,20 @@ mod tests {
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
             Ok(MinimalSoftwareWindow::new(Default::default()))
         }
+    }
+
+    struct AnswerPlatform;
+
+    impl Platform for AnswerPlatform {
+        fn clipboard_text(&self, _: slint::platform::Clipboard) -> Option<String> {
+            TEST_CLIPBOARD.with(|text| text.borrow().clone())
+        }
+
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            Ok(MinimalSoftwareWindow::new(Default::default()))
+        }
+        // This fixture dispatches events directly and does not claim Slint's
+        // process-wide event-loop proxy used by the close/reopen test.
     }
 
     slint::slint! {
@@ -358,8 +368,7 @@ mod tests {
 
     #[test]
     fn configured_answer_wraps_and_keeps_the_same_keyboard_input() {
-        let (events, _loop_events) = mpsc::channel();
-        slint::platform::set_platform(Box::new(Offscreen(events))).unwrap();
+        slint::platform::set_platform(Box::new(AnswerPlatform)).unwrap();
         let view = AnswerFixture::new().unwrap();
         view.show().unwrap();
         view.invoke_focus_answer();
