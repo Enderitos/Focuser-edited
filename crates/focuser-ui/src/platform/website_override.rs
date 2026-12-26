@@ -21,7 +21,9 @@ use crate::AppState;
 const CLASS: PCWSTR = w!("FocuserNativeOverride");
 const ADVANCE: u32 = WM_APP + 3;
 const CLOSE: u32 = WM_APP + 4;
-const RESIZE: u32 = WM_APP + 40;
+const INPUT_ID: i32 = 100;
+const LABEL_ID: i32 = 101;
+const STATUS_ID: i32 = 102;
 const INPUT_LIMIT: usize = 4096;
 
 enum Stage {
@@ -117,7 +119,7 @@ impl OverrideWindow {
                     16,
                     140,
                     522,
-                    0,
+                    LABEL_ID,
                 )?;
                 let input = child(
                     w!("EDIT"),
@@ -126,7 +128,7 @@ impl OverrideWindow {
                     159,
                     25,
                     522,
-                    100,
+                    INPUT_ID,
                 )?;
                 let answer = child(
                     w!("EDIT"),
@@ -162,7 +164,7 @@ impl OverrideWindow {
                     233,
                     42,
                     522,
-                    0,
+                    STATUS_ID,
                 )?;
                 SendMessageW(input, EM_SETLIMITTEXT, WPARAM(INPUT_LIMIT), LPARAM(0));
                 let dialog = Self {
@@ -216,11 +218,6 @@ impl OverrideWindow {
             match message.message {
                 CLOSE => {
                     self.close();
-                    return true;
-                }
-                RESIZE => {
-                    self.layout();
-                    self.answer_rows.update(self.window, self.answer);
                     return true;
                 }
                 answer::LAYOUT => {
@@ -334,24 +331,6 @@ impl OverrideWindow {
         }
     }
 
-    fn client_width(&self) -> i32 {
-        let mut rect = RECT::default();
-        // SAFETY: The dialog and rectangle are live on the current thread.
-        let _ = unsafe { GetClientRect(self.window, &mut rect) };
-        (rect.right - 32).max(1)
-    }
-
-    fn layout(&self) {
-        let width = self.client_width();
-        // SAFETY: Resize existing controls on their owning thread without moving focus.
-        unsafe {
-            let _ = MoveWindow(self.label, 16, 16, width, 140, true);
-            let _ = MoveWindow(self.input, 16, 159, width, 25, true);
-            let _ = MoveWindow(self.answer, 16, 159, width, self.answer_rows.height(), true);
-        }
-        self.layout_actions();
-    }
-
     fn layout_actions(&self) {
         let extra = if matches!(self.stage, Stage::Answer { .. }) {
             self.answer_rows.height() - answer::HEIGHT
@@ -361,7 +340,14 @@ impl OverrideWindow {
         // SAFETY: These child controls belong to this dialog and thread.
         unsafe {
             let _ = MoveWindow(self.button, 16, 194 + extra, 170, 30, true);
-            let _ = MoveWindow(self.status, 16, 233 + extra, self.client_width(), 42, true);
+            let _ = MoveWindow(
+                self.status,
+                16,
+                233 + extra,
+                client_width(self.window),
+                42,
+                true,
+            );
         }
     }
 
@@ -412,6 +398,37 @@ unsafe extern "system" fn block_answer_paste(
     unsafe { DefSubclassProc(control, message, wparam, lparam) }
 }
 
+fn client_width(window: HWND) -> i32 {
+    let mut rect = RECT::default();
+    // SAFETY: The dialog and rectangle are live on the current thread.
+    let _ = unsafe { GetClientRect(window, &mut rect) };
+    (rect.right - 32).max(1)
+}
+
+fn resize_fields(window: HWND) {
+    let width = client_width(window);
+    // SAFETY: Resize only existing children of this dialog on their owning thread.
+    unsafe {
+        for id in [LABEL_ID, INPUT_ID, answer::ID as i32, STATUS_ID] {
+            let Ok(control) = GetDlgItem(window, id) else {
+                continue;
+            };
+            let mut rect = RECT::default();
+            if GetWindowRect(control, &mut rect).is_ok() {
+                let _ = SetWindowPos(
+                    control,
+                    None,
+                    0,
+                    0,
+                    width,
+                    rect.bottom - rect.top,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+}
+
 fn read_text(window: HWND) -> String {
     // SAFETY: The edit belongs to this thread and cannot change between these calls.
     unsafe {
@@ -435,7 +452,13 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     let next = match message {
         WM_CLOSE => CLOSE,
-        WM_SIZE => RESIZE,
+        WM_SIZE if wparam.0 != SIZE_MINIMIZED as usize => {
+            // In a native resize loop, posted messages can be dispatched before
+            // the outer tray loop resumes. Apply width here and settle rows on exit.
+            resize_fields(window);
+            return LRESULT(0);
+        }
+        WM_EXITSIZEMOVE => answer::LAYOUT,
         WM_GETMINMAXINFO => {
             // SAFETY: This message supplies a writable MINMAXINFO for the duration of the call.
             let limits = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
@@ -509,8 +532,8 @@ mod tests {
         send(EM_SETSEL, typed.len(), typed.len() as isize);
         send(EM_SCROLLCARET, 0, 0);
         assert!(send(EM_GETFIRSTVISIBLELINE, 0, 0) > 0);
-        send(EM_SETSEL, 1, 6);
-        let selection = send(EM_GETSEL, 0, 0);
+        let medium =
+            "An answer long enough to wrap at a narrow width and fit again in a wider window.";
         let hwnd = dialog.window;
         let resize = |width| unsafe {
             SetWindowPos(
@@ -524,19 +547,22 @@ mod tests {
             )
             .unwrap();
         };
-        resize(6000);
-        dialog.layout();
+        resize(390);
+        set_text(edit, medium);
+        assert!(settle(&mut dialog) > one_row);
+        send(EM_SETSEL, 1, 6);
+        let selection = send(EM_GETSEL, 0, 0);
+        resize(1000);
         assert_eq!(send(EM_GETLINECOUNT, 0, 0), 1);
         assert_eq!(settle(&mut dialog), one_row);
         assert_eq!(send(EM_GETSEL, 0, 0), selection);
         assert_eq!(unsafe { GetFocus() }, edit);
-        assert_eq!(read_text(edit), typed);
-        resize(570);
-        dialog.layout();
+        assert_eq!(read_text(edit), medium);
+        resize(390);
         assert!(settle(&mut dialog) > one_row);
 
         send(WM_CHAR, 13, 0);
-        assert_eq!(read_text(edit), typed);
+        assert_eq!(read_text(edit), medium);
         set_text(edit, "Wrong");
         assert_eq!(settle(&mut dialog), one_row);
         dialog.advance(&state);
