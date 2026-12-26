@@ -1,8 +1,12 @@
 //! Commands shared by the Slint client and the resident enforcement owner.
 use super::{slint_process::Client, tray};
 use crate::{AppState, autostart, sound};
+use chrono::NaiveDate;
 use focuser_app::{Command, CommandResult};
-use focuser_common::types::{BlockList, EntityId, ExceptionRule, WebsiteRule};
+use focuser_common::{
+    pomodoro::PomodoroStatus,
+    types::{BlockList, EntityId, ExceptionRule, UsageStat, WebsiteRule},
+};
 use focuser_core::intentional_override::{OverrideReply, OverrideRequest};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 #[cfg(test)]
@@ -15,7 +19,15 @@ pub(super) enum Request {
     OverrideSites {
         from_extension: bool,
     },
-    OverrideGrants,
+    DashboardOverview {
+        date: NaiveDate,
+    },
+    DashboardLive,
+    DashboardStatistics {
+        from: NaiveDate,
+        to: NaiveDate,
+        known: Option<(i64, u64)>,
+    },
     ListSnapshot {
         selected: Option<EntityId>,
         include_rules: bool,
@@ -162,6 +174,28 @@ pub(super) struct ListSnapshot {
 }
 
 #[derive(Serialize, Deserialize)]
+pub(super) struct DashboardOverview {
+    pub lists: Vec<(EntityId, String)>,
+    pub enabled: usize,
+    pub rules: usize,
+    pub locks: usize,
+    pub next_unlock_secs: Option<u64>,
+    pub attempts: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct DashboardLive {
+    pub grants: Result<Vec<(String, i64)>, String>,
+    pub focus: Result<Option<PomodoroStatus>, String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct DashboardStatistics {
+    pub revision: (i64, u64),
+    pub rows: Option<Vec<UsageStat>>,
+}
+
+#[derive(Serialize, Deserialize)]
 pub(super) struct SettingsStatus {
     pub locked: bool,
     pub startup_locked: bool,
@@ -178,6 +212,16 @@ pub(super) enum Backend {
     Local(Arc<AppState>),
 }
 
+#[cfg(test)]
+thread_local! {
+    static DASHBOARD_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn take_dashboard_requests() -> usize {
+    DASHBOARD_REQUESTS.with(|count| count.replace(0))
+}
+
 impl Backend {
     #[cfg(test)]
     pub(super) fn local(state: Arc<AppState>) -> Arc<Self> {
@@ -188,7 +232,17 @@ impl Backend {
         let reply = match self {
             Self::Child(client) => client.call(request),
             #[cfg(test)]
-            Self::Local(state) => dispatch(state, request),
+            Self::Local(state) => {
+                if matches!(
+                    &request,
+                    Request::DashboardOverview { .. }
+                        | Request::DashboardLive
+                        | Request::DashboardStatistics { .. }
+                ) {
+                    DASHBOARD_REQUESTS.with(|count| count.set(count.get() + 1));
+                }
+                dispatch(state, request)
+            }
         }?;
         serde_json::from_value(reply).map_err(|error| error.to_string())
     }
@@ -258,17 +312,69 @@ pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
             .map_err(|error| error.to_string())?;
             reply(sites.unwrap_or_default())
         }
-        Request::OverrideGrants => {
+        Request::DashboardOverview { date } => {
+            let engine = state.engine.lock().map_err(|_| "engine lock poisoned")?;
+            let mut overview = DashboardOverview {
+                lists: Vec::with_capacity(engine.block_lists().len()),
+                enabled: 0,
+                rules: 0,
+                locks: 0,
+                next_unlock_secs: None,
+                attempts: engine
+                    .db()
+                    .get_total_blocked_on(date)
+                    .map_err(|e| e.to_string())?,
+            };
+            for list in engine.block_lists() {
+                overview.lists.push((list.id, list.name.clone()));
+                if list.enabled {
+                    overview.enabled += 1;
+                    overview.rules += list.websites.len() + list.applications.len();
+                }
+                if list.enabled
+                    && let Some(protection) = list.effective_protection()
+                {
+                    overview.locks += 1;
+                    if let Some(seconds) = protection.remaining_seconds() {
+                        overview.next_unlock_secs = Some(
+                            overview
+                                .next_unlock_secs
+                                .map_or(seconds, |soonest| soonest.min(seconds)),
+                        );
+                    }
+                }
+            }
+            drop(engine);
+            reply(overview)
+        }
+        Request::DashboardLive => {
             let engine = state.engine.lock().map_err(|_| "engine lock poisoned")?;
             let grants = engine
                 .active_website_overrides(chrono::Local::now())
-                .map_err(|error| error.to_string())?;
-            let grants: Vec<_> = grants
-                .into_iter()
-                .map(|grant| (grant.hostname, grant.expires_at_ms))
-                .collect();
+                .map(|grants| {
+                    grants
+                        .into_iter()
+                        .map(|grant| (grant.hostname, grant.expires_at_ms))
+                        .collect()
+                })
+                .map_err(|error| error.to_string());
+            let focus = focuser_core::pomodoro::build_status(engine.db())
+                .map_err(|error| error.to_string());
             drop(engine);
-            reply(grants)
+            reply(DashboardLive { grants, focus })
+        }
+        Request::DashboardStatistics { from, to, known } => {
+            // This private request has the dashboard's maximum supported range.
+            if !(0..90).contains(&(to - from).num_days()) {
+                return Err("Invalid dashboard statistics range.".into());
+            }
+            let engine = state.engine.lock().map_err(|_| "engine lock poisoned")?;
+            let (revision, rows) = engine
+                .db()
+                .get_stats_if_changed(from, to, known)
+                .map_err(|error| error.to_string())?;
+            drop(engine);
+            reply(DashboardStatistics { revision, rows })
         }
         Request::ListSnapshot {
             selected,
@@ -370,7 +476,6 @@ fn allowed(command: &Command) -> bool {
         | Command::AddException { .. }
         | Command::RemoveException { .. }
         | Command::UpdateSchedule { .. }
-        | Command::GetStats { .. }
         | Command::ClearStatistics
         | Command::GetStatsRetention
         | Command::SetStatsRetention { .. }
@@ -382,7 +487,6 @@ fn allowed(command: &Command) -> bool {
         | Command::RelockScheduledProtection { .. }
         | Command::ConfigureSharedAllowance { .. }
         | Command::GetSharedAllowanceStatus
-        | Command::GetProtectionStatus
         | Command::RequestUnlockChallenge { .. }
         | Command::AuthorizeProtectionUnlock { .. }
         | Command::ConfirmProtectionUnlock { .. }

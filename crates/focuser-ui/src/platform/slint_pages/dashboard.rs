@@ -1,16 +1,18 @@
 //! Dashboard snapshots and adapters for the existing statistics and focus commands.
 use super::{labels, model};
 use crate::platform::{
-    slint_backend::{Backend, Request, execute},
+    slint_backend::{
+        Backend, DashboardLive, DashboardOverview, DashboardStatistics, Request, execute,
+    },
     slint_websites::{ChartDay, ChartLine, DashboardRank, DashboardStat, WebsitesWindow},
 };
 use chrono::{Days, Local, NaiveDate};
-use focuser_app::{Command, CommandResult};
+use focuser_app::Command;
 use focuser_common::{
     pomodoro::{PomodoroConfig, PomodoroPhase, presets},
-    types::{BlockList, EntityId, UsageStat},
+    types::{EntityId, UsageStat},
 };
-use slint::Color;
+use slint::{Color, Model, ModelRc, VecModel};
 use std::{collections::BTreeMap, fmt::Write};
 
 const RANGE_DAYS: [u64; 4] = [1, 7, 30, 90];
@@ -22,6 +24,7 @@ const TOP_LIMIT: usize = 10;
 #[derive(Default)]
 pub(super) struct Dashboard {
     stats: Option<Statistics>,
+    chart: Option<(i32, slint::SharedString)>,
     focus_lists: Vec<(EntityId, String)>,
     selected_list: Option<EntityId>,
 }
@@ -64,59 +67,54 @@ impl Dashboard {
         view: &WebsitesWindow,
         state: &Backend,
     ) -> anyhow::Result<()> {
-        let CommandResult::BlockLists(lists) = execute(state, Command::ListBlockLists)? else {
-            anyhow::bail!("Unexpected block list response.");
-        };
-        let CommandResult::ProtectionStatus(locks) = execute(state, Command::GetProtectionStatus)?
-        else {
-            anyhow::bail!("Unexpected protection response.");
-        };
-        let from = Local::now().date_naive();
-        let CommandResult::Stats(rows) = execute(state, Command::GetStats { from, to: from })?
-        else {
-            anyhow::bail!("Unexpected statistics response.");
-        };
-        let enabled = lists.iter().filter(|list| list.enabled).count();
-        let rules = lists
-            .iter()
-            .filter(|list| list.enabled)
-            .map(|list| list.websites.len() + list.applications.len())
-            .sum::<usize>();
-        let soonest = locks.iter().filter_map(|lock| lock.remaining_seconds).min();
-        let lock_hint = match soonest {
+        let DashboardOverview {
+            lists,
+            enabled,
+            rules,
+            locks,
+            next_unlock_secs,
+            attempts,
+        } = state
+            .call(Request::DashboardOverview {
+                date: Local::now().date_naive(),
+            })
+            .map_err(anyhow::Error::msg)?;
+        let lock_hint = match next_unlock_secs {
             Some(seconds) => format!("Next unlock in {}", duration(seconds)),
-            None if !locks.is_empty() => "Until unlocked".to_string(),
+            None if locks > 0 => "Until unlocked".to_string(),
             None => "No lists locked".to_string(),
         };
 
-        let attempts = rows.iter().map(|row| row.blocked_attempts).sum::<u64>();
-        view.set_overview_stats(model(vec![
-            stat(
-                "Blocked today",
-                attempts,
-                if attempts == 0 {
-                    "No attempts recorded yet"
-                } else {
-                    "Attempts across sites and apps"
-                },
-            ),
-            stat("Lists enabled", format!("{enabled} / {}", lists.len()), ""),
-            stat("Rules in force", rules, "Website and application rules"),
-            stat("Protected", locks.len(), &lock_hint),
-        ]));
+        publish_rows(
+            view.get_overview_stats(),
+            |rows| view.set_overview_stats(rows),
+            vec![
+                stat(
+                    "Blocked today",
+                    attempts,
+                    if attempts == 0 {
+                        "No attempts recorded yet"
+                    } else {
+                        "Attempts across sites and apps"
+                    },
+                ),
+                stat("Lists enabled", format!("{enabled} / {}", lists.len()), ""),
+                stat("Rules in force", rules, "Website and application rules"),
+                stat("Protected", locks, &lock_hint),
+            ],
+        );
         view.set_dashboard_enabled_share(if lists.is_empty() {
             0.0
         } else {
             enabled as f32 / lists.len() as f32
         });
         view.set_dashboard_has_lists(!lists.is_empty());
-        view.set_dashboard_has_locks(!locks.is_empty());
+        view.set_dashboard_has_locks(locks != 0);
         self.publish_focus_lists(view, lists);
         Ok(())
     }
 
-    fn publish_focus_lists(&mut self, view: &WebsitesWindow, lists: Vec<BlockList>) {
-        let next: Vec<_> = lists.into_iter().map(|list| (list.id, list.name)).collect();
+    fn publish_focus_lists(&mut self, view: &WebsitesWindow, next: Vec<(EntityId, String)>) {
         if self.focus_lists == next {
             return;
         }
@@ -143,7 +141,14 @@ impl Dashboard {
 
     pub(super) fn live(view: &WebsitesWindow, state: &Backend) {
         let now = Local::now();
-        let grants: Result<Vec<(String, i64)>, _> = state.call(Request::OverrideGrants);
+        let live: Result<DashboardLive, _> = state.call(Request::DashboardLive);
+        let DashboardLive { grants, focus } = match live {
+            Ok(live) => live,
+            Err(error) => DashboardLive {
+                grants: Err(error.clone()),
+                focus: Err(error),
+            },
+        };
         let grants = match grants {
             Ok(grants) => grants,
             Err(error) => {
@@ -185,8 +190,8 @@ impl Dashboard {
         view.set_dashboard_override_host(host.into());
         view.set_dashboard_override_time(remaining.into());
 
-        match execute(state, Command::PomodoroStatus) {
-            Ok(CommandResult::PomodoroStatus(status)) => {
+        match focus {
+            Ok(status) => {
                 view.set_dashboard_focus_available(true);
                 view.set_dashboard_focus_running(status.is_some());
                 if let Some(status) = status {
@@ -222,7 +227,6 @@ impl Dashboard {
                 view.set_dashboard_focus_available(false);
                 tracing::warn!(%error, "Could not read focus session for Dashboard");
             }
-            _ => view.set_dashboard_focus_available(false),
         }
     }
 
@@ -313,24 +317,34 @@ impl Dashboard {
         let to = Local::now().date_naive();
         let span = RANGE_DAYS[view.get_dashboard_range().clamp(0, 3) as usize];
         let from = to - Days::new(span - 1);
-        let CommandResult::Stats(rows) = execute(state, Command::GetStats { from, to })? else {
-            anyhow::bail!("Unexpected statistics response.");
-        };
-        if self
+        let known = self
             .stats
             .as_ref()
-            .is_some_and(|current| current.matches(from, to, &rows))
-        {
-            return Ok(());
+            .filter(|stats| stats.from == from && stats.to == to)
+            .map(|stats| stats.revision);
+        let DashboardStatistics { revision, rows } = state
+            .call(Request::DashboardStatistics { from, to, known })
+            .map_err(anyhow::Error::msg)?;
+        if let Some(rows) = rows {
+            if let Some(stats) = self
+                .stats
+                .as_mut()
+                .filter(|stats| stats.matches(from, to, &rows))
+            {
+                // An unrelated write can invalidate the database-wide revision.
+                stats.revision = revision;
+            } else {
+                let stats = Statistics::new(from, to, revision, rows);
+                stats.publish(view);
+                self.stats = Some(stats);
+                self.chart = None;
+            }
         }
-        let stats = Statistics::new(from, to, rows);
-        stats.publish(view);
-        self.stats = Some(stats);
         self.publish_chart(view);
         Ok(())
     }
 
-    pub(super) fn choose_target(&self, view: &WebsitesWindow, index: i32) {
+    pub(super) fn choose_target(&mut self, view: &WebsitesWindow, index: i32) {
         if let Some(target) = self
             .stats
             .as_ref()
@@ -341,10 +355,41 @@ impl Dashboard {
         self.publish_chart(view);
     }
 
-    pub(super) fn publish_chart(&self, view: &WebsitesWindow) {
-        if let Some(stats) = &self.stats {
-            stats.publish_chart(view);
+    pub(super) fn publish_chart(&mut self, view: &WebsitesWindow) {
+        let Some(stats) = &self.stats else { return };
+        let key = (view.get_dashboard_chart(), view.get_dashboard_target());
+        if self.chart.as_ref() == Some(&key) {
+            return;
         }
+        let index = stats
+            .targets
+            .iter()
+            .position(|target| key.1 == target.name)
+            .or_else(|| (!stats.targets.is_empty()).then_some(0));
+        stats.publish_chart(view, key.0, index);
+        self.chart = Some(key);
+    }
+}
+
+// Attach the model lazily, then keep its existing rows when the rendered
+// values are unchanged. Stable-size updates notify only the affected rows.
+fn publish_rows<T: Clone + PartialEq + 'static>(
+    current: ModelRc<T>,
+    set: impl FnOnce(ModelRc<T>),
+    rows: Vec<T>,
+) {
+    if let Some(current) = current.as_any().downcast_ref::<VecModel<T>>() {
+        if current.row_count() != rows.len() {
+            current.set_vec(rows);
+        } else {
+            for (index, row) in rows.into_iter().enumerate() {
+                if current.row_data(index).as_ref() != Some(&row) {
+                    current.set_row_data(index, row);
+                }
+            }
+        }
+    } else if !rows.is_empty() {
+        set(model(rows));
     }
 }
 
@@ -371,6 +416,7 @@ struct Target {
 struct Statistics {
     from: NaiveDate,
     to: NaiveDate,
+    revision: (i64, u64),
     rows: Vec<UsageStat>,
     daily: Vec<Counts>,
     targets: Vec<Target>,
@@ -378,7 +424,7 @@ struct Statistics {
 }
 
 impl Statistics {
-    fn new(from: NaiveDate, to: NaiveDate, rows: Vec<UsageStat>) -> Self {
+    fn new(from: NaiveDate, to: NaiveDate, revision: (i64, u64), rows: Vec<UsageStat>) -> Self {
         let days = (to - from).num_days() as usize + 1;
         let mut daily = vec![Counts::default(); days];
         let mut targets = BTreeMap::new();
@@ -415,6 +461,7 @@ impl Statistics {
         Self {
             from,
             to,
+            revision,
             rows,
             daily,
             targets,
@@ -456,17 +503,23 @@ impl Statistics {
                 )
             })
             .unwrap_or_else(|| ("—".to_string(), String::new()));
-        view.set_statistics_totals(model(vec![
-            stat("Blocked attempts", self.total.attempts, ""),
-            stat("Time recorded", duration(self.total.seconds), ""),
-            stat("Sites and apps", self.targets.len(), ""),
-            stat("Busiest day", day, &hint),
-        ]));
+        publish_rows(
+            view.get_statistics_totals(),
+            |rows| view.set_statistics_totals(rows),
+            vec![
+                stat("Blocked attempts", self.total.attempts, ""),
+                stat("Time recorded", duration(self.total.seconds), ""),
+                stat("Sites and apps", self.targets.len(), ""),
+                stat("Busiest day", day, &hint),
+            ],
+        );
         let top = self
             .targets
             .first()
             .map_or(1, |target| target.total.attempts.max(1));
-        view.set_dashboard_ranked(model(
+        publish_rows(
+            view.get_dashboard_ranked(),
+            |rows| view.set_dashboard_ranked(rows),
             self.targets
                 .iter()
                 .take(TOP_LIMIT)
@@ -479,18 +532,19 @@ impl Statistics {
                     share: target.total.attempts as f32 / top as f32,
                 })
                 .collect(),
-        ));
+        );
         view.set_dashboard_target_count(self.targets.len() as i32);
-        view.set_dashboard_targets(labels(
-            self.targets.iter().map(|target| target.name.as_str()),
-        ));
+        publish_rows(
+            view.get_dashboard_targets(),
+            |rows| view.set_dashboard_targets(rows),
+            self.targets
+                .iter()
+                .map(|target| target.name.as_str().into())
+                .collect(),
+        );
     }
 
-    fn publish_chart(&self, view: &WebsitesWindow) {
-        let mode = view.get_dashboard_chart();
-        let picked = view.get_dashboard_target();
-        let selected = self.targets.iter().position(|target| picked == target.name);
-        let index = selected.or_else(|| (!self.targets.is_empty()).then_some(0));
+    fn publish_chart(&self, view: &WebsitesWindow, mode: i32, index: Option<usize>) {
         view.set_dashboard_target_index(index.map_or(-1, |index| index as i32));
         let days = self.daily.len();
         let mut series = Vec::new();
@@ -549,16 +603,18 @@ impl Statistics {
         .unwrap_or(0);
         let step = peak.div_ceil(4).max(1);
         let scale = step.saturating_mul(4);
-        view.set_dashboard_axis(labels(
+        publish_rows(
+            view.get_dashboard_axis(),
+            |rows| view.set_dashboard_axis(rows),
             (0..=4)
                 .rev()
-                .map(|i| step.saturating_mul(i).to_string())
-                .collect::<Vec<_>>()
-                .iter()
-                .map(String::as_str),
-        ));
+                .map(|i| step.saturating_mul(i).to_string().into())
+                .collect(),
+        );
         view.set_dashboard_chart_summary(summary.into());
-        view.set_dashboard_days(model(
+        publish_rows(
+            view.get_dashboard_days(),
+            |rows| view.set_dashboard_days(rows),
             (0..days)
                 .map(|i| ChartDay {
                     label: self.date_label(i).into(),
@@ -575,8 +631,10 @@ impl Statistics {
                     },
                 })
                 .collect(),
-        ));
-        view.set_dashboard_lines(model(
+        );
+        publish_rows(
+            view.get_dashboard_lines(),
+            |rows| view.set_dashboard_lines(rows),
             series
                 .into_iter()
                 .map(|(name, total, color, values)| ChartLine {
@@ -590,7 +648,7 @@ impl Statistics {
                     },
                 })
                 .collect(),
-        ));
+        );
     }
 }
 

@@ -430,6 +430,38 @@ impl Database {
             .conn
             .lock()
             .map_err(|e| FocuserError::Database(e.to_string()))?;
+        Self::read_stats(&conn, from, to)
+    }
+
+    /// Read a range only when the caller's snapshot might have changed.
+    /// The revision combines writes on this connection with external commits.
+    /// Callers must keep the revision with the range and the connection.
+    pub fn get_stats_if_changed(
+        &self,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+        known: Option<(i64, u64)>,
+    ) -> Result<((i64, u64), Option<Vec<UsageStat>>)> {
+        let conn = self.conn_lock()?;
+        // Read this before SELECT so a concurrent external commit cannot
+        // label an older snapshot with the newer revision.
+        let revision = (
+            data_version(&conn).map_err(|e| FocuserError::Database(e.to_string()))?,
+            conn.total_changes(),
+        );
+        let rows = if known == Some(revision) {
+            None
+        } else {
+            Some(Self::read_stats(&conn, from, to)?)
+        };
+        Ok((revision, rows))
+    }
+
+    fn read_stats(
+        conn: &Connection,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+    ) -> Result<Vec<UsageStat>> {
         let mut stmt = conn
             .prepare(
                 "SELECT domain_or_app, duration_seconds, blocked_attempts, date
@@ -457,15 +489,18 @@ impl Database {
     }
 
     pub fn get_total_blocked_today(&self) -> Result<u64> {
+        self.get_total_blocked_on(chrono::Utc::now().date_naive())
+    }
+
+    pub fn get_total_blocked_on(&self, date: chrono::NaiveDate) -> Result<u64> {
         let conn = self
             .conn
             .lock()
             .map_err(|e| FocuserError::Database(e.to_string()))?;
-        let today = chrono::Utc::now().date_naive().to_string();
         let count: u64 = conn
             .query_row(
                 "SELECT COALESCE(SUM(blocked_attempts), 0) FROM statistics WHERE date = ?1",
-                rusqlite::params![today],
+                rusqlite::params![date.to_string()],
                 |row| row.get(0),
             )
             .map_err(|e| FocuserError::Database(e.to_string()))?;
@@ -594,6 +629,46 @@ fn insert_block_list(conn: &Connection, list: &BlockList) -> Result<()> {
 mod tests {
     use super::*;
     use focuser_common::types::BlockList;
+
+    #[test]
+    fn statistics_revision_covers_local_and_external_writes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("stats.db");
+        let reader = Database::open(&path).unwrap();
+        let writer = Database::open(&path).unwrap();
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();
+
+        let (initial, rows) = reader.get_stats_if_changed(date, date, None).unwrap();
+        assert!(rows.unwrap().is_empty());
+        assert!(
+            reader
+                .get_stats_if_changed(date, date, Some(initial))
+                .unwrap()
+                .1
+                .is_none()
+        );
+
+        reader
+            .record_usage_on("example.test", &date.to_string(), 2, 10)
+            .unwrap();
+        let (local, rows) = reader
+            .get_stats_if_changed(date, date, Some(initial))
+            .unwrap();
+        assert_eq!(rows.unwrap()[0].blocked_attempts, 2);
+        writer
+            .record_usage_on("example.test", &date.to_string(), 3, 10)
+            .unwrap();
+        let (external, rows) = reader
+            .get_stats_if_changed(date, date, Some(local))
+            .unwrap();
+        assert_eq!(rows.unwrap()[0].blocked_attempts, 3);
+        assert_eq!(reader.get_total_blocked_on(date).unwrap(), 3);
+        writer.clear_all_statistics().unwrap();
+        let (_, rows) = reader
+            .get_stats_if_changed(date, date, Some(external))
+            .unwrap();
+        assert!(rows.unwrap().is_empty());
+    }
 
     #[test]
     fn scheduled_protection_and_bypass_survive_reopening_database() {

@@ -86,6 +86,29 @@ fn post_worker_message(message: u32) {
     }
 }
 
+// Notifications carry no data. One fresh read covers all queued changes.
+fn discard_duplicate_override_refreshes(window: HWND) {
+    let mut queued = MSG::default();
+    // SAFETY: This runs on the thread that owns the message queue and window.
+    unsafe {
+        while PeekMessageW(
+            &mut queued,
+            window,
+            OVERRIDES_CHANGED,
+            OVERRIDES_CHANGED,
+            PM_REMOVE,
+        )
+        .as_bool()
+        {
+            // Win32 can return WM_QUIT regardless of the message filter.
+            if queued.message == WM_QUIT {
+                PostQuitMessage(queued.wParam.0 as i32);
+                break;
+            }
+        }
+    }
+}
+
 pub fn run(elevated: bool) -> anyhow::Result<()> {
     use super::{maintenance, startup_recovery};
     if std::env::args().nth(1).as_deref() == Some(startup_recovery::CONSENT_ARG) {
@@ -452,6 +475,7 @@ unsafe fn message_loop(
                     }
                 }
                 OVERRIDES_CHANGED if message.hwnd == window => {
+                    discard_duplicate_override_refreshes(window);
                     countdown.refresh(icon, state, false);
                 }
                 RESTORE_TRAY if message.hwnd == window => {
@@ -793,6 +817,47 @@ mod tests {
         // SAFETY: The test owns this window on the calling thread.
         assert!(unsafe { PeekMessageW(&mut msg, window, kind, kind, PM_REMOVE) }.as_bool());
         msg
+    }
+
+    #[test]
+    fn queued_override_notifications_share_one_tray_refresh() {
+        // SAFETY: This test owns the window and its queue on this thread.
+        unsafe {
+            let window = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                w!(""),
+                WINDOW_STYLE::default(),
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            for _ in 0..3 {
+                PostMessageW(window, OVERRIDES_CHANGED, WPARAM(0), LPARAM(0)).unwrap();
+            }
+            PostMessageW(window, RESTORE_TRAY, WPARAM(0), LPARAM(0)).unwrap();
+            next_message(window, OVERRIDES_CHANGED);
+            discard_duplicate_override_refreshes(window);
+            let mut remaining = MSG::default();
+            assert!(
+                !PeekMessageW(
+                    &mut remaining,
+                    window,
+                    OVERRIDES_CHANGED,
+                    OVERRIDES_CHANGED,
+                    PM_NOREMOVE
+                )
+                .as_bool()
+            );
+            next_message(window, RESTORE_TRAY);
+            DestroyWindow(window).unwrap();
+        }
     }
 
     #[test]
