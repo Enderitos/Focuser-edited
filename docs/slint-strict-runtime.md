@@ -1,0 +1,131 @@
+# Run the attested Slint test on Windows x64
+
+The Windows workflow compiles source `89370d21577e45e9b1831f1d78dc289066dbb959`. You need Git, a current GitHub CLI with `gh attestation verify` (a portable copy is sufficient), and 64-bit Windows PowerShell 5.1. Sign in as the same administrator account whose normal Explorer desktop runs unelevated. Keep the desktop unlocked, the PC on AC power, and Defender real-time protection enabled. Leave your existing Focuser installation and tasks in place. Stop on a Defender detection, policy block, or failed verification.
+
+## 1. Verify as the desktop user
+
+Use the artifact link and trusted workflow SHA, run ID, attempt, artifact ID, ZIP SHA-256 and wrapper SHA-256 supplied with the build. Download the original ZIP through GitHub while signed in. In ordinary PowerShell, run the following. It checks GitHub-hosted SLSA provenance for the exact ZIP and checks the payload against the verified manifest. The signer and GitHub source digests identify the workflow invocation, while the signed manifest separately identifies the checkout compiled by that workflow.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$repo = 'Enderitos/Focuser-edited'
+$ref = 'refs/heads/codex/slint-strict-runtime'
+$source = '89370d21577e45e9b1831f1d78dc289066dbb959'
+$workflow = Read-Host 'Trusted workflow SHA'
+$run = Read-Host 'Run ID'
+$attempt = Read-Host 'Run attempt'
+$artifact = Read-Host 'Artifact ID'
+$zipSha = Read-Host 'Expected ZIP SHA-256'
+$wrapperSha = Read-Host 'Expected wrapper SHA-256'
+$zip = (Get-Item -LiteralPath (Read-Host 'Full path to the original artifact ZIP')).FullName
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ine $zipSha) {
+    throw 'ZIP digest mismatch.'
+}
+$proof = gh attestation verify $zip --repo $repo `
+    --signer-workflow "$repo/.github/workflows/windows-slint-strict-runtime.yml" `
+    --signer-digest $workflow --source-digest $workflow --source-ref $ref `
+    --deny-self-hosted-runners --predicate-type 'https://slsa.dev/provenance/v1' --format json
+if ($LASTEXITCODE -ne 0) { throw 'Attestation verification failed.' }
+$invocation = "https://github.com/$repo/actions/runs/$run/attempts/$attempt"
+$subject = "focuser-slint-strict-$run-$attempt-$artifact.zip"
+$verified = @($proof | Out-String | ConvertFrom-Json | Where-Object {
+    $_.verificationResult.signature.certificate.runInvocationURI -ceq $invocation -and
+    @($_.verificationResult.statement.subject | Where-Object {
+        $_.name -ceq $subject -and $_.digest.sha256 -ieq $zipSha
+    }).Count -eq 1
+})
+if (!$verified.Count) { throw 'Verified attestation does not identify this run, attempt and artifact.' }
+
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [IO.Compression.ZipFile]::OpenRead($zip)
+try {
+    $entries = @($archive.Entries | ForEach-Object { $_.FullName } | Sort-Object)
+    if (($entries -join ',') -cne 'focuser-slint-test.exe,manifest.json') {
+        throw 'Unexpected artifact contents.'
+    }
+} finally {
+    $archive.Dispose()
+}
+$scratch = Join-Path $env:LOCALAPPDATA ('FocuserSlintVerify-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $scratch | Out-Null
+$payload = Join-Path $scratch 'payload'
+Expand-Archive -LiteralPath $zip -DestinationPath $payload
+$manifest = Get-Content -Raw -LiteralPath (Join-Path $payload 'manifest.json') | ConvertFrom-Json
+$build = 'test --locked --release --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --bin focuser-ui --no-run --message-format=json'
+if ($manifest.repository -cne $repo -or $manifest.source_sha -cne $source -or
+    $manifest.workflow_sha -cne $workflow -or $manifest.run_id -cne $run -or
+    $manifest.run_attempt -cne $attempt -or $manifest.target -cne 'x86_64-pc-windows-msvc' -or
+    $manifest.rustc -cnotcontains 'release: 1.100.1' -or
+    $manifest.rustc -cnotcontains 'host: x86_64-pc-windows-msvc' -or
+    ($manifest.cargo_args -join ' ') -cne $build -or $manifest.executable.name -cne 'focuser-slint-test.exe') {
+    throw 'Unexpected build manifest.'
+}
+$exe = Join-Path $payload 'focuser-slint-test.exe'
+$exeSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
+if ($exeSha -ine $manifest.executable.sha256) { throw 'Executable digest mismatch.' }
+
+# Obtain the wrapper from the verified workflow revision, without line-ending conversion.
+$checkout = Join-Path $scratch 'workflow'
+git clone -q --no-checkout --single-branch --branch codex/slint-strict-runtime "https://github.com/$repo.git" $checkout
+if ($LASTEXITCODE -ne 0) { throw 'Git clone failed.' }
+git -C $checkout -c core.autocrlf=false checkout -q --detach $workflow
+if ($LASTEXITCODE -ne 0) { throw 'Workflow checkout failed.' }
+$expectedLock = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $checkout 'Cargo.lock')).Hash
+if ($manifest.cargo_lock_sha256 -ine $expectedLock) { throw 'Cargo.lock digest mismatch.' }
+$wrapper = Join-Path $checkout 'crates\focuser-ui\nsis\slint-scheduled.test.ps1'
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $wrapper).Hash -ine $wrapperSha) {
+    throw 'Wrapper digest mismatch.'
+}
+$manifest.pe_dependencies
+[pscustomobject]@{ Exe = $exe; ExeSha = $exeSha; Wrapper = $wrapper; WrapperSha = $wrapperSha; Scratch = $scratch }
+```
+
+If the manifest lists `VCRUNTIME140.dll` or another MSVC runtime DLL absent from `[Environment]::SystemDirectory`, use Microsoft's official x64 Visual C++ Redistributable before running. The compiler and build tools are unnecessary.
+
+## 2. Run from the same account's elevated desktop shell
+
+Open 64-bit Windows PowerShell as administrator from the same Explorer session. Enter the values printed in step 1. The short bootstrap verifies the wrapper inside an administrator-owned, protected directory before executing it under your normal PowerShell policy. The wrapper separately stages and rehashes the executable under Program Files, grants the desktop token read/execute access to that image, and permits the child to create diagnostic files in a separate directory. The original test filters, task settings, and pass conditions apply.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$wrapper = Read-Host 'Verified Wrapper path'
+$wrapperSha = Read-Host 'Verified WrapperSha'
+$exe = Read-Host 'Verified Exe path'
+$exeSha = Read-Host 'Verified ExeSha'
+$evidence = Join-Path $env:LOCALAPPDATA ('FocuserSlintRuntime-' + [guid]::NewGuid().ToString('N') + '.log')
+$admins = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+$acl = [Security.AccessControl.DirectorySecurity]::new()
+$acl.SetOwner($admins)
+$acl.SetAccessRuleProtection($true, $false)
+foreach ($account in 'S-1-5-32-544','S-1-5-18','S-1-3-4') {
+    $sid = [Security.Principal.SecurityIdentifier]::new($account)
+    $rights = if ($account -eq 'S-1-3-4') { 'ReadPermissions' } else { 'FullControl' }
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+        $sid, $rights, 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+}
+$boot = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) ('Focuser-SlintWrapper-' + [guid]::NewGuid().ToString('N'))
+Start-Transcript -LiteralPath $evidence -NoClobber
+try {
+    Write-Host "Wrapper staging directory $boot"
+    if (Test-Path -LiteralPath $boot) { throw 'Wrapper staging directory already exists.' }
+    $null = [IO.Directory]::CreateDirectory($boot, $acl)
+    try {
+        $trusted = Join-Path $boot 'slint-scheduled.test.ps1'
+        [IO.File]::Copy($wrapper, $trusted)
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $trusted).Hash -ine $wrapperSha) {
+            throw 'Staged wrapper digest mismatch.'
+        }
+        & $trusted -ExecutablePath $exe -ExpectedSha256 $exeSha
+    } finally {
+        Remove-Item -LiteralPath $boot -Recurse -Force
+    }
+} finally {
+    Stop-Transcript
+}
+```
+
+## 3. Confirm the result and clean up
+
+Send the transcript with the executable SHA-256, the exact `ok platform::slint_process::tests::scheduled_owner_opens_unelevated_slint_window` line, `Scheduled Slint runtime validation passed.`, and the staging cleanup message. The wrapper unregisters its temporary task and removes its protected scratch directory on normal exit or failure. The bootstrap removes its own protected directory. Afterward, remove the verification scratch directory from step 1 and the downloaded ZIP when you no longer need them. Retain the transcript.
+
+If Windows or PowerShell stopped abruptly, use the transcript to recover the exact test task name and the two protected directory paths. From the same elevated shell, remove only the printed GUID task after confirming its single action points to the exact test executable in that run's printed staging directory. Then remove the two printed scratch directories. Re-run from step 1 for fresh evidence. Existing `\Focuser` and `\Focuser Recovery` tasks are outside this procedure.
