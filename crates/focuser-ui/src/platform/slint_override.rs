@@ -285,6 +285,12 @@ mod tests {
                 WindowEvent::KeyReleased { text }
             });
         };
+        let select_all = || {
+            key(Key::Control.into(), true);
+            key("a".into(), true);
+            key("a".into(), false);
+            key(Key::Control.into(), false);
+        };
         let settle = || {
             let _ = view.get_answer_field_height();
             std::thread::sleep(std::time::Duration::from_millis(160));
@@ -304,10 +310,7 @@ mod tests {
         assert_eq!(view.get_value(), &typed[..typed.len() - 1]);
         surface.set_size(slint::PhysicalSize::new(width, height));
         assert!((settle() - one_row - row).abs() < 1.0);
-        key(Key::Control.into(), true);
-        key("a".into(), true);
-        key("a".into(), false);
-        key(Key::Control.into(), false);
+        select_all();
         key("a".into(), true);
         assert_eq!(view.get_value(), "a");
         assert_eq!(settle(), one_row);
@@ -336,7 +339,9 @@ mod tests {
         assert!(view.get_error().contains("does not match"));
         assert!(view.window().is_visible());
 
+        select_all();
         key(typed.as_str().into(), true);
+        assert_eq!(view.get_value(), typed.as_str());
         key(Key::Return.into(), true);
         assert_eq!(view.get_stage(), OverrideStage::Duration);
         assert!(matches!(
