@@ -1,6 +1,6 @@
 # Run the attested Slint test on Windows x64
 
-The Windows workflow compiles source `d2be84e20b0386de374bf73391951fbec3e000cc`. You need Git, a current GitHub CLI with `gh attestation verify` (a portable copy is sufficient), and 64-bit Windows PowerShell 5.1. Sign in as the same administrator account whose normal Explorer desktop runs unelevated. Keep the desktop unlocked, the PC on AC power, and Defender real-time protection enabled. Leave your existing Focuser installation and tasks in place. Stop on a Defender detection, policy block, or failed verification.
+The Windows workflow compiles source `eba8a07e272d3ac996d95fd783c8e1487592118d`. You need Git, a current GitHub CLI with `gh attestation verify` (a portable copy is sufficient), and 64-bit Windows PowerShell 5.1. Sign in as the same administrator account whose normal Explorer desktop runs unelevated. Keep the desktop unlocked, the PC on AC power, and Defender real-time protection enabled. Leave your existing Focuser installation and tasks in place. Stop on a Defender detection, policy block, or failed verification.
 
 ## 1. Verify as the desktop user
 
@@ -10,7 +10,7 @@ Use the artifact link and trusted workflow SHA, run ID, attempt, artifact ID, ZI
 $ErrorActionPreference = 'Stop'
 $repo = 'Enderitos/Focuser-edited'
 $ref = 'refs/heads/codex/override-answer-runtime'
-$source = 'd2be84e20b0386de374bf73391951fbec3e000cc'
+$source = 'eba8a07e272d3ac996d95fd783c8e1487592118d'
 $workflow = Read-Host 'Trusted workflow SHA'
 $run = Read-Host 'Run ID'
 $attempt = Read-Host 'Run attempt'
