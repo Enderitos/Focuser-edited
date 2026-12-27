@@ -13,15 +13,19 @@ use focuser_common::types::{EntityId, new_id};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     os::windows::io::AsRawHandle,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::windows::named_pipe::{ClientOptions, NamedPipeServer},
     runtime::Builder,
-    sync::{mpsc as queue, oneshot},
+    sync::{Notify, mpsc as queue, oneshot},
     time::timeout,
 };
 use windows::Win32::{
@@ -35,12 +39,13 @@ use windows::Win32::{
 const CHILD_READY: u8 = 1;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
+const CHILD_EXIT_GRACE: Duration = Duration::from_secs(3);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 // Imports may contain escaped JSON. Each source byte can expand up to six bytes.
 const MAX_FRAME: usize = 6 * focuser_app::MAX_CONFIGURATION_BYTES + 4096;
 const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum ViewRequest {
     Websites,
     Override { from_extension: bool },
@@ -52,14 +57,97 @@ enum ToChild {
     Reply(Reply),
 }
 
+struct OpenRequests {
+    queued: queue::Receiver<ViewRequest>,
+    sending: Option<ViewRequest>,
+    authenticated: bool,
+}
+
+impl OpenRequests {
+    fn new(queued: queue::Receiver<ViewRequest>) -> Self {
+        Self {
+            queued,
+            sending: None,
+            authenticated: false,
+        }
+    }
+
+    fn remaining(mut self) -> Vec<ViewRequest> {
+        self.queued.close();
+        let mut pending = Vec::new();
+        // A failed launch reports its error once. Queued copies from that
+        // launch must not start a series of new launches.
+        if self.authenticated {
+            for view in self
+                .sending
+                .into_iter()
+                .chain(std::iter::from_fn(|| self.queued.try_recv().ok()))
+            {
+                queue_open(&mut pending, view);
+            }
+        }
+        pending
+    }
+}
+
+fn queue_open(pending: &mut Vec<ViewRequest>, view: ViewRequest) {
+    if !pending.contains(&view) {
+        pending.push(view);
+    }
+}
+
+struct WindowOutcome {
+    pending: Vec<ViewRequest>,
+    failed: bool,
+}
+
 struct Worker {
     opens: queue::Sender<ViewRequest>,
-    stop: Option<oneshot::Sender<bool>>,
+    stop: Option<oneshot::Sender<()>>,
+    finished: mpsc::Receiver<WindowOutcome>,
     thread: JoinHandle<()>,
+}
+
+impl Worker {
+    fn start(
+        run: impl FnOnce(&mut OpenRequests, oneshot::Receiver<()>) -> Result<()> + Send + 'static,
+    ) -> std::io::Result<Self> {
+        let (opens, views) = queue::channel(8);
+        let (stop, stopped) = oneshot::channel();
+        let (done, finished) = mpsc::sync_channel(1);
+        let thread = thread::Builder::new()
+            .name("focuser-slint-parent".into())
+            .spawn(move || {
+                let mut views = OpenRequests::new(views);
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run(&mut views, stopped)
+                }))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Focuser window broker panicked")));
+                let failed = result.is_err();
+                if let Err(error) = result {
+                    tracing::warn!(error = %format_args!("{error:#}"), "Focuser window stopped unexpectedly");
+                }
+                // The child, job and pipe are already closed before the tray can
+                // see this outcome and start another authenticated child.
+                let _ = done.send(WindowOutcome { pending: views.remaining(), failed });
+                if failed {
+                    notify_window_open_failed();
+                } else {
+                    super::tray::notify();
+                }
+            })?;
+        Ok(Self {
+            opens,
+            stop: Some(stop),
+            finished,
+            thread,
+        })
+    }
 }
 
 pub(super) struct WindowProcess {
     worker: Option<Worker>,
+    pending: Vec<ViewRequest>,
     elevated: bool,
 }
 
@@ -67,27 +155,74 @@ impl WindowProcess {
     pub(super) fn new(elevated: bool) -> Self {
         Self {
             worker: None,
+            pending: Vec::new(),
             elevated,
         }
     }
 
     pub(super) fn close_for_upgrade(&mut self) -> Result<()> {
+        self.pending.clear();
         let Some(worker) = &mut self.worker else {
             return Ok(());
         };
-        if let Some(stop) = worker.stop.take() {
-            let _ = stop.send(true);
+        let close_requested = worker.stop.take().is_some_and(|stop| stop.send(()).is_ok());
+        let outcome = worker.finished.recv_timeout(IO_TIMEOUT).context(
+            "The Focuser window did not close. Close it normally if it is responsive, then retry setup."
+        )?;
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.thread.join();
         }
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !worker.thread.is_finished() {
-            ensure!(
-                Instant::now() < deadline,
-                "The Focuser window did not close. Close it normally if it is responsive, then retry setup."
-            );
-            thread::sleep(Duration::from_millis(25));
-        }
-        self.worker = None;
+        ensure!(
+            !close_requested || !outcome.failed,
+            "The Focuser window did not close normally. Retry setup."
+        );
         Ok(())
+    }
+
+    fn take_finished(&mut self) -> Option<Vec<ViewRequest>> {
+        let worker = self.worker.as_ref()?;
+        let outcome = match worker.finished.try_recv() {
+            Ok(outcome) => outcome,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                notify_window_open_failed();
+                WindowOutcome {
+                    pending: Vec::new(),
+                    failed: true,
+                }
+            }
+        };
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.thread.join();
+        }
+        // The broker's queue precedes requests made after its receiver closed.
+        let mut pending = outcome.pending;
+        for view in self.pending.drain(..) {
+            queue_open(&mut pending, view);
+        }
+        Some(pending)
+    }
+
+    pub(super) fn reopen_pending(&mut self, state: &Arc<AppState>) {
+        if let Some(pending) = self.take_finished() {
+            for view in pending {
+                self.open(state, view);
+            }
+        }
+    }
+
+    fn enqueue(&mut self, request: ViewRequest, timing: Timing) -> bool {
+        let Some(worker) = &self.worker else {
+            return false;
+        };
+        match worker.opens.try_send(request) {
+            Ok(()) => timing.mark("open_queued_existing_child"),
+            Err(queue::error::TrySendError::Full(_)) => timing.mark("open_queue_full"),
+            Err(queue::error::TrySendError::Closed(request)) => {
+                queue_open(&mut self.pending, request);
+            }
+        }
+        true
     }
 
     pub(super) fn open(&mut self, state: &Arc<AppState>, request: ViewRequest) {
@@ -97,52 +232,20 @@ impl WindowProcess {
             Timing::default()
         };
         timing.mark("open_request");
-        if let Some(worker) = self.worker.as_ref()
-            && !worker.thread.is_finished()
-        {
-            // A blocked child never makes the tray wait and never launches a duplicate.
-            match worker.opens.try_send(request) {
-                Ok(()) => {
-                    timing.mark("open_queued_existing_child");
-                    return;
-                }
-                Err(queue::error::TrySendError::Full(_)) => {
-                    timing.mark("open_queue_full");
-                    return;
-                }
-                Err(queue::error::TrySendError::Closed(_)) => {}
-            }
+        if self.enqueue(request, timing) {
+            return;
         }
 
-        let (opens, views) = queue::channel(8);
-        let (stop, stopped) = oneshot::channel();
         let state = state.clone();
         let elevated = self.elevated;
-        let thread = thread::Builder::new()
-            .name("focuser-slint-parent".into())
-            .spawn(move || {
-                timing.mark("owner_worker_started");
-                let result = Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(anyhow::Error::from)
-                    .and_then(|runtime| {
-                        runtime.block_on(parent(state, request, views, stopped, elevated, timing))
-                    });
-                if let Err(error) = result {
-                    tracing::warn!(error = %format_args!("{error:#}"), "Focuser window launch failed");
-                    notify_window_open_failed();
-                }
-            });
-
-        match thread {
-            Ok(thread) => {
-                self.worker = Some(Worker {
-                    opens,
-                    stop: Some(stop),
-                    thread,
-                })
-            }
+        match Worker::start(move |views, stopped| {
+            timing.mark("owner_worker_started");
+            Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(parent(state, request, views, stopped, elevated, timing))
+        }) {
+            Ok(worker) => self.worker = Some(worker),
             Err(error) => {
                 tracing::warn!(%error, "Could not start the Focuser window launcher");
                 notify_window_open_failed();
@@ -154,8 +257,8 @@ impl WindowProcess {
 async fn parent(
     state: Arc<AppState>,
     first_view: ViewRequest,
-    views: queue::Receiver<ViewRequest>,
-    mut stopped: oneshot::Receiver<bool>,
+    views: &mut OpenRequests,
+    mut stopped: oneshot::Receiver<()>,
     elevated: bool,
     timing: Timing,
 ) -> Result<()> {
@@ -171,42 +274,54 @@ async fn parent(
     )?;
     timing.child_spawned(child.pid);
     grant_foreground(child.pid);
-    let gracefully = {
+    let (session_result, graceful_stop) = {
         let session = async {
             wait_for_child(&mut pipe, child.pid, timing).await?;
-            let result = parent_session(
+            views.authenticated = true;
+            parent_session(
                 pipe,
                 |request| dispatch(&state, request),
                 first_view,
                 views,
                 timing,
-                || {
-                    grant_foreground(child.pid);
-                },
+                || grant_foreground(child.pid),
             )
-            .await;
-            if let Err(error) = result {
-                tracing::debug!(%error, "Focuser window channel closed");
-            }
-            // A normal close can appear as EOF or a broken pipe just before
-            // the process signals exit. Keep the job alive for that teardown.
-            child.wait_for_exit(IO_TIMEOUT);
-            Ok(())
+            .await
         };
         tokio::select! {
             biased;
-            stopped = &mut stopped => stopped.unwrap_or(false),
-            result = session => return result,
+            stopped = &mut stopped => (Ok(()), stopped.is_ok()),
+            result = session => (result, false),
         }
     };
-    if gracefully {
-        // Dropping the authenticated pipe lets the child quit its own event
-        // loop. Keep the job alive even if setup times out waiting for it.
-        while !child.exited() {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
+    if graceful_stop {
+        // An installer shutdown consumes the existing requests. The private
+        // job bounds cleanup even if the window cannot close its event loop.
+        views.authenticated = false;
     }
-    Ok(())
+    if !views.authenticated && !graceful_stop {
+        return session_result;
+    }
+    let exit = child
+        .exit_within(CHILD_EXIT_GRACE)?
+        .context("Focuser window did not exit after its channel closed")?;
+    ensure!(exit == 0, "Focuser window exited with code {exit:#010x}");
+    match session_result {
+        Err(error) if closed_pipe(&error) => Ok(()),
+        result => result,
+    }
+}
+
+fn closed_pipe(error: &anyhow::Error) -> bool {
+    use windows::Win32::Foundation::{ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED};
+    error.downcast_ref::<std::io::Error>().is_some_and(|error| {
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::UnexpectedEof
+        ) || error.raw_os_error().is_some_and(|code| {
+            code as u32 == ERROR_NO_DATA.0 || code as u32 == ERROR_PIPE_NOT_CONNECTED.0
+        })
+    })
 }
 
 async fn wait_for_child(pipe: &mut NamedPipeServer, pid: u32, timing: Timing) -> Result<()> {
@@ -238,7 +353,7 @@ async fn parent_session(
     pipe: NamedPipeServer,
     handle_request: impl Fn(Request) -> Reply,
     first_view: ViewRequest,
-    mut views: queue::Receiver<ViewRequest>,
+    views: &mut OpenRequests,
     timing: Timing,
     grant_for_open: impl Fn(),
 ) -> Result<()> {
@@ -267,8 +382,9 @@ async fn parent_session(
             let message = tokio::select! {
                 biased;
                 reply = outgoing.recv() => reply,
-                view = views.recv() => view.map(|view| {
+                view = views.queued.recv() => view.map(|view| {
                     grant_for_open();
+                    views.sending = Some(view);
                     ToChild::Open(view, None)
                 }),
             };
@@ -276,6 +392,7 @@ async fn parent_session(
                 return Ok(());
             };
             send(&mut write, &message).await?;
+            views.sending = None;
         }
     };
     tokio::select! {
@@ -289,10 +406,19 @@ type Pending = Arc<Mutex<Option<mpsc::SyncSender<Reply>>>>;
 pub(super) struct Client {
     outgoing: queue::Sender<Request>,
     pending: Pending,
+    broken: AtomicBool,
+    disconnect: Arc<Notify>,
 }
 
 impl Client {
     pub(super) fn call(&self, request: Request) -> Reply {
+        self.call_with_timeout(request, COMMAND_TIMEOUT)
+    }
+
+    fn call_with_timeout(&self, request: Request, timeout: Duration) -> Reply {
+        if self.broken.load(Ordering::Acquire) {
+            return Err("The connection to Focuser closed.".into());
+        }
         let (reply, result) = mpsc::sync_channel(1);
         {
             let mut pending = self
@@ -308,12 +434,16 @@ impl Client {
                 return Err("The connection to Focuser closed.".into());
             }
         }
-        result
-            .recv_timeout(COMMAND_TIMEOUT)
-            .map_err(|error| match error {
-                mpsc::RecvTimeoutError::Timeout => "Focuser did not respond in time.",
-                mpsc::RecvTimeoutError::Disconnected => "The connection to Focuser closed.",
-            })?
+        result.recv_timeout(timeout).map_err(|error| match error {
+            mpsc::RecvTimeoutError::Timeout => {
+                // A late reply cannot be assigned to a new command on
+                // this channel. Reopening starts a fresh authenticated child.
+                self.broken.store(true, Ordering::Release);
+                self.disconnect.notify_one();
+                "Focuser did not respond in time."
+            }
+            mpsc::RecvTimeoutError::Disconnected => "The connection to Focuser closed.",
+        })?
     }
 }
 
@@ -347,13 +477,19 @@ fn run_child(id: EntityId, parent_pid: u32) -> Result<()> {
     backend_selected.mark("slint_backend_selected");
     let (outgoing, requests) = queue::channel(1);
     let pending = Arc::new(Mutex::new(None));
+    let disconnect = Arc::new(Notify::new());
     let backend = Arc::new(Backend::Child(Client {
         outgoing,
         pending: pending.clone(),
+        broken: AtomicBool::new(false),
+        disconnect: disconnect.clone(),
     }));
+    let failed = Arc::new(AtomicBool::new(false));
+    let broker_failed = failed.clone();
     // Enter the Slint event loop before the broker uses the Slint event proxy.
     slint::invoke_from_event_loop(move || {
         timing.mark("slint_event_loop_entered");
+        let session_failed = broker_failed.clone();
         let broker = thread::Builder::new()
             .name("focuser-slint-child".into())
             .spawn(move || {
@@ -362,16 +498,18 @@ fn run_child(id: EntityId, parent_pid: u32) -> Result<()> {
                     .build()
                     .map_err(anyhow::Error::from)
                     .and_then(|runtime| {
-                        runtime.block_on(child_session(
-                            id,
-                            parent_pid,
-                            backend,
-                            requests,
-                            pending.clone(),
-                            timing,
-                        ))
+                        runtime.block_on(async {
+                            tokio::select! {
+                                biased;
+                                _ = disconnect.notified() => anyhow::bail!("A window command timed out"),
+                                outcome = child_session(id, parent_pid, backend, requests, pending.clone(), timing) => outcome,
+                            }
+                        })
                     });
-                if let Err(error) = result {
+                if let Err(error) = result
+                    && !closed_pipe(&error)
+                {
+                    session_failed.store(true, Ordering::Release);
                     tracing::warn!(error = %format_args!("{error:#}"), "Focuser window connection closed");
                 }
                 if let Ok(mut pending) = pending.lock() {
@@ -380,11 +518,16 @@ fn run_child(id: EntityId, parent_pid: u32) -> Result<()> {
                 let _ = slint::quit_event_loop();
             });
         if let Err(error) = broker {
+            broker_failed.store(true, Ordering::Release);
             tracing::warn!(%error, "Could not start Focuser window channel");
             let _ = slint::quit_event_loop();
         }
     }).context("Could not schedule the window broker on the Slint event loop")?;
     slint::run_event_loop_until_quit().context("Could not run the Slint event loop")?;
+    ensure!(
+        !failed.load(Ordering::Acquire),
+        "Focuser window lost its command channel"
+    );
     Ok(())
 }
 
@@ -442,10 +585,14 @@ async fn child_session(
                     let timing = std::mem::take(&mut first_open);
                     timing.mark("child_received_first_open");
                     let backend = backend.clone();
-                    slint::invoke_from_event_loop(move || {
+                    match slint::invoke_from_event_loop(move || {
                         timing.mark("ui_received_first_open");
                         slint_websites::open(backend, view);
-                    })?;
+                    }) {
+                        Ok(()) => {}
+                        Err(slint::EventLoopError::EventLoopTerminated) => return Ok(()),
+                        Err(error) => return Err(error.into()),
+                    }
                 }
                 ToChild::Reply(reply) => {
                     let sender = pending
@@ -536,10 +683,70 @@ mod tests {
     use std::{
         io::{Read, Write},
         net::{SocketAddr, TcpListener, TcpStream},
-        sync::atomic::{AtomicUsize, Ordering},
+        sync::atomic::AtomicUsize,
     };
 
     const FIXTURE: &str = "platform::slint_process::tests::window_peer_fixture";
+
+    #[test]
+    fn repeated_opens_during_cleanup_wait_for_one_fresh_worker() {
+        let mut process = WindowProcess::new(false);
+        let (closing, closed) = mpsc::sync_channel(0);
+        let (release, wait) = mpsc::sync_channel(0);
+        process.worker = Some(
+            Worker::start(move |views, _stop| {
+                views.authenticated = true;
+                views.queued.close();
+                closing.send(())?;
+                wait.recv_timeout(IO_TIMEOUT)?;
+                anyhow::bail!("simulated child crash")
+            })
+            .unwrap(),
+        );
+        closed.recv_timeout(IO_TIMEOUT).unwrap();
+        for _ in 0..4 {
+            assert!(process.enqueue(ViewRequest::Websites, Timing::default()));
+        }
+        assert_eq!(process.pending.len(), 1);
+        assert!(process.take_finished().is_none());
+        release.send(()).unwrap();
+        let deadline = std::time::Instant::now() + IO_TIMEOUT;
+        let opens = loop {
+            if let Some(opens) = process.take_finished() {
+                break opens;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert!(opens.as_slice() == [ViewRequest::Websites]);
+        assert!(process.worker.is_none());
+    }
+
+    #[test]
+    fn a_timed_out_command_retires_the_private_channel() {
+        let (outgoing, mut requests) = queue::channel(1);
+        let client = Client {
+            outgoing,
+            pending: Arc::new(Mutex::new(None)),
+            broken: AtomicBool::new(false),
+            disconnect: Arc::new(Notify::new()),
+        };
+        let request = || Request::Command(Box::new(Command::ListBlockLists));
+        assert!(
+            client
+                .call_with_timeout(request(), Duration::ZERO)
+                .unwrap_err()
+                .contains("did not respond")
+        );
+        assert!(
+            client
+                .call_with_timeout(request(), Duration::ZERO)
+                .unwrap_err()
+                .contains("closed")
+        );
+        assert!(requests.try_recv().is_ok());
+        assert!(requests.try_recv().is_err());
+    }
 
     #[test]
     #[ignore = "started explicitly as a child by the IPC continuity test"]
@@ -637,7 +844,9 @@ mod tests {
             .build()
             .unwrap()
             .block_on(async {
-                let id = new_id();
+                for _ in 0..2 {
+                    let id = new_id();
+                    let state = state.clone();
                 let pipe = slint_launch::server(&pipe_name(id)).unwrap();
                 // This peer tests the wire contract without relying on an
                 // interactive desktop. The real launcher is tested separately.
@@ -664,7 +873,7 @@ mod tests {
                             fixture.notify_one();
                         }
                         dispatch(&state, request)
-                    }, ViewRequest::Websites, views, Timing::default(), || {
+                    }, ViewRequest::Websites, &mut OpenRequests::new(views), Timing::default(), || {
                         granted.fetch_add(1, Ordering::Relaxed);
                     }).await
                 });
@@ -676,6 +885,7 @@ mod tests {
                 // A terminated peer can produce either EOF or a broken-pipe error.
                 let _ = timeout(IO_TIMEOUT, session).await.unwrap().unwrap();
                 assert_official_rules(address);
+                }
             });
     }
 
@@ -842,7 +1052,8 @@ mod tests {
             wait_for_child(&mut pipe, child.pid, Timing::default()).await.expect("wait for authenticated Slint readiness");
             tracing::info!("Slint child authenticated and ready");
             let (_opens, views) = queue::channel(1);
-            let session = parent_session(pipe, |request| dispatch(&state, request), ViewRequest::Websites, views, Timing::default(), || {});
+            let mut views = OpenRequests::new(views);
+            let session = parent_session(pipe, |request| dispatch(&state, request), ViewRequest::Websites, &mut views, Timing::default(), || {});
             let open_and_close = async {
                 let window = loop {
                     assert!(!child.exited(), "Slint child exited before showing Websites");

@@ -22,8 +22,8 @@ const TICK_INTERVAL: Duration = Duration::from_secs(5);
 const IDLE_THRESHOLD_SECS: u32 = 60;
 const TICK_SOURCE: &str = "foreground-watcher";
 
-/// Spawn the watcher loop. Runs forever; never returns under normal use.
-pub fn run_foreground_watcher(state: Arc<AppState>) {
+/// Run the watcher loop until the resident exits or loses the engine.
+pub fn run_foreground_watcher(state: Arc<AppState>) -> anyhow::Result<()> {
     info!("Foreground app watcher started");
     let mut last_tick = Instant::now();
     let mut previous_exe: Option<String> = None;
@@ -78,9 +78,11 @@ pub fn run_foreground_watcher(state: Arc<AppState>) {
         };
         previous_exe = Some(sample.exe_name.clone());
 
-        if let Ok(eng) = state.engine.lock()
-            && let Err(e) = state.allowance_tracker.ingest_tick(eng.db(), &tick)
-        {
+        let eng = state
+            .engine
+            .lock()
+            .map_err(|_| anyhow::anyhow!("allowance engine lock is poisoned"))?;
+        if let Err(e) = state.allowance_tracker.ingest_tick(eng.db(), &tick) {
             debug!(error = %e, app = %sample.exe_name, "ingest_tick failed");
         }
     }

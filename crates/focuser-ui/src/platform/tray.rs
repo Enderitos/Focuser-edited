@@ -112,7 +112,7 @@ fn discard_duplicate_override_refreshes(window: HWND) {
 }
 
 pub fn run(elevated: bool) -> anyhow::Result<()> {
-    use super::{maintenance, startup_recovery};
+    use super::{maintenance, resident, startup_recovery};
     if std::env::args().nth(1).as_deref() == Some(startup_recovery::CONSENT_ARG) {
         anyhow::ensure!(elevated, "Focuser recovery requires administrator consent");
         // UAC can accept credentials for another account. Recovery and the
@@ -193,37 +193,45 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
         let blocking_state = Arc::clone(&state);
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
-        let blocker = std::thread::spawn(move || {
+        let blocker = resident::spawn("blocker", Arc::clone(&stop), move || {
             blocker::run_blocking_loop(blocking_state, Some(worker_stop))
-        });
+        })?;
         lifecycle::set_worker(Some(blocker.thread().clone()));
+        // Keep port ownership in the resident even if the serving worker dies.
+        let api_listener = listener.try_clone()?;
         let api_state = Arc::clone(&state);
-        std::thread::spawn(move || api::serve(listener, api_state));
+        resident::spawn("extension-api", Arc::clone(&stop), move || {
+            api::serve(api_listener, api_state).map_err(Into::into)
+        })?;
         let foreground_state = Arc::clone(&state);
-        std::thread::spawn(move || foreground_watcher::run_foreground_watcher(foreground_state));
+        resident::spawn("foreground-allowance", Arc::clone(&stop), move || {
+            foreground_watcher::run_foreground_watcher(foreground_state)
+        })?;
+        lifecycle::request_reconcile();
 
         #[cfg(feature = "native-slint")]
         if !login {
             // Scheduled startup and watchdog recovery both pass --autostart.
             request_websites();
         }
-        let result = message_loop(window, &mut icon, &mut countdown, &state, elevated);
+        let upgrade = match message_loop(window, &mut icon, &mut countdown, &state, elevated) {
+            Ok(upgrade) => upgrade,
+            Err(error) => resident::fail("tray", error),
+        };
         lifecycle::set_worker(None);
         stop.store(true, Ordering::Release);
         blocker.thread().unpark();
         let _ = blocker.join();
         // Leave any active hosts-file blocks in place during the handoff.
         // The next resident reconciles them with the current rules.
-        if !matches!(result, Ok(true))
-            && let Err(error) = blocker::remove_hosts_blocks()
-        {
+        if !upgrade && let Err(error) = blocker::remove_hosts_blocks() {
             tracing::warn!(%error, "Could not clean up the hosts file");
         }
         RECEIVER.store(0, Ordering::Relaxed);
         let _ = Shell_NotifyIconW(NIM_DELETE, &icon);
         drop(notifications);
         let _ = DestroyWindow(window);
-        result.map(|_| ())
+        Ok(())
     }
 }
 
@@ -315,8 +323,11 @@ unsafe extern "system" fn default_window_proc(
     if matches!(change, Some(Change::Suspend | Change::Resume)) {
         return LRESULT(1);
     }
-    if message == WM_ENDSESSION && wparam.0 != 0 {
-        super::startup_recovery::note_exit();
+    if message == WM_ENDSESSION
+        && wparam.0 != 0
+        && let Err(error) = super::startup_recovery::note_exit()
+    {
+        tracing::warn!(%error, "Could not record Windows session shutdown");
     }
     if matches!(message, WM_MEASUREITEM | WM_DRAWITEM)
         // SAFETY: Win32 supplies the item structures during the synchronous menu loop.
@@ -368,6 +379,8 @@ unsafe fn message_loop(
     // the GUI thread for the loop. The override window owns its controls.
     unsafe {
         loop {
+            #[cfg(feature = "native-slint")]
+            window_process.reopen_pending(state);
             // A modal menu may dispatch the wake-up message itself. Service
             // pending opens once the outer UI loop regains control.
             show_requested_windows(|request| match request {
@@ -400,7 +413,7 @@ unsafe fn message_loop(
             match GetMessageW(&mut message, None, 0, 0).0 {
                 -1 => return Err(windows::core::Error::from_win32().into()),
                 0 => {
-                    super::startup_recovery::note_exit();
+                    super::startup_recovery::note_exit()?;
                     return Ok(false);
                 }
                 _ => {}
@@ -438,20 +451,15 @@ unsafe fn message_loop(
                     };
                     match action {
                         OPEN => SHOW_WEBSITES_REQUESTED.store(true, Ordering::Relaxed),
-                        QUIT => {
-                            if let Some(reason) = crate::quit_blocked_by(state) {
-                                balloon(icon, "Focuser is locked", &reason);
-                            } else if state.engine.is_poisoned() {
-                                balloon(
-                                    icon,
-                                    "Could not quit Focuser",
-                                    "The lock state could not be read.",
-                                );
-                            } else {
-                                super::startup_recovery::note_exit();
-                                return Ok(false);
+                        QUIT => match super::maintenance::protection_check(
+                            state,
+                            super::startup_recovery::note_exit,
+                        ) {
+                            Ok(()) => return Ok(false),
+                            Err(error) => {
+                                balloon(icon, "Could not quit Focuser", &error.to_string())
                             }
-                        }
+                        },
                         _ => {}
                     }
                 }

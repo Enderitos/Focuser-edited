@@ -69,7 +69,7 @@ fn verify_duplicate(
         login,
         expected_image,
         require_elevated,
-        false,
+        true,
     )
 }
 
@@ -404,5 +404,17 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn listener_ownership_survives_the_serving_worker_and_releases_on_exit() {
+        let (owner, endpoint) = listen();
+        let worker = owner.try_clone().unwrap();
+        drop(worker);
+        assert!(TcpListener::bind(endpoint).is_err());
+        drop(owner);
+        let replacement = TcpListener::bind(endpoint).unwrap();
+        assert!(TcpListener::bind(endpoint).is_err());
+        drop(replacement);
     }
 }

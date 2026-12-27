@@ -269,7 +269,10 @@ pub(crate) fn request_shutdown(resident_pid: u32, transaction: Option<&str>) -> 
     })
 }
 
-fn protection_check(state: &AppState, allowed: impl FnOnce() -> Result<()>) -> Result<()> {
+pub(super) fn protection_check(
+    state: &AppState,
+    allowed: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     let engine = state.engine.try_lock().map_err(|error| match error {
         std::sync::TryLockError::WouldBlock => anyhow::anyhow!("Focuser is busy. Wait for the current operation to finish, then retry setup."),
         std::sync::TryLockError::Poisoned(_) => anyhow::anyhow!("Focuser could not read its protection state. Keep it running and save the setup details for support."),
@@ -472,7 +475,7 @@ mod tests {
         list.shared_allowance = Some(SharedAllowanceConfig { minutes: 10 });
         db.create_block_list(&list)?;
         let state = std::sync::Arc::new(AppState::new_headless(BlockEngine::new(db)?));
-        assert!(crate::quit_blocked_by(&state).is_some());
+        assert!(protection_check(&state, || Ok(())).is_err());
         assert!(
             authorize_exit(&state, None, |_| panic!("Ordinary shutdown was authorized")).is_err()
         );
@@ -490,7 +493,7 @@ mod tests {
         assert_eq!(exit.as_deref(), Some(NEXT));
         let stored = state.engine.lock().unwrap().db().get_block_list(list.id)?;
         assert_eq!(serde_json::to_value(stored)?, serde_json::to_value(list)?);
-        assert!(crate::quit_blocked_by(&state).is_some());
+        assert!(protection_check(&state, || Ok(())).is_err());
         Ok(())
     }
 

@@ -602,15 +602,32 @@ mod tests {
 
     #[test]
     fn grant_survives_reopening_the_db_and_is_removed_when_settings_change() {
+        use chrono::{Datelike, NaiveTime};
+        use focuser_common::{
+            allowance::{Allowance, AllowanceMatch},
+            types::{Protection, Schedule, TimeSlot},
+        };
+
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("focuser.db");
         let db = Database::open(&file).unwrap();
         let mut list = configured_list(&db);
         let mut overlap = BlockList::new("Independent");
         overlap.websites.push(WebsiteRule::keyword("watch"));
-        db.create_block_list(&overlap).unwrap();
-        let mut engine = BlockEngine::new(db).unwrap();
         let now = Local::now();
+        overlap.protection = Some(Protection::for_duration(30));
+        overlap.schedule = Some(Schedule {
+            id: overlap.id,
+            name: "Today".into(),
+            enabled: true,
+            time_slots: vec![TimeSlot::new(now.weekday(), NaiveTime::MIN, NaiveTime::MIN)],
+        });
+        db.create_block_list(&overlap).unwrap();
+        let allowance = Allowance::new(AllowanceMatch::Domain("spent.test".into()), 10, false);
+        db.create_allowance(&allowance).unwrap();
+        db.increment_allowance_usage_on(allowance.id, 10, now.date_naive())
+            .unwrap();
+        let mut engine = BlockEngine::new(db).unwrap();
         let OverrideReply::Verified { ticket } = respond(
             &mut engine,
             json!({
@@ -633,6 +650,13 @@ mod tests {
         drop(engine);
 
         let mut reopened = BlockEngine::new(Database::open(&file).unwrap()).unwrap();
+        let first_poll = reopened
+            .browser_rule_inputs_at(now, true)
+            .unwrap()
+            .browser_rules()
+            .unwrap();
+        assert!(first_poll.locked);
+        assert!(first_poll.blocked_domains.contains(&"spent.test".into()));
         let rules = reopened
             .extension_rules_with_overrides_at(&[], &[], now)
             .unwrap();

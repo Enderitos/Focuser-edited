@@ -95,10 +95,22 @@ impl Child {
     }
 
     #[cfg(feature = "native-slint")]
-    pub(super) fn wait_for_exit(&self, timeout: std::time::Duration) {
+    pub(super) fn exit_within(&self, timeout: std::time::Duration) -> Result<Option<u32>> {
+        use windows::Win32::Foundation::WAIT_TIMEOUT;
+
         // SAFETY: The launcher owns the process handle. This bounded wait
         // runs on its dedicated worker after the window channel closes.
-        let _ = unsafe { WaitForSingleObject(self.process.0, timeout.as_millis() as u32) };
+        unsafe {
+            match WaitForSingleObject(self.process.0, timeout.as_millis() as u32) {
+                WAIT_OBJECT_0 => {
+                    let mut code = 0;
+                    GetExitCodeProcess(self.process.0, &mut code)?;
+                    Ok(Some(code))
+                }
+                WAIT_TIMEOUT => Ok(None),
+                _ => Err(windows::core::Error::from_win32().into()),
+            }
+        }
     }
 }
 

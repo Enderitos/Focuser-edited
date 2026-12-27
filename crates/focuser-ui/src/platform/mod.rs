@@ -3,6 +3,7 @@ pub(crate) mod lifecycle;
 pub(crate) mod maintenance;
 #[cfg(not(feature = "native-slint"))]
 mod override_answer;
+mod resident;
 mod schedule_slots;
 #[cfg(feature = "native-slint")]
 mod settings_files;

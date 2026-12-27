@@ -292,7 +292,9 @@ fn run_desktop(#[cfg(windows)] elevated: bool) {
             // Spawn background blocking loop
             let blocker_state = Arc::clone(&state_for_blocker);
             std::thread::spawn(move || {
-                blocker::run_blocking_loop(blocker_state, None);
+                if let Err(error) = blocker::run_blocking_loop(blocker_state, None) {
+                    warn!(%error, "Blocking worker stopped");
+                }
             });
 
             // Spawn extension API server
@@ -304,7 +306,9 @@ fn run_desktop(#[cfg(windows)] elevated: bool) {
             // Spawn foreground-app watcher — feeds app allowance ticks.
             let watcher_state = Arc::clone(&state_for_blocker);
             std::thread::spawn(move || {
-                foreground_watcher::run_foreground_watcher(watcher_state);
+                if let Err(error) = foreground_watcher::run_foreground_watcher(watcher_state) {
+                    warn!(%error, "Foreground allowance watcher stopped");
+                }
             });
 
             // Warm the icon cache so the Applications page does not pay for the
@@ -664,6 +668,7 @@ fn warm_app_icons(state: &Arc<AppState>) {
 ///
 /// Only locks that asked to prevent it count. A lock set without that box
 /// ticked is a commitment about the block list, not about the app staying up.
+#[cfg(feature = "desktop")]
 fn quit_blocked_by(state: &Arc<AppState>) -> Option<String> {
     let engine = state.engine.lock().ok()?;
     quit_protection_reason(&engine)

@@ -24,6 +24,7 @@ use windows::{
             },
             Registry::*,
             RemoteDesktop::ProcessIdToSessionId,
+            SystemInformation::GetTickCount64,
             TaskScheduler::*,
             Threading::{
                 GetCurrentProcess, OpenProcess, OpenProcessToken,
@@ -37,6 +38,7 @@ use windows::{
 const STARTUP: &str = "Focuser";
 const RECOVERY: &str = "Focuser Recovery";
 const MAX_ATTEMPTS: u8 = 3;
+const RETRY_INTERVAL_MS: u64 = 60_000;
 pub(crate) const APPLICATION_EXIT_ERROR: i32 = 37;
 const STATE_KEY: PCWSTR = w!("RecoverySession");
 const CONFIG_KEY: PCWSTR = w!("SOFTWARE\\FocuserMachine\\Startup");
@@ -68,6 +70,7 @@ struct RecoveryState {
     attempts: u8,
     missed_probes: u8,
     last_request_utc: Option<i64>,
+    last_request_tick: Option<u64>,
 }
 
 impl RecoveryState {
@@ -125,17 +128,21 @@ impl RecoveryState {
 
     /// Commit the attempt before RunEx, which can accept a request even if the
     /// caller subsequently loses the RPC reply.
-    fn reserve_exit(&mut self, exited: &Enrollment) -> bool {
+    fn reserve_exit(&mut self, exited: &Enrollment, tick_ms: u64) -> bool {
         if self.authorized_exit
             || self.enrolled.as_ref() != Some(exited)
             || self.attempts >= MAX_ATTEMPTS
+            || self
+                .last_request_tick
+                .is_some_and(|last| tick_ms.saturating_sub(last) < RETRY_INTERVAL_MS)
         {
             return false;
         }
-        self.enrolled = None;
-        self.upgrade_exit = None;
+        // Keep the departed identity until a replacement enrolls. A failed
+        // or delayed RunEx must not consume the only evidence of the exit.
         self.missed_probes = 0;
         self.attempts += 1;
+        self.last_request_tick = Some(tick_ms);
         true
     }
 }
@@ -739,6 +746,17 @@ fn mark_exit(maintenance: bool) -> Result<()> {
     let mut state = key.state(logon_id()?)?;
     if state.authorize_exit(std::process::id()) {
         key.save(&state)?;
+    } else if !maintenance && let Some(previous) = state.enrolled.as_ref() {
+        // An elevated replacement can still authorize Quit if its enrollment
+        // write failed. It must prove the older identity is gone first.
+        ensure!(
+            previous.session == current_session()?
+                && previous.image == crate::machine_install::machine_ui_path()?
+                && previous.open_process()?.is_none(),
+            "The previous Focuser recovery identity could not be retired."
+        );
+        state.clear();
+        key.save(&state)?;
     } else {
         ensure!(
             !maintenance,
@@ -748,10 +766,8 @@ fn mark_exit(maintenance: bool) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn note_exit() {
-    if let Err(error) = mark_exit(false) {
-        tracing::warn!(%error, "Could not record authorized Focuser exit");
-    }
+pub(super) fn note_exit() -> Result<()> {
+    mark_exit(false)
 }
 
 pub(super) fn record_setup_exit() -> Result<()> {
@@ -935,14 +951,6 @@ fn check(elevated: bool) -> Result<()> {
             && instance.scheduled_run == Some(startup.LastRunTime()?.to_bits())
             && startup.LastTaskResult()? == SCHED_S_TASK_TERMINATED.0
     };
-    if !stopped_by_scheduler
-        && (!unsafe { recovery.Enabled()? }.as_bool()
-            || !unsafe { startup.Enabled()? }.as_bool()
-            || unsafe { startup.State()? } != TASK_STATE_READY
-            || unsafe { startup.GetInstances(0)?.Count()? } != 0)
-    {
-        return Ok(());
-    }
     let lock = state_lock_file()?;
     if !try_lock_state(&lock)? {
         return Ok(());
@@ -969,7 +977,17 @@ fn check(elevated: bool) -> Result<()> {
         }
         return Ok(());
     }
-    if !latest.reserve_exit(instance) {
+    // Check again under the recovery lock, near the request. A queued or
+    // disabled task cannot consume another attempt.
+    if !unsafe { recovery.Enabled()? }.as_bool()
+        || !unsafe { startup.Enabled()? }.as_bool()
+        || unsafe { startup.State()? } != TASK_STATE_READY
+        || unsafe { startup.GetInstances(0)?.Count()? } != 0
+    {
+        return Ok(());
+    }
+    // SAFETY: This parameterless query uses a boot-relative Windows counter.
+    if !latest.reserve_exit(instance, unsafe { GetTickCount64() }) {
         return Ok(());
     }
     latest.last_request_utc = Some(chrono::Utc::now().timestamp());
@@ -996,6 +1014,7 @@ fn verified_replacement(
     Ok(replacement.creation_time()? > original.created
         && replacement.image()? == original.image
         && super::instance::session(pid)? == original.session
+        && focuser_common::windows_shell::is_current_process_user(replacement.0)?
         && super::instance::connection_owner(server, client)? == Some(pid))
 }
 
@@ -1147,10 +1166,10 @@ mod tests {
             if mode == "end-task" {
                 assert_ne!(unsafe { task.LastTaskResult()? }, SCHED_S_TASK_TERMINATED.0);
             }
-            assert_eq!(state.reserve_exit(&enrollment), mode != "clean");
+            assert_eq!(state.reserve_exit(&enrollment, 0), mode != "clean");
             if mode != "clean" {
                 request_start(&task, session)?;
-                assert!(!state.reserve_exit(&enrollment));
+                assert!(!state.reserve_exit(&enrollment, 0));
             }
         }
         Ok(())
@@ -1220,7 +1239,7 @@ mod tests {
             if end_resident {
                 assert!(enrolled.open_process()?.is_none());
                 assert!(TcpStream::connect_timeout(&api.into(), Duration::from_secs(1)).is_err());
-                assert!(state.reserve_exit(&enrolled));
+                assert!(state.reserve_exit(&enrolled, 0));
             } else {
                 assert!(enrolled.open_process()?.is_some());
                 assert!(TcpStream::connect_timeout(&api.into(), Duration::from_secs(1)).is_ok());
@@ -1325,7 +1344,7 @@ mod tests {
         assert!(child.wait()?.success());
         assert!(!state.upgrade_in_progress());
         assert!(!state.authorized_exit);
-        assert!(state.reserve_exit(&resident));
+        assert!(state.reserve_exit(&resident, 0));
         Ok(())
     }
 
@@ -1356,25 +1375,44 @@ mod tests {
     fn authorized_exit_and_retry_limit_prevent_a_restart() -> Result<()> {
         let mut enrollment = Enrollment::verified_current(&std::env::current_exe()?, None)?;
         let mut state = RecoveryState::default();
-        assert!(!state.reserve_exit(&enrollment));
+        assert!(!state.reserve_exit(&enrollment, 0));
         state.enroll(enrollment.clone());
         assert!(state.authorize_exit(enrollment.pid));
         assert!(state.authorized_exit);
         assert!(!state.has_upgrade_exit(&"1".repeat(32)));
-        assert!(!state.reserve_exit(&enrollment));
-        for _ in 0..MAX_ATTEMPTS {
+        assert!(!state.reserve_exit(&enrollment, 0));
+        for attempt in 0..MAX_ATTEMPTS {
+            let tick = u64::from(attempt) * RETRY_INTERVAL_MS;
             enrollment.created += 1;
             state.enroll(enrollment.clone());
             let stale = Enrollment {
                 created: enrollment.created - 1,
                 ..enrollment.clone()
             };
-            assert!(!state.reserve_exit(&stale));
-            assert!(state.reserve_exit(&enrollment));
-            assert!(!state.reserve_exit(&enrollment));
+            assert!(!state.reserve_exit(&stale, 0));
+            assert!(state.reserve_exit(&enrollment, tick));
+            assert!(!state.reserve_exit(&enrollment, tick));
         }
         state.enroll(enrollment.clone());
-        assert!(!state.reserve_exit(&enrollment));
+        assert!(!state.reserve_exit(&enrollment, RETRY_INTERVAL_MS * u64::from(MAX_ATTEMPTS)));
+        Ok(())
+    }
+
+    #[test]
+    fn failed_or_delayed_task_requests_can_retry_without_losing_enrollment() -> Result<()> {
+        let instance = Enrollment::verified_current(&std::env::current_exe()?, None)?;
+        let mut state = RecoveryState::default();
+        state.enroll(instance.clone());
+        assert!(state.reserve_exit(&instance, 100));
+        // The state is committed before calling Task Scheduler. Assume RunEx
+        // failed or never launched a resident, then load the saved state again.
+        let mut saved: RecoveryState = serde_json::from_slice(&serde_json::to_vec(&state)?)?;
+        assert_eq!(saved.enrolled.as_ref(), Some(&instance));
+        assert!(!saved.reserve_exit(&instance, RETRY_INTERVAL_MS + 99));
+        assert!(saved.reserve_exit(&instance, RETRY_INTERVAL_MS + 100));
+        assert!(saved.reserve_exit(&instance, 2 * RETRY_INTERVAL_MS + 100));
+        assert!(!saved.reserve_exit(&instance, 3 * RETRY_INTERVAL_MS + 100));
+        assert_eq!(saved.enrolled.as_ref(), Some(&instance));
         Ok(())
     }
 

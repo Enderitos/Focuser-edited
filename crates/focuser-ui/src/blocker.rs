@@ -32,8 +32,17 @@ const HOSTS_NOTE: &str =
 /// Runs the blocking loop in a background thread.
 /// Every 3 seconds: re-sync hosts file, check for blocked processes,
 /// and enforce browser extension installation.
-pub fn run_blocking_loop(state: Arc<AppState>, stop: Option<Arc<AtomicBool>>) {
+pub fn run_blocking_loop(
+    state: Arc<AppState>,
+    stop: Option<Arc<AtomicBool>>,
+) -> anyhow::Result<()> {
     info!("Background blocker started");
+    let engine = || {
+        state
+            .engine
+            .lock()
+            .map_err(|_| anyhow::anyhow!("enforcement engine lock is poisoned"))
+    };
 
     // Browser enforcement state
     let mut grace_periods: HashMap<BrowserType, Grace> = HashMap::new();
@@ -42,16 +51,14 @@ pub fn run_blocking_loop(state: Arc<AppState>, stop: Option<Arc<AtomicBool>>) {
     let mut closer = crate::closing::Closer::default();
     let mut warner = crate::closing::Warner::default();
 
-    // Cleanup old events on startup (keep 30 days)
-    if let Ok(eng) = state.engine.lock() {
+    {
+        let eng = engine()?;
+        // Cleanup old events on startup (keep 30 days)
         match eng.db().cleanup_old_events(30) {
             Ok(n) if n > 0 => info!(deleted = n, "Cleaned up old blocked events"),
             _ => {}
         }
-    }
-
-    // Bootstrap allowance tracker from DB on startup
-    if let Ok(eng) = state.engine.lock() {
+        // Bootstrap allowance tracker from DB on startup.
         let _ = state.allowance_tracker.rebuild_from_db(eng.db());
     }
 
@@ -88,7 +95,8 @@ pub fn run_blocking_loop(state: Arc<AppState>, stop: Option<Arc<AtomicBool>>) {
 
         // Pomodoro tick — advances phase and toggles block list enabled.
         // Evaluated every 1s so phase changes feel responsive.
-        if let Ok(mut eng) = state.engine.lock() {
+        {
+            let mut eng = engine()?;
             match focuser_core::pomodoro::tick(&mut eng, &mut pomodoro_runtime) {
                 Ok(focuser_core::pomodoro::TickOutcome::PhaseAdvanced { to, cycle, .. }) => {
                     crate::sound::phase_changed(eng.db(), to);
@@ -110,12 +118,13 @@ pub fn run_blocking_loop(state: Arc<AppState>, stop: Option<Arc<AtomicBool>>) {
         heavy_tick_counter = 0;
 
         let mut processes = OnceCell::new();
-        let mut apps_closing = false;
-        let mut watch_uninstalls = false;
+        let apps_closing;
+        let watch_uninstalls;
         let mut enforce_browsers = None;
         #[cfg(all(windows, not(feature = "desktop")))]
-        let mut overrides_changed = false;
-        if let Ok(mut eng) = state.engine.lock() {
+        let overrides_changed;
+        {
+            let mut eng = engine()?;
             // Refresh stored configuration at the existing enforcement cadence.
             let _ = eng.refresh();
             #[cfg(all(windows, not(feature = "desktop")))]
@@ -233,6 +242,7 @@ pub fn run_blocking_loop(state: Arc<AppState>, stop: Option<Arc<AtomicBool>>) {
             block_uninstall_attempts(processes.get_or_init(process::list), &mut cleared_processes);
         }
     }
+    Ok(())
 }
 
 /// How browsers without the extension are treated.

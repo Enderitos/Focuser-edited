@@ -7,7 +7,7 @@
 //! `X-Focuser-Browser` header sent by the extension on each request.
 
 use std::collections::HashMap;
-use std::io::BufReader;
+use std::io::{self, BufReader};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -311,7 +311,9 @@ pub fn run_api_server(state: Arc<AppState>) {
         }
     };
     info!(port = API_PORT, "Extension API server listening");
-    serve(listener, state);
+    if let Err(error) = serve(listener, state) {
+        error!(%error, port = API_PORT, "Extension API server stopped");
+    }
 }
 
 /// Serve on an already-bound listener.
@@ -319,14 +321,37 @@ pub fn run_api_server(state: Arc<AppState>) {
 /// Split out so tests can bind an ephemeral port and drive the real endpoints
 /// over real HTTP — the extension's half of the contract is otherwise only
 /// exercised by installing the extension and watching.
-pub fn serve(listener: TcpListener, state: Arc<AppState>) {
+pub fn serve(listener: TcpListener, state: Arc<AppState>) -> io::Result<()> {
     let cache = Arc::new(RulesCache::default());
-    for stream in listener.incoming().flatten() {
-        let cache = Arc::clone(&cache);
-        let state = Arc::clone(&state);
-        std::thread::spawn(move || {
-            handle_request(stream, &state, &cache);
-        });
+    accept_connections(
+        || {
+            let (stream, _) = listener.accept()?;
+            let cache = Arc::clone(&cache);
+            let state = Arc::clone(&state);
+            std::thread::Builder::new().spawn(move || handle_request(stream, &state, &cache))?;
+            Ok(())
+        },
+        || std::thread::sleep(std::time::Duration::from_millis(100)),
+    )
+}
+
+fn accept_connections(
+    mut accept: impl FnMut() -> io::Result<()>,
+    mut pause: impl FnMut(),
+) -> io::Result<()> {
+    let mut consecutive_errors = 0;
+    loop {
+        match accept() {
+            Ok(()) => consecutive_errors = 0,
+            Err(error) => {
+                consecutive_errors += 1;
+                if consecutive_errors == 3 {
+                    return Err(error);
+                }
+                debug!(%error, "Retrying the extension API listener");
+                pause();
+            }
+        }
     }
 }
 
@@ -1056,6 +1081,30 @@ mod tests {
     use focuser_common::allowance::AllowanceMatch;
     use focuser_common::types::{BlockList, ExceptionRule, WebsiteRule};
     use focuser_core::{BlockEngine, Database};
+
+    #[test]
+    fn listener_reports_persistent_failure_after_bounded_retries() {
+        use std::{cell::Cell, io};
+        let failures = [true, true, false, true, true, true];
+        let mut calls = 0;
+        let pauses = Cell::new(0);
+        let error = super::accept_connections(
+            || {
+                let failed = failures[calls];
+                calls += 1;
+                if failed {
+                    Err(io::Error::other("simulated accept failure"))
+                } else {
+                    Ok(())
+                }
+            },
+            || pauses.set(pauses.get() + 1),
+        )
+        .unwrap_err();
+        assert_eq!(calls, failures.len());
+        assert_eq!(pauses.get(), 4);
+        assert_eq!(error.to_string(), "simulated accept failure");
+    }
 
     /// A context that reports a connected extension, since that is the state
     /// any request to these endpoints implies.
