@@ -74,7 +74,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-ui -p focuser-native --no-default-features --features focuser-ui/native-tray --bin focuser-native
   uninstall:
-    if: github.ref_name == 'native-win32-watchdog'
+    if: github.ref_name == 'native-win32-watchdog' || github.ref_name == 'codex/stage-6b-native-recovery'
     runs-on: windows-2025
     timeout-minutes: 25
     steps:
