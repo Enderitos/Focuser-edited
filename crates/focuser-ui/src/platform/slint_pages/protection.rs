@@ -1,5 +1,5 @@
 //! Manual and scheduled list protection. The command layer owns lock setup and verification.
-use super::{Page, WebsitesWindow, feedback, model, schedule};
+use super::{Page, WebsitesWindow, feedback, model};
 use crate::platform::slint_backend::execute;
 use focuser_app::{Command, CommandResult, command::LockSetup};
 use focuser_common::types::{BlockList, EntityId, Lock, new_id};
@@ -51,6 +51,7 @@ pub(super) struct Session {
     started_at: chrono::DateTime<chrono::Utc>,
     scheduled: bool,
     stage: Stage,
+    deadline: Option<Instant>,
     before: u8,
     ticket: Option<EntityId>,
     blocks: blocks::Blocks,
@@ -62,10 +63,10 @@ mod blocks;
 #[derive(Clone, Copy)]
 enum Stage {
     Before,
-    Reflect(Instant),
+    Reflect,
     Choose,
-    StepAway(Instant),
-    Puzzle(Instant),
+    StepAway,
+    Puzzle,
     After,
     Results,
     Verify,
@@ -77,10 +78,10 @@ impl Stage {
     fn name(self) -> &'static str {
         match self {
             Self::Before => "before",
-            Self::Reflect(_) => "reflect",
+            Self::Reflect => "reflect",
             Self::Choose => "choose",
-            Self::StepAway(_) => "step-away",
-            Self::Puzzle(_) => "puzzle",
+            Self::StepAway => "step-away",
+            Self::Puzzle => "puzzle",
             Self::After => "after",
             Self::Results => "results",
             Self::Verify => "verify",
@@ -93,21 +94,31 @@ impl Stage {
 impl Session {
     fn set_stage(&mut self, view: &WebsitesWindow, stage: Stage) {
         self.stage = stage;
+        self.deadline = None;
         view.set_mindful_step(stage.name().into());
     }
 
-    fn update_clock(&mut self, view: &WebsitesWindow, now: Instant) {
-        let (deadline, next) = match self.stage {
-            Stage::Reflect(deadline) => (deadline, Stage::Choose),
-            Stage::StepAway(deadline) | Stage::Puzzle(deadline) => (deadline, Stage::After),
+    fn update_clock(&mut self, view: &WebsitesWindow, now: Instant, tick: bool) {
+        let (duration, next) = match self.stage {
+            Stage::Reflect => (Duration::from_secs(20), Stage::Choose),
+            Stage::StepAway | Stage::Puzzle => (Duration::from_secs(180), Stage::After),
             _ => return,
         };
-        let remaining = deadline.saturating_duration_since(now);
-        let seconds = remaining.as_secs() as i32 + i32::from(remaining.subsec_nanos() != 0);
+        let remaining = if super::super::mindful_window_focused(view) {
+            self.deadline
+                .get_or_insert(now + duration)
+                .saturating_duration_since(now)
+        } else {
+            self.deadline = None;
+            duration
+        };
+        // Keep the timer armed until a tick can advance the stage.
+        let seconds = (remaining.as_secs() as i32 + i32::from(remaining.subsec_nanos() != 0))
+            .max(i32::from(!tick));
         if view.get_mindful_seconds() != seconds {
             view.set_mindful_seconds(seconds);
         }
-        if remaining.is_zero() {
+        if tick && remaining.is_zero() {
             self.set_stage(view, next);
         }
     }
@@ -116,6 +127,28 @@ impl Session {
         view.set_mindful_board(model(self.blocks.board()));
         view.set_mindful_pieces(model(self.blocks.pieces()));
         view.set_mindful_legal(model(self.blocks.legal()));
+    }
+}
+
+fn type_protection_prefix(challenge: &str, response: &str, key: &str) -> (String, &'static str) {
+    let mut response = response.to_owned();
+    if key.is_empty() {
+        response.pop();
+    } else if let Some(character) = key.chars().next()
+        && character.len_utf8() == key.len()
+        && !character.is_control()
+        && !('\u{e000}'..='\u{f8ff}').contains(&character)
+    {
+        // Slint encodes non-text keys in the private use area.
+        response.push_str(key);
+    }
+    if challenge.starts_with(&response) {
+        (response, "")
+    } else {
+        (
+            String::new(),
+            "Incorrect character. Start typing from the beginning.",
+        )
     }
 }
 
@@ -240,6 +273,7 @@ impl Page {
             started_at,
             scheduled,
             stage: Stage::Before,
+            deadline: None,
             before: 0,
             ticket: None,
             blocks: blocks::Blocks::default(),
@@ -260,29 +294,32 @@ impl Page {
             return;
         }
         match (session.stage, action) {
-            (_, "tick") => session.update_clock(view, now),
+            (_, "tick" | "window-focus") => session.update_clock(view, now, action == "tick"),
             (Stage::Before, "rate") if (0..=10).contains(&value) => {
                 session.before = value as u8;
                 view.set_mindful_before(value);
                 view.set_mindful_prompt(
                     PROMPTS[new_id().as_u128() as usize % PROMPTS.len()].into(),
                 );
-                view.set_mindful_seconds(20);
-                session.set_stage(view, Stage::Reflect(now + Duration::from_secs(20)));
+                session.set_stage(view, Stage::Reflect);
+                session.update_clock(view, now, false);
             }
             (Stage::Choose, "step-away" | "puzzle") => {
-                let deadline = now + Duration::from_secs(180);
                 let stage = if action == "puzzle" {
                     session.blocks.deal(new_id().as_u128());
                     session.publish_blocks(view);
-                    Stage::Puzzle(deadline)
+                    Stage::Puzzle
                 } else {
-                    Stage::StepAway(deadline)
+                    Stage::StepAway
                 };
-                view.set_mindful_seconds(180);
                 session.set_stage(view, stage);
+                session.update_clock(view, now, false);
             }
-            (Stage::Puzzle(deadline), "place") if now < deadline && (0..192).contains(&value) => {
+            (Stage::Puzzle, "place")
+                if session.deadline.is_some_and(|deadline| now < deadline)
+                    && super::super::mindful_window_focused(view)
+                    && (0..192).contains(&value) =>
+            {
                 if session.blocks.place(value as usize, || new_id().as_u128()) {
                     session.publish_blocks(view);
                 }
@@ -439,11 +476,17 @@ impl Page {
     }
 
     pub(super) fn type_protection_challenge(&self, view: &WebsitesWindow, key: &str) {
-        let (response, notice) = schedule::type_challenge(
-            &view.get_protection_challenge(),
-            &view.get_protection_response(),
-            key,
-        );
+        let challenge = view.get_protection_challenge();
+        if challenge.is_empty()
+            || !self
+                .mindful
+                .as_ref()
+                .is_some_and(|session| matches!(session.stage, Stage::Verify))
+        {
+            return;
+        }
+        let (response, notice) =
+            type_protection_prefix(&challenge, &view.get_protection_response(), key);
         view.set_protection_response(response.into());
         view.set_protection_notice(notice.into());
     }

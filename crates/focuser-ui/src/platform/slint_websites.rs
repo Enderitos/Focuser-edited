@@ -21,7 +21,7 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
-use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::GetForegroundWindow};
+use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic}};
 
 #[path = "slint_acrylic.rs"]
 mod acrylic;
@@ -244,7 +244,9 @@ fn show_websites(state: Arc<Backend>) -> anyhow::Result<()> {
     }
     // The initial snapshot covers the foreground activation just requested.
     // If Windows left the window in the background, refresh when it gains focus.
-    refreshed_focus.set(Some(is_foreground(view.window()) && !view.get_failed()));
+    let foreground = is_foreground(view.window());
+    set_mindful_window_focus(&view, foreground);
+    refreshed_focus.set(Some(foreground && !view.get_failed()));
     VIEW.with_borrow_mut(|slot| *slot = Some(view.clone_strong()));
     if let Some(published) = published {
         published.set(Some(timing.stamp()));
@@ -255,8 +257,27 @@ fn show_websites(state: Arc<Backend>) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn refresh_on_focus(view: &WebsitesWindow, refreshed: &Cell<Option<bool>>, active: bool) {
+fn mindful_window_focused(view: &WebsitesWindow) -> bool {
+    view.get_mindful_window_active()
+        && !view.window().is_minimized()
+        && view.window().with_winit_window(|window| {
+            win32_hwnd(window).is_some_and(|hwnd| {
+                // SAFETY: Both calls query the state of the live window without activating it.
+                unsafe { GetForegroundWindow() == hwnd && !IsIconic(hwnd).as_bool() }
+            })
+        }).unwrap_or(true)
+}
+
+fn set_mindful_window_focus(view: &WebsitesWindow, active: bool) {
     view.set_mindful_window_active(active);
+    if view.get_protection_dialog() == 2 {
+        // Deliver the native edge synchronously so a quick loss and regain cannot coalesce.
+        view.invoke_mindful_action("window-focus".into(), 0);
+    }
+}
+
+fn refresh_on_focus(view: &WebsitesWindow, refreshed: &Cell<Option<bool>>, active: bool) {
+    set_mindful_window_focus(view, active);
     if refreshed.get().is_some() && refreshed.replace(Some(active)) == Some(false) && active {
         // Defer backend reads until Slint has processed the focus event.
         let _ = view.as_weak().upgrade_in_event_loop(|view| {

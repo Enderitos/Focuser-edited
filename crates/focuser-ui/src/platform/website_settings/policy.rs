@@ -14,7 +14,7 @@ use focuser_common::{
 use windows::Win32::{
     Foundation::{LPARAM, LRESULT, WPARAM},
     UI::{
-        Controls::EM_SETPASSWORDCHAR,
+        Controls::{EM_EMPTYUNDOBUFFER, EM_SETPASSWORDCHAR},
         Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_INSERT, VK_SHIFT},
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
     },
@@ -52,6 +52,7 @@ const UNLOCK: usize = 212;
 const DAILY_SELECT: usize = 220;
 
 const LOCK_SCOPE: usize = 221;
+const PROTECTION_RESPONSE: usize = 222;
 
 pub(super) fn is_button(id: usize) -> bool {
     if (PROTECT..=UNLOCK).contains(&id) {

@@ -163,7 +163,14 @@ impl ProtectionForm {
         ui.button("Get typing challenge", (16, 261, 175, 25), CHALLENGE)?;
         let challenge = ui.multiline((201, 261, 425, 94), true)?;
         ui.label("Type the password or challenge", (16, 365, 610, 18))?;
-        let response = ui.edit((16, 386, 450, 25), true, 32767)?;
+        let response = ui.child(
+            w!("EDIT"),
+            "",
+            WS_TABSTOP | WS_BORDER | WINDOW_STYLE((ES_AUTOHSCROLL | ES_PASSWORD) as u32),
+            (16, 386, 450, 25),
+            PROTECTION_RESPONSE,
+        )?;
+        send(response, EM_SETLIMITTEXT, 32767);
         ui.button("Unlock", (476, 386, 150, 25), UNLOCK)?;
         // SAFETY: Static subclass procedures attach to controls on this thread.
         unsafe {
@@ -174,6 +181,16 @@ impl ProtectionForm {
             anyhow::ensure!(
                 SetWindowSubclass(response, Some(no_clipboard), 2, challenge.0 as usize).as_bool(),
                 "Could not configure the unlock control."
+            );
+            anyhow::ensure!(
+                SetWindowSubclass(
+                    ui.window,
+                    Some(validate_challenge_edit),
+                    1,
+                    challenge.0 as usize
+                )
+                .as_bool(),
+                "Could not validate typing challenge edits."
             );
         }
         Ok(Self {
@@ -262,6 +279,42 @@ impl ProtectionForm {
         self.render(&read_list(state, list_id)?);
         Ok(Some("Protection updated."))
     }
+}
+
+unsafe extern "system" fn validate_challenge_edit(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    challenge: usize,
+) -> LRESULT {
+    if message == WM_NCDESTROY {
+        // SAFETY: This is the registered subclass on the UI thread.
+        let _ = unsafe { RemoveWindowSubclass(window, Some(validate_challenge_edit), id) };
+    } else if message == WM_COMMAND
+        && wparam.0 & 0xffff == PROTECTION_RESPONSE
+        && wparam.0 >> 16 == EN_CHANGE as usize
+    {
+        let response = HWND(lparam.0 as _);
+        let challenge = long_text(HWND(challenge as _));
+        // SAFETY: Look up the scope combo in the same protection panel.
+        if !challenge.is_empty()
+            && let Ok(scope) = unsafe { GetDlgItem(window, LOCK_SCOPE as i32) }
+            && matches!(
+                LockScope::selected(scope),
+                Ok(LockScope::List | LockScope::Scheduled)
+            )
+            && !challenge.starts_with(&long_text(response))
+        {
+            // EN_CHANGE runs synchronously after the edit. Clearing sends a
+            // second notification whose empty response is a valid prefix.
+            set_text(response, "");
+            send(response, EM_EMPTYUNDOBUFFER, 0);
+        }
+    }
+    // SAFETY: Forward the original notification parameters to the parent procedure.
+    unsafe { DefSubclassProc(window, message, wparam, lparam) }
 }
 
 unsafe extern "system" fn no_clipboard(

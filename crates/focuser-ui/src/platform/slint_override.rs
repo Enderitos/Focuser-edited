@@ -338,10 +338,12 @@ mod tests {
         assert_eq!(view.get_stage(), OverrideStage::Answer);
         assert!(view.get_error().contains("does not match"));
         assert!(view.window().is_visible());
+        assert_eq!(view.get_value(), "Read the prompt");
 
         select_all();
-        key(typed.as_str().into(), true);
-        assert_eq!(view.get_value(), typed.as_str());
+        let padded = format!("  {typed}  ");
+        key(padded.as_str().into(), true);
+        assert_eq!(view.get_value(), padded.as_str());
         key(Key::Return.into(), true);
         assert_eq!(view.get_stage(), OverrideStage::Duration);
         assert!(matches!(

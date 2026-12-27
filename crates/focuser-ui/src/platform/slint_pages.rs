@@ -1451,6 +1451,13 @@ mod tests {
         let complete_break = |activity: &str| {
             assert_eq!(view.get_mindful_step(), "before");
             view.invoke_mindful_action("rate".into(), 10);
+            let focus = |active| super::super::set_mindful_window_focus(&view, active);
+            advance(19);
+            focus(false);
+            assert_eq!(view.get_mindful_seconds(), 20);
+            advance(100);
+            assert_eq!(view.get_mindful_step(), "reflect");
+            focus(true);
             advance(19);
             view.invoke_mindful_action(activity.into(), 0);
             assert_eq!(view.get_mindful_step(), "reflect");
@@ -1466,32 +1473,39 @@ mod tests {
             let board: Vec<_> = view.get_mindful_board().iter().collect();
             let pieces: Vec<_> = view.get_mindful_pieces().iter().collect();
 
-            let update = slint::platform::update_timers_and_animations;
-            view.set_mindful_window_active(false);
-            update();
-            elapse(75);
-            assert_eq!(view.get_mindful_seconds(), 180);
-            view.set_mindful_window_active(true);
-            update();
+            advance(75);
             assert_eq!(view.get_mindful_seconds(), 105);
+            focus(false);
+            assert_eq!(view.get_mindful_seconds(), 180);
+            advance(180);
+            assert_eq!(view.get_mindful_step(), activity);
+            focus(true);
+            assert_eq!(view.get_mindful_seconds(), 180);
+            advance(179);
+            assert_eq!(view.get_mindful_seconds(), 1);
 
+            let update = slint::platform::update_timers_and_animations;
             view.window().set_minimized(true);
             update();
-            elapse(104);
-            assert_eq!(view.get_mindful_seconds(), 105);
+            advance(180);
+            assert_eq!(view.get_mindful_seconds(), 180);
+            assert_eq!(view.get_mindful_step(), activity);
             view.window().set_minimized(false);
             update();
+            advance(179);
             assert_eq!(view.get_mindful_seconds(), 1);
             assert!(view.get_mindful_board().iter().eq(board));
             assert!(view.get_mindful_pieces().iter().eq(pieces));
+
+            // Losing focus after the deadline but before the next tick still resets.
+            elapse(1);
+            focus(false);
+            focus(true);
+            assert_eq!(view.get_mindful_seconds(), 180);
+            advance(179);
             view.invoke_mindful_action("rate".into(), 0);
             assert_eq!(view.get_mindful_step(), activity);
-
-            view.set_mindful_window_active(false);
-            update();
-            elapse(10);
-            view.set_mindful_window_active(true);
-            update();
+            advance(1);
             assert_eq!(view.get_mindful_step(), "after");
             view.invoke_unlock_protection("secret".into());
             view.invoke_confirm_unlock("".into(), true);
@@ -1589,6 +1603,19 @@ mod tests {
         assert_eq!(challenge.len(), 8);
         view.invoke_type_protection_challenge(challenge.clone());
         assert!(view.get_protection_response().is_empty());
+        for key in challenge.chars().take(2) {
+            view.invoke_type_protection_challenge(key.to_string().into());
+        }
+        assert_eq!(view.get_protection_response(), &challenge[..2]);
+        view.invoke_type_protection_challenge(slint::platform::Key::LeftArrow.into());
+        assert_eq!(view.get_protection_response(), &challenge[..2]);
+        view.invoke_type_protection_challenge("".into());
+        assert_eq!(view.get_protection_response(), &challenge[..1]);
+        view.invoke_type_protection_challenge("!".into());
+        assert!(view.get_protection_response().is_empty());
+        assert!(view.get_protection_notice().contains("Start typing"));
+        view.invoke_unlock_protection(challenge.clone());
+        assert_eq!(view.get_mindful_step(), "verify");
         for key in challenge.chars() {
             view.invoke_type_protection_challenge(key.to_string().into());
         }
@@ -2410,6 +2437,14 @@ mod tests {
         assert_eq!(challenge.len(), 8);
         view.invoke_type_override_challenge(challenge.clone());
         assert!(view.get_override_response().is_empty());
+        let wrong = if challenge.starts_with('A') { "B" } else { "A" };
+        view.invoke_type_override_challenge(wrong.into());
+        assert_eq!(view.get_override_response(), wrong);
+        assert!(view.get_override_notice().contains("Mismatch"));
+        super::super::set_mindful_window_focus(&view, false);
+        super::super::set_mindful_window_focus(&view, true);
+        assert_eq!(view.get_override_response(), wrong);
+        view.invoke_type_override_challenge("".into());
         for key in challenge.chars() {
             view.invoke_type_override_challenge(key.to_string().into());
         }

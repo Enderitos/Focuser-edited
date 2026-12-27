@@ -207,6 +207,7 @@ export component MindfulUnlock inherits VerticalLayout {
     }
     if root.timed: VerticalLayout {
         spacing: 8px;
+        Detail { text: "Keep this window active. Switching away or minimizing restarts the countdown."; }
         Copy {
             text: "\{floor(root.seconds / 60)}:" + (mod(root.seconds, 60) < 10 ? "0" : "") + "\{mod(root.seconds, 60)}";
             font-size: 26px; font-weight: 600; color: #c4b5fd; horizontal-alignment: center;
@@ -242,7 +243,7 @@ export component MindfulUnlock inherits VerticalLayout {
         ActionButton { outlined: true; label: "Continue unlocking"; clicked => { root.action("continue", 0); } }
     }
     if root.step == "verify": ProtectionUnlock {
-        action: "Verify"; challenge: root.challenge; response: root.response;
+        action: "Verify"; large-challenge: true; challenge: root.challenge; response: root.response;
         type-key(key) => { root.type-key(key); }
         unlock(value) => { root.verify(value); }
         cancel => { root.cancel(); }

@@ -451,9 +451,9 @@ export component WebsitesWindow inherits Window {
     in property <[bool]> mindful-legal;
     in property <bool> mindful-window-active: true;
     private property <bool> mindful-visible: root.mindful-window-active && !root.minimized;
-    changed mindful-visible => {
-        if root.mindful-visible && root.protection-dialog == 2 {
-            root.mindful-action("tick", 0);
+    changed minimized => {
+        if root.protection-dialog == 2 {
+            root.mindful-action("window-focus", 0);
         }
     }
     callback mindful-action(string, int);
@@ -998,7 +998,7 @@ export component WebsitesWindow inherits Window {
     action-modal := Modal {
         width: root.width;
         height: root.height;
-        panel-width: root.protection-dialog == 2 ? 580px : 478px;
+        panel-width: root.protection-dialog == 2 ? 700px : 478px;
         cancel => { root.cancel-pending(); }
         if root.protection-dialog != 0: VerticalLayout {
             spacing: 10px;

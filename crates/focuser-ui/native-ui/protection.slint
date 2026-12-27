@@ -159,6 +159,7 @@ export component ProtectionUnlock inherits VerticalLayout {
     in property <string> challenge;
     in property <string> response;
     in property <string> action: "Unlock";
+    in property <bool> large-challenge: false;
     callback type-key(string);
     callback unlock(string);
     callback cancel;
@@ -177,10 +178,13 @@ export component ProtectionUnlock inherits VerticalLayout {
         color: Theme.muted; wrap: word-wrap;
     }
     if root.challenge != "": ScrollView {
-        height: min(160px, challenge-copy.preferred-height + 8px);
+        height: min(root.large-challenge ? 220px : 160px, challenge-copy.preferred-height + 8px);
+        content-height: challenge-copy.preferred-height;
         horizontal-scrollbar-policy: always-off;
         challenge-copy := Copy {
-            text: root.challenge; font-family: "monospace"; wrap: char-wrap;
+            text: root.challenge; font-family: root.large-challenge ? "Consolas" : "monospace"; wrap: char-wrap;
+            font-size: root.large-challenge ? 20px : Theme.body-size;
+            letter-spacing: root.large-challenge ? 1px : 0px;
             width: max(0px, parent.width - 14px);
         }
     }

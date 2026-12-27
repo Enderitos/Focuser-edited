@@ -323,3 +323,38 @@ fn modern_requests_target_the_selected_list_and_never_retarget_an_open_dialog() 
     assert_eq!(owner.take_override_settings_request(), Some(second));
     assert_eq!(owner.take_override_settings_request(), None);
 }
+
+#[test]
+fn native_protection_restarts_on_wrong_character_and_keeps_override_editing() {
+    let (state, id) = state_with_list();
+    // SAFETY: Use this module's instance to register and create test controls.
+    let instance = unsafe { HINSTANCE(GetModuleHandleW(None).unwrap().0) };
+    super::super::register_for_test(instance);
+    let panel = PolicyWindow::open(HWND::default(), &state, Some(id), PolicyKind::Protection)
+        .unwrap();
+    let Form::Protection(form) = &panel.form else {
+        panic!("expected the protection form");
+    };
+    set_text(form.challenge, "aB1");
+    let type_char = |character: char| {
+        // SAFETY: Send a single typed character to this thread's live edit control.
+        unsafe { SendMessageW(form.response, WM_CHAR, Some(WPARAM(character as usize)), Some(LPARAM(1))) };
+    };
+    type_char('a');
+    type_char('B');
+    assert_eq!(long_text(form.response), "aB");
+    type_char('\u{8}');
+    assert_eq!(long_text(form.response), "a");
+    type_char('b');
+    assert!(long_text(form.response).is_empty());
+    type_char('a');
+    type_char('B');
+    type_char('1');
+    assert_eq!(long_text(form.response), "aB1");
+
+    // The Intentional Override settings challenge keeps its original edit behavior.
+    set_text(form.response, "");
+    send(form.scope, CB_SETCURSEL, 2);
+    type_char('x');
+    assert_eq!(long_text(form.response), "x");
+}
