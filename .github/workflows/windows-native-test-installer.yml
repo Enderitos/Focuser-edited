@@ -43,14 +43,14 @@ jobs:
             throw 'Use a full lowercase 40-character source commit SHA'
           }
 
-          $watchdog = $env:GITHUB_REF -ceq 'refs/heads/native-win32-watchdog'
+          $watchdog = $env:GITHUB_REF -ceq 'refs/heads/codex/stage-6d-personal-packaging'
           if ($watchdog) {
             if ($env:GITHUB_REPOSITORY -cne 'Enderitos/Focuser-edited' -or
                 $env:NATIVE_VARIANT -cne 'native-slint' -or
-                $env:SOURCE_SHA -cne '7a02ebf636830e1365aaf00f288adce54f5177a5') {
+                $env:SOURCE_SHA -cne 'c44c89024165982b3bdb7cbeee0fa587bce6d55b') {
               throw 'Watchdog packaging is approved only for the reviewed Slint source in Enderitos/Focuser-edited'
             }
-            $env:SOURCE_BRANCH = 'native-win32-watchdog'
+            $env:SOURCE_BRANCH = 'codex/stage-6d-personal-packaging'
             "SOURCE_BRANCH=$env:SOURCE_BRANCH" >> $env:GITHUB_ENV
           }
 
@@ -108,8 +108,8 @@ jobs:
               'Test safe application data deletion',
               'Test preservation of unrelated hosts entries'
             )
-            $previewRunId = 52090769395
-            $trayRunId = 52090769428
+            $previewRunId = 52122080237
+            $trayRunId = 52117041189
           }
           if ($env:PREVIEW_BUILD -eq 'true') {
             $requiredPreview = @(
@@ -120,15 +120,16 @@ jobs:
               'Check scheduled Slint runtime validation and report hosted shell limits',
               'Test payload rejection paths', 'Stage the release binaries and manifest', 'Upload the validated Slint payload'
             )
-            $preview = Find-ValidatedRun 'windows-slint-preview.yml' 'preview' $requiredPreview $env:SOURCE_SHA $previewRunId
+            $preview = Find-ValidatedRun 'windows-stage-6d-payload.yml' 'preview' $requiredPreview 'c34c571d6d4ca63f54e61f6df1b1ed5529eb9678' $previewRunId
             if (-not $preview) { throw "No successful windows-slint-preview.yml validation for $env:SOURCE_SHA on $env:SOURCE_BRANCH" }
             $signedSteps = @('Attest immutable Slint payload', 'Verify published payload through the installer download path')
-            $signed = Find-ValidatedRun 'windows-slint-preview.yml' 'provenance' $signedSteps $env:SOURCE_SHA $preview.id
+            $signed = Find-ValidatedRun 'windows-stage-6d-payload.yml' 'provenance' $signedSteps 'c34c571d6d4ca63f54e61f6df1b1ed5529eb9678' $preview.id
             if (-not $signed -or $signed.run_attempt -ne $preview.run_attempt) { throw 'Missing validated Slint provenance for this attempt' }
             "PREVIEW_ATTEMPT=$($preview.run_attempt)" >> $env:GITHUB_ENV
             "PREVIEW_CI=$($preview.id)" >> $env:GITHUB_ENV
           }
 
+          if ($watchdog) { $env:SOURCE_BRANCH = 'codex/stage-6d-scheduling-startup' }
           $tray = Find-ValidatedRun 'windows-native-tray.yml' $trayJob $traySteps $env:SOURCE_SHA $trayRunId
           if ($tray) {
             if ($watchdog) {
@@ -141,8 +142,11 @@ jobs:
               )
               $trayCompile = Find-ValidatedRun 'windows-native-tray.yml' 'compile' $trayCompileSteps $env:SOURCE_SHA $trayRunId
               if (-not $trayCompile) { throw "Missing native-tray compile and protection validation for $env:SOURCE_SHA" }
-              Write-Output 'Approved for personal Windows validation only. Exact-source strict scheduled Slint runtime passed on AC power with Defender enabled (test run 52076604332, attempt 1, artifact 17963157002).'
+              Write-Output 'Approved for personal Windows validation only. Exact-source strict scheduled Slint runtime passed on AC power with Defender enabled (test run 52118661872, attempt 1, artifact 17980017124).'
               "UNINSTALL_CI=$($tray.id)" >> $env:GITHUB_ENV
+              "SOURCE_BRANCH=codex/stage-6d-personal-packaging" >> $env:GITHUB_ENV
+              "PAYLOAD_WORKFLOW=.github/workflows/windows-stage-6d-payload.yml" >> $env:GITHUB_ENV
+              "PAYLOAD_WORKFLOW_SHA=c34c571d6d4ca63f54e61f6df1b1ed5529eb9678" >> $env:GITHUB_ENV
             } else {
               "ORDINARY_CI=$($tray.id)" >> $env:GITHUB_ENV
             }
@@ -363,7 +367,7 @@ jobs:
           push-to-registry: false
 
       - name: Verify personal installer and evidence attestations
-        if: github.ref_name == 'native-win32-watchdog'
+        if: github.ref_name == 'codex/stage-6d-personal-packaging'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
