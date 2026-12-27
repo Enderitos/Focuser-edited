@@ -142,6 +142,7 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
         startup_recovery::note_start(login);
     }
     focuser_common::blocking_time::anchor_native_resident();
+    lifecycle::begin_browser_usage();
     let state = crate::open_app_state()?;
     if elevated {
         if let Ok(engine) = state.engine.lock() {

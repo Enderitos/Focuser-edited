@@ -176,16 +176,26 @@ mod imp {
     }
 
     pub(super) fn task_status() -> Option<bool> {
-        let out = schtasks(&["/query", "/tn", TASK, "/fo", "list"])?;
-        if !out.status.success() {
-            return None;
+        #[cfg(not(feature = "desktop"))]
+        return crate::platform::startup_recovery::native_startup_task_status().unwrap_or_else(
+            |error| {
+                warn!(%error, "Could not read the Windows startup task");
+                None
+            },
+        );
+        #[cfg(feature = "desktop")]
+        {
+            let out = schtasks(&["/query", "/tn", TASK, "/fo", "list"])?;
+            if !out.status.success() {
+                return None;
+            }
+            // Same scheduler status used by the desktop and startup paths.
+            Some(
+                !String::from_utf8_lossy(&out.stdout)
+                    .to_ascii_lowercase()
+                    .contains("disabled"),
+            )
         }
-        // Same scheduler status used by the desktop and startup paths.
-        Some(
-            !String::from_utf8_lossy(&out.stdout)
-                .to_ascii_lowercase()
-                .contains("disabled"),
-        )
     }
 
     pub fn set_task(enabled: bool) -> TaskChange {
@@ -398,7 +408,7 @@ pub fn reconcile_scheduled_start(db: &focuser_core::db::Database) {
         return;
     };
     let enabled = saved == "1";
-    if enabled != imp::task_enabled() {
+    if imp::task_status().is_some_and(|registered| enabled != registered) {
         let _ = imp::set_task(enabled);
     }
 }

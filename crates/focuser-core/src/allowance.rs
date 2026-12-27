@@ -3,7 +3,7 @@
 //! quota is exhausted the target is added to a transient block set that
 //! the extension picks up on its next rules poll.
 
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, TimeDelta, TimeZone};
 use focuser_common::allowance::{Allowance, AllowanceMatch, AllowanceTick};
 use focuser_common::blocking_time::local_now;
 use focuser_common::error::Result;
@@ -114,8 +114,16 @@ impl AllowanceTracker {
     /// Handle one tick. Attributes the tick to any matching allowance,
     /// increments usage, and updates the blocked set when exhausted.
     pub fn ingest_tick(&self, db: &Database, tick: &AllowanceTick) -> Result<()> {
-        let now = local_now();
-        if db.ingest_shared_at(tick, now)? || tick.shared_only {
+        self.ingest_tick_at(db, tick, local_now())
+    }
+
+    fn ingest_tick_at<T: TimeZone>(
+        &self,
+        db: &Database,
+        tick: &AllowanceTick,
+        now: DateTime<T>,
+    ) -> Result<()> {
+        if db.ingest_shared_at(tick, now.clone())? || tick.shared_only {
             return Ok(());
         }
         let mut inner = self.inner.lock().expect("tracker mutex poisoned");
@@ -131,6 +139,10 @@ impl AllowanceTracker {
             .unwrap_or(TICK_INCREMENT_SECS)
             .clamp(1, 120);
 
+        let inc = seconds_in_current_day(&now, inc);
+        if inc == 0 {
+            return Ok(());
+        }
         let matches = find_matching_allowances(db, tick)?;
         for a in matches {
             if !a.enabled {
@@ -337,6 +349,27 @@ impl AllowanceTracker {
     }
 }
 
+// A daily tick describes current activity. Do not charge the new day's
+// allowance for the unobserved portion before its local calendar boundary.
+fn seconds_in_current_day<T: TimeZone>(now: &DateTime<T>, seconds: u32) -> u32 {
+    let day = now.date_naive();
+    let in_day =
+        |seconds| (now.clone() - TimeDelta::seconds(i64::from(seconds))).date_naive() == day;
+    if in_day(seconds) {
+        return seconds;
+    }
+    let (mut low, mut high) = (0, seconds);
+    while low < high {
+        let middle = (low + high).div_ceil(2);
+        if in_day(middle) {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    low
+}
+
 fn find_matching_allowances(db: &Database, tick: &AllowanceTick) -> Result<Vec<Allowance>> {
     let all = db.list_allowances()?;
     let mut out = Vec::new();
@@ -387,6 +420,41 @@ mod tests {
 
     fn mk_db() -> Database {
         Database::open_in_memory().unwrap()
+    }
+
+    #[test]
+    fn daily_usage_on_restart_credits_only_the_current_date() {
+        use chrono::{TimeZone, Utc};
+        let db = mk_db();
+        let allowance = Allowance::new(AllowanceMatch::Domain("example.com".into()), 90, false);
+        db.create_allowance(&allowance).unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 9, 26, 0, 0, 5).unwrap();
+        let today = now.date_naive();
+        let yesterday = today.pred_opt().unwrap();
+        db.increment_allowance_usage_on(allowance.id, 90, yesterday)
+            .unwrap();
+        let tracker = AllowanceTracker::new();
+        tracker
+            .ingest_tick_at(
+                &db,
+                &AllowanceTick {
+                    hostname: Some("example.com".into()),
+                    url: None,
+                    app_exe: None,
+                    shared_active: false,
+                    shared_only: false,
+                    active: true,
+                    source: "browser".into(),
+                    increment_secs: Some(30),
+                },
+                now,
+            )
+            .unwrap();
+        assert_eq!(
+            db.get_allowance_used_on(allowance.id, yesterday).unwrap(),
+            90
+        );
+        assert_eq!(db.get_allowance_used_on(allowance.id, today).unwrap(), 5);
     }
 
     #[test]

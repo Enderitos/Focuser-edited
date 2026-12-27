@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, Utc};
 use focuser_common::error::Result;
-use focuser_common::extension::{ExtensionListScope, ExtensionRuleSet};
+use focuser_common::extension::ExtensionRuleSet;
 use focuser_common::host::{
     any_host_matches, canonical_host, host_matches, website_wildcard_matches_url, wildcard_matches,
 };
@@ -165,12 +165,7 @@ impl BlockEngine {
             return Ok(Unavailable);
         };
         let inputs = self.rule_inputs_at(now);
-        let baseline = inputs.compile(allowance_domains, &[]);
-        let baseline_allows = baseline.scopes.is_empty() && site.allowed_by(&baseline);
         let report_status = matches!(request.action, OverrideAction::QuestionWithStatus);
-        if baseline_allows && !report_status {
-            return Ok(Unavailable);
-        }
         let list_id = match &request.action {
             OverrideAction::Question | OverrideAction::QuestionWithStatus => None,
             OverrideAction::Answer { list_id, .. } | OverrideAction::Grant { list_id, .. } => {
@@ -180,29 +175,29 @@ impl BlockEngine {
         let grants = self.db().active_site_grants(now.timestamp_millis())?;
         let matching: Vec<_> = inputs
             .website_scopes()
-            .filter(|(_, scope)| site.blocked_by(&scope.rules))
+            .filter(|(list, scope)| {
+                site.blocked_by(&scope.rules)
+                    && !(list
+                        .intentional_override
+                        .as_ref()
+                        .is_some_and(|config| config.enabled)
+                        && grants
+                            .get(&list.id.to_string())
+                            .is_some_and(|entries| entries.contains(&site.hostname)))
+            })
             .collect();
         let shared = matching
             .iter()
             .any(|(_, scope)| scope.shared_permits.is_some());
-        let has_allowance = !baseline.scopes.is_empty()
-            && !shared
-            && any_host_matches(allowance_domains, &site.hostname);
+        let has_allowance = !shared && any_host_matches(allowance_domains, &site.hostname);
         let mut still_blocked = false;
         let eligible = matching.into_iter().find_map(|(list, scope)| {
             if scope.shared_permits == Some(true) || (has_allowance && !scope.scheduled) {
                 return None;
             }
             let config = list.intentional_override.as_ref().filter(|c| c.enabled);
-            if config.is_some()
-                && grants
-                    .get(&list.id.to_string())
-                    .is_some_and(|grants| grants.contains(&site.hostname))
-            {
-                return None;
-            }
             still_blocked = true;
-            if baseline_allows || list_id.is_some_and(|id| id != list.id) {
+            if list_id.is_some_and(|id| id != list.id) {
                 return None;
             }
             Some((list.id, list.name.clone(), config?.clone()))
@@ -219,7 +214,7 @@ impl BlockEngine {
                 return Ok(AlreadyActive {
                     hostname: site.hostname,
                     expires_at_ms,
-                    still_blocked: still_blocked && !baseline_allows,
+                    still_blocked,
                 });
             }
             return Ok(Unavailable);
@@ -293,8 +288,9 @@ impl BlockEngine {
         spent_domains: &[String],
         now: DateTime<Local>,
     ) -> Result<ExtensionRuleSet> {
-        self.rule_inputs_with_overrides_at(now)?
-            .compile_with_overrides(allowance_domains, spent_domains)
+        Ok(self
+            .rule_inputs_with_overrides_at(now)?
+            .compile(allowance_domains, spent_domains))
     }
 
     pub(crate) fn rule_inputs_with_overrides_at(
@@ -310,81 +306,6 @@ impl BlockEngine {
             inputs.grants = self.db().active_site_grants(now.timestamp_millis())?;
         }
         Ok(inputs)
-    }
-}
-
-impl ExtensionRuleInputs {
-    pub(crate) fn compile_with_overrides(
-        &self,
-        allowance_domains: &[String],
-        spent_domains: &[String],
-    ) -> Result<ExtensionRuleSet> {
-        let mut rules = self.compile(allowance_domains, spent_domains);
-        let grants = &self.grants;
-        if grants.is_empty() {
-            return Ok(rules);
-        }
-        let flat = rules.scopes.is_empty();
-        let mut changed = false;
-        // Shared allowances already produced one scope per active list,
-        // followed by a possible spent-domain scope. Only build missing scopes.
-        if flat {
-            rules.scopes = self.website_scopes().map(|(_, scope)| scope).collect();
-        }
-        for ((list, _), scope) in self.active_lists().zip(&mut rules.scopes) {
-            if flat {
-                // Preserve legacy exceptions for unrelated traffic.
-                scope
-                    .rules
-                    .allowed_domains
-                    .clone_from(&rules.allowed_domains);
-                scope
-                    .rules
-                    .allowed_url_paths
-                    .clone_from(&rules.allowed_url_paths);
-                scope
-                    .rules
-                    .allowed_wildcards
-                    .clone_from(&rules.allowed_wildcards);
-            }
-            if list
-                .intentional_override
-                .as_ref()
-                .is_some_and(|config| config.enabled)
-                && let Some(grants) = grants.get(&list.id.to_string())
-            {
-                // A literal in this field matches the canonical hostname only.
-                // allowed_domains would also exempt subdomains.
-                scope.rules.allowed_wildcards.extend(grants.iter().cloned());
-                changed = true;
-            }
-        }
-        if !changed {
-            if flat {
-                rules.scopes.clear();
-            }
-            return Ok(rules);
-        }
-        if flat && !spent_domains.is_empty() {
-            let mut spent = ExtensionRuleSet::empty();
-            spent.allowed_domains.clone_from(&rules.allowed_domains);
-            spent.allowed_url_paths.clone_from(&rules.allowed_url_paths);
-            spent.allowed_wildcards.clone_from(&rules.allowed_wildcards);
-            spent.blocked_domains = spent_domains.to_vec();
-            rules.scopes.push(ExtensionListScope {
-                rules: spent,
-                shared_permits: None,
-                scheduled: true,
-            });
-        }
-        // The HTTP body and ETag change with the scopes. The legacy version
-        // changes too, without putting timestamps or secrets on the wire.
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let mut hasher = DefaultHasher::new();
-        rules.version.hash(&mut hasher);
-        serde_json::to_string(&rules.scopes)?.hash(&mut hasher);
-        rules.version = hasher.finish();
-        Ok(rules)
     }
 }
 
@@ -404,7 +325,7 @@ fn expiration(now: i64, minutes: &str) -> Option<i64> {
     )
 }
 
-struct Site<'a> {
+pub(crate) struct Site<'a> {
     url: &'a str,
     raw_host: &'a str,
     hostname: String,
@@ -412,7 +333,7 @@ struct Site<'a> {
 }
 
 impl<'a> Site<'a> {
-    fn parse(url: &'a str) -> Option<Self> {
+    pub(crate) fn parse(url: &'a str) -> Option<Self> {
         // The browser supplies a serialized URL. Keep the authority and path
         // separate so a hostname mentioned in a query can never name a grant.
         let (scheme, bare) = url.split_once("://")?;
@@ -466,16 +387,19 @@ impl<'a> Site<'a> {
                 .iter()
                 .any(|rule| wildcard_matches(rule, self.raw_host))
             || rules.allowed_url_paths.iter().any(|entry| {
-                entry.split_once('/').is_some_and(|(host, path)| {
-                    host_matches(host, self.raw_host)
-                        && self
-                            .path
-                            .strip_prefix(&format!("/{}", path.to_lowercase()))
-                            .is_some_and(|rest| {
-                                rest.is_empty() || rest.starts_with(['/', '?', '&'])
-                            })
+                entry.find('/').is_some_and(|split| {
+                    let (host, path) = entry.split_at(split);
+                    self.matches_page(host, path)
                 })
             })
+    }
+
+    pub(crate) fn matches_page(&self, host: &str, path: &str) -> bool {
+        host_matches(host, self.raw_host)
+            && self
+                .path
+                .strip_prefix(&path.to_lowercase())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '&']))
     }
 
     fn blocked_by(&self, rules: &ExtensionRuleSet) -> bool {
@@ -766,7 +690,7 @@ mod tests {
     }
 
     #[test]
-    fn projection_preserves_other_lists_flat_exceptions_and_allowances() {
+    fn projection_keeps_other_lists_exceptions_and_allowances_independent() {
         let db = Database::open_in_memory().unwrap();
         let mut list = configured_list(&db);
         list.websites.push(WebsiteRule::domain("unrelated.test"));
@@ -801,15 +725,11 @@ mod tests {
             .iter()
             .find(|s| s.rules.allowed_wildcards == ["example.com"])
             .unwrap();
+        assert!(granting.rules.allowed_domains.is_empty());
+        assert!(granting.rules.allowed_url_paths.is_empty());
+        assert_eq!(rules.allowance_domains, ["metered.test"]);
         assert!(
-            granting
-                .rules
-                .allowed_domains
-                .contains(&"metered.test".into())
-        );
-        assert!(
-            granting
-                .rules
+            rules
                 .allowed_url_paths
                 .contains(&"unrelated.test/allowed".into())
         );
@@ -825,8 +745,8 @@ mod tests {
                     .any(|s| Site::parse(site).unwrap().blocked_by(&s.rules))
             );
         }
-        assert!(rules.scopes.iter().all(|s| {
-            !Site::parse("https://unrelated.test/allowed")
+        assert!(rules.scopes.iter().any(|s| {
+            Site::parse("https://unrelated.test/allowed")
                 .unwrap()
                 .blocked_by(&s.rules)
         }));
@@ -841,6 +761,59 @@ mod tests {
             serde_json::to_value(engine.compile_extension_rules_at(&allowances, &spent, expired))
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn independent_schedule_blocks_a_page_through_another_lists_exceptions() {
+        use chrono::{Datelike, NaiveTime, TimeZone};
+        use focuser_common::types::{Schedule, TimeSlot};
+
+        let db = Database::open_in_memory().unwrap();
+        let mut general = BlockList::new("General");
+        general.websites.push(WebsiteRule::domain("example.com"));
+        general
+            .exceptions
+            .push(ExceptionRule::domain("example.com/allowed"));
+        db.create_block_list(&general).unwrap();
+
+        let at = |hour| {
+            Local
+                .with_ymd_and_hms(2026, 9, 21, hour, 0, 0)
+                .single()
+                .unwrap()
+        };
+        let mut work = BlockList::new("Scheduled");
+        work.websites.push(WebsiteRule::keyword("allowed"));
+        work.schedule = Some(Schedule {
+            id: work.id,
+            name: "Work".into(),
+            enabled: true,
+            time_slots: vec![TimeSlot::new(
+                at(9).weekday(),
+                NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
+                NaiveTime::from_hms_opt(17, 0, 0).unwrap(),
+            )],
+        });
+        db.create_block_list(&work).unwrap();
+
+        let engine = BlockEngine::new(db).unwrap();
+        let site = Site::parse("https://example.com/allowed").unwrap();
+        let allowance = ["example.com".to_owned()];
+        let before = engine.compile_extension_rules_at(&allowance, &[], at(8));
+        assert!(!site.blocked_by(&before));
+        let active = engine.compile_extension_rules_at(&allowance, &[], at(9));
+        assert_eq!(active.allowance_domains, allowance);
+        assert_eq!(active.scopes.len(), 2);
+        assert!(
+            active
+                .scopes
+                .iter()
+                .all(|scope| site.blocked_by(&scope.rules) == scope.scheduled)
+        );
+        let after = engine.compile_extension_rules_at(&allowance, &[], at(17));
+        assert!(!site.blocked_by(&after));
+        assert_ne!(before.version, active.version);
+        assert_eq!(before.version, after.version);
     }
 
     #[test]
@@ -884,7 +857,7 @@ mod tests {
             engine
                 .respond_to_override(question(), &["example.com".into()], now, Instant::now())
                 .unwrap(),
-            OverrideReply::Unavailable
+            OverrideReply::Question { .. }
         ));
         assert!(
             engine

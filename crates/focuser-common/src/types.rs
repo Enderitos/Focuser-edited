@@ -165,7 +165,7 @@ impl BlockList {
             return None;
         }
         let (started_at, expires_at) = self.occurrence_at(now.clone())?;
-        if self.schedule_bypassed_at(now.with_timezone(&Utc)) {
+        if self.schedule_bypassed_at(now.with_timezone(&Utc), expires_at) {
             return None;
         }
         Some(Protection {
@@ -177,10 +177,11 @@ impl BlockList {
         })
     }
 
-    fn schedule_bypassed_at(&self, now: DateTime<Utc>) -> bool {
-        self.schedule_unlocked_until
-            .max(self.scheduled_edit_until)
-            .is_some_and(|end| now < end)
+    fn schedule_bypassed_at(&self, now: DateTime<Utc>, occurrence_end: DateTime<Utc>) -> bool {
+        self.schedule_unlocked_until == Some(occurrence_end)
+            || self
+                .scheduled_edit_until
+                .is_some_and(|end| now < end && end <= occurrence_end)
     }
 
     /// The next temporary unlock to expire. Expiry needs no database write.
@@ -204,9 +205,9 @@ impl BlockList {
         if self.scheduled_protection.is_none() {
             return ScheduledLockState::Off;
         }
-        if self.occurrence_at(now.clone()).is_none() {
+        let Some((_, expires_at)) = self.occurrence_at(now.clone()) else {
             return ScheduledLockState::Inactive;
-        }
+        };
         // A separate manual commitment can still prohibit editing.
         if self
             .manual_protection_at(now.with_timezone(&Utc))
@@ -214,7 +215,7 @@ impl BlockList {
         {
             return ScheduledLockState::Locked;
         }
-        if self.schedule_bypassed_at(now.with_timezone(&Utc)) {
+        if self.schedule_bypassed_at(now.with_timezone(&Utc), expires_at) {
             return ScheduledLockState::UnlockedForEditing;
         }
         if self.enabled {

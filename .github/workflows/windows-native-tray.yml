@@ -2,7 +2,7 @@ name: Windows native tray milestone
 
 on:
   push:
-    branches: [native-win32-tray-milestone, native-win32-website-management, codex/slint-websites-ci, native-win32-watchdog, codex/stage-6a-windows-reliability, codex/stage-6b-native-recovery, codex/stage-6c-extension-reliability]
+    branches: [native-win32-tray-milestone, native-win32-website-management, codex/slint-websites-ci, native-win32-watchdog, codex/stage-6a-windows-reliability, codex/stage-6b-native-recovery, codex/stage-6c-extension-reliability, codex/stage-6d-scheduling-startup]
   workflow_dispatch:
 
 concurrency:
@@ -63,11 +63,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-ui -p focuser-native --no-default-features --features focuser-ui/native-tray --bin focuser-ui machine_install::tests::
       - name: Test shared Mindful Unlock protection
-        if: github.ref_name == 'native-win32-watchdog' || github.ref_name == 'codex/stage-6a-windows-reliability' || github.ref_name == 'codex/stage-6b-native-recovery' || github.ref_name == 'codex/stage-6c-extension-reliability'
+        if: github.ref_name == 'native-win32-watchdog' || github.ref_name == 'codex/stage-6a-windows-reliability' || github.ref_name == 'codex/stage-6b-native-recovery' || github.ref_name == 'codex/stage-6c-extension-reliability' || github.ref_name == 'codex/stage-6d-scheduling-startup'
         shell: pwsh
         run: cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-app -p focuser-ui -p focuser-native --no-default-features --features focuser-ui/native-tray --lib mindful_unlock
       - name: Test classic Win32 browser synchronization
-        if: github.ref_name == 'codex/stage-6a-windows-reliability' || github.ref_name == 'codex/stage-6b-native-recovery' || github.ref_name == 'codex/stage-6c-extension-reliability'
+        if: github.ref_name == 'codex/stage-6a-windows-reliability' || github.ref_name == 'codex/stage-6b-native-recovery' || github.ref_name == 'codex/stage-6c-extension-reliability' || github.ref_name == 'codex/stage-6d-scheduling-startup'
         shell: pwsh
         run: |
           cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-ui -p focuser-native --no-default-features --features focuser-ui/native-tray --bin focuser-ui -- api::tests:: --test-threads=1
@@ -76,7 +76,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-ui -p focuser-native --no-default-features --features focuser-ui/native-tray --bin focuser-native --test native_messaging
   uninstall:
-    if: github.ref_name == 'native-win32-watchdog' || github.ref_name == 'codex/stage-6b-native-recovery' || github.ref_name == 'codex/stage-6c-extension-reliability'
+    if: github.ref_name == 'native-win32-watchdog' || github.ref_name == 'codex/stage-6b-native-recovery' || github.ref_name == 'codex/stage-6c-extension-reliability' || github.ref_name == 'codex/stage-6d-scheduling-startup'
     runs-on: windows-2025
     timeout-minutes: 25
     steps:

@@ -7,7 +7,8 @@ $source = Join-Path $PSScriptRoot 'machine-startup.ps1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($source, [ref] $tokens, [ref] $errors)
 if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
 foreach ($name in 'Assert-NoRunningFocuser', 'Assert-StartupTaskIdle', 'Suspend-FocuserTasks',
-    'Set-StartupBatterySettings', 'Assert-StartupBatterySettings',
+    'Resolve-AccountSid', 'Set-StartupBatterySettings', 'Assert-StartupBatterySettings',
+    'Set-StartupSchedule', 'Assert-StartupSchedule',
     'Set-RecoverySchedule', 'Assert-RecoverySchedule', 'Assert-RecoveryActive',
     'Get-TaskGrantMasks', 'Assert-ProtectedTaskAcl', 'Confirm-RegisteredTaskAcl') {
     $function = $ast.Find({
@@ -146,6 +147,31 @@ Write-Output 'Both battery settings are applied and a mismatch in either value i
 # Validate that Windows round-trips the timed check's minute cadence and
 # battery options. The ordinary startup definition remains logon-triggered.
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$startup = $scheduler.NewTask(0)
+Set-StartupSchedule $startup $sid
+$startupAction = $startup.Actions.Create(0)
+$startupAction.Path = $installed
+$readBack = $scheduler.NewTask(0)
+$readBack.XmlText = $startup.XmlText
+Assert-StartupSchedule $readBack $sid
+foreach ($change in @(
+    { $readBack.Triggers.Item(1).Enabled = $false },
+    { $readBack.Settings.MultipleInstances = 0 },
+    { $readBack.Settings.ExecutionTimeLimit = 'PT1M' }
+)) {
+    $readBack.XmlText = $startup.XmlText
+    & $change
+    $rejected = $false
+    try {
+        Assert-StartupSchedule $readBack $sid
+    } catch {
+        if ($_.Exception.Message -cne 'The startup task did not retain its interactive logon schedule.') { throw }
+        $rejected = $true
+    }
+    if (!$rejected) { throw 'Read-back accepted an altered startup definition.' }
+}
+Write-Output 'Windows retains the single interactive logon trigger and both battery settings.'
+
 Set-RecoverySchedule $definition
 $action = $definition.Actions.Create(0)
 $action.Path = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'

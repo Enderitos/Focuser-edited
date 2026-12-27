@@ -71,6 +71,8 @@ struct RecoveryState {
     missed_probes: u8,
     last_request_utc: Option<i64>,
     last_request_tick: Option<u64>,
+    clock_anchor: Option<focuser_common::blocking_time::Anchor>,
+    pending_clock_recovery: bool,
 }
 
 impl RecoveryState {
@@ -94,6 +96,21 @@ impl RecoveryState {
         self.authorized_exit = false;
         self.upgrade_exit = None;
         self.missed_probes = 0;
+        self.pending_clock_recovery = false;
+    }
+
+    fn recovery_clock(
+        &self,
+        enrollment: &Enrollment,
+    ) -> Option<focuser_common::blocking_time::Anchor> {
+        self.clock_anchor.filter(|_| {
+            enrollment.scheduled_run.is_some()
+                && !self.authorized_exit
+                && self.pending_clock_recovery
+                && self.enrolled.as_ref().is_some_and(|previous| {
+                    previous.session == enrollment.session && previous.image == enrollment.image
+                })
+        })
     }
 
     fn authorize_exit(&mut self, pid: u32) -> bool {
@@ -113,6 +130,8 @@ impl RecoveryState {
         self.authorized_exit = true;
         self.upgrade_exit = None;
         self.missed_probes = 0;
+        self.clock_anchor = None;
+        self.pending_clock_recovery = false;
     }
 
     fn record_health(&mut self, responsive: bool) -> bool {
@@ -143,6 +162,7 @@ impl RecoveryState {
         self.missed_probes = 0;
         self.attempts += 1;
         self.last_request_tick = Some(tick_ms);
+        self.pending_clock_recovery = true;
         true
     }
 }
@@ -510,6 +530,15 @@ impl Scheduler {
     }
 }
 
+pub(crate) fn native_startup_task_status() -> Result<Option<bool>> {
+    let scheduler = Scheduler::connect()?;
+    let Some(task) = scheduler.task(STARTUP)? else {
+        return Ok(None);
+    };
+    // SAFETY: The task belongs to the connected COM apartment.
+    Ok(Some(unsafe { task.Enabled()? }.as_bool()))
+}
+
 /// Consult only the machine-owned task definitions. An administrator can
 /// disable either task to pause recovery, including at install time.
 fn enabled_startup_task(scheduler: &Scheduler) -> Result<Option<IRegisteredTask>> {
@@ -702,6 +731,13 @@ fn mark_start(scheduled: bool) -> Result<()> {
     lock.lock()?;
     let key = config.session()?;
     let mut state = key.state(logon_id()?)?;
+    // This volatile, machine-owned state lasts for the current Windows boot.
+    // A recovered resident keeps the elapsed UTC timeline of the departed one.
+    if let Some(anchor) = state.recovery_clock(&enrollment) {
+        focuser_common::blocking_time::adopt_native_anchor(anchor);
+    }
+    focuser_common::blocking_time::anchor_native_resident();
+    state.clock_anchor = focuser_common::blocking_time::native_anchor();
     state.enroll(enrollment);
     key.save(&state)
 }
@@ -1395,6 +1431,47 @@ mod tests {
         }
         state.enroll(enrollment.clone());
         assert!(!state.reserve_exit(&enrollment, RETRY_INTERVAL_MS * u64::from(MAX_ATTEMPTS)));
+        Ok(())
+    }
+
+    #[test]
+    fn elapsed_clock_is_restored_only_for_scheduled_recovery_of_the_same_session() -> Result<()> {
+        let instance = Enrollment {
+            pid: 10,
+            created: 1,
+            session: 2,
+            image: "focuser-ui.exe".into(),
+            scheduled_run: None,
+        };
+        let mut state = RecoveryState::default();
+        state.enroll(instance.clone());
+        state.clock_anchor = Some(serde_json::from_str(
+            r#"{"utc":"2026-09-21T12:00:00Z","ticks_ms":50}"#,
+        )?);
+        let replacement = Enrollment {
+            pid: 11,
+            created: 2,
+            scheduled_run: Some(100),
+            ..instance.clone()
+        };
+        assert!(state.recovery_clock(&replacement).is_none());
+        assert!(state.reserve_exit(&instance, 90));
+        let mut persisted: RecoveryState = serde_json::from_slice(&serde_json::to_vec(&state)?)?;
+        assert!(persisted.recovery_clock(&replacement).is_some());
+        let wrong_session = Enrollment {
+            session: 3,
+            ..replacement.clone()
+        };
+        assert!(persisted.recovery_clock(&wrong_session).is_none());
+        let manual = Enrollment {
+            scheduled_run: None,
+            ..replacement.clone()
+        };
+        assert!(persisted.recovery_clock(&manual).is_none());
+        persisted.enroll(replacement.clone());
+        assert!(persisted.recovery_clock(&replacement).is_none());
+        assert!(state.authorize_exit(instance.pid));
+        assert!(state.recovery_clock(&replacement).is_none());
         Ok(())
     }
 

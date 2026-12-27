@@ -40,8 +40,12 @@ pub fn covers(
             e.enabled
                 && match &e.exception_type {
                     ExceptionType::Domain(d) | ExceptionType::UrlPath(d) => {
-                        e.exception_type.page().is_none()
-                            && focuser_common::host::host_matches(d, host)
+                        if let Some((allowed_host, path)) = e.exception_type.page() {
+                            url.and_then(crate::intentional_override::Site::parse)
+                                .is_some_and(|site| site.matches_page(&allowed_host, &path))
+                        } else {
+                            focuser_common::host::host_matches(d, host)
+                        }
                     }
                     ExceptionType::Wildcard(w) => focuser_common::host::wildcard_matches(w, host),
                     ExceptionType::LocalFiles => false,
@@ -277,7 +281,7 @@ impl Database {
         now: DateTime<T>,
     ) -> Result<bool> {
         let lists = self.block_lists_snapshot()?;
-        let applicable: Vec<_> = lists
+        let mut applicable: Vec<_> = lists
             .iter()
             .filter(|l| {
                 active_at(l, now.clone())
@@ -289,6 +293,25 @@ impl Database {
                     )
             })
             .collect();
+        if let Some(host) = tick.hostname.as_deref()
+            && applicable.iter().any(|list| {
+                list.intentional_override
+                    .as_ref()
+                    .is_some_and(|config| config.enabled)
+            })
+        {
+            let host = focuser_common::host::canonical_host(host);
+            let grants = self.active_site_grants(now.timestamp_millis())?;
+            applicable.retain(|list| {
+                !list
+                    .intentional_override
+                    .as_ref()
+                    .is_some_and(|config| config.enabled)
+                    || !grants
+                        .get(&list.id.to_string())
+                        .is_some_and(|sites| sites.contains(&host))
+            });
+        }
         let suppressed = applicable
             .iter()
             .any(|l| occurrence(l, now.clone()).is_some());

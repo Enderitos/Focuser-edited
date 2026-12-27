@@ -104,12 +104,25 @@ impl BlockEngine {
         exe_path: Option<&str>,
         window_title: Option<&str>,
     ) -> Option<&str> {
+        self.check_app_with_allowance(process_name, exe_path, window_title, false)
+    }
+
+    pub fn check_app_with_allowance(
+        &self,
+        process_name: &str,
+        exe_path: Option<&str>,
+        window_title: Option<&str>,
+        daily_allowance: bool,
+    ) -> Option<&str> {
+        let mut now = None;
         for list in self.cached_lists.iter() {
-            if list.should_block_app(process_name, exe_path, window_title)
+            if (!daily_allowance || has_hours(list))
+                && list.should_block_app(process_name, exe_path, window_title)
                 && !(focuser_common::session::app_usage_measurable()
-                    && self
-                        .db
-                        .shared_permits_at(list, focuser_common::blocking_time::local_now()))
+                    && self.db.shared_permits_at(
+                        list,
+                        *now.get_or_insert_with(focuser_common::blocking_time::local_now),
+                    ))
             {
                 return Some(&list.name);
             }
@@ -284,16 +297,9 @@ impl ExtensionRuleInputs {
                 allowed.push(host);
             }
         }
-        // A spent duplicate wins. Scheduled hours are a hard block and an
-        // active shared budget takes over individual exhaustion.
-        allowed.retain(|host| {
-            // Match BlockList::should_block_domain, with hours already evaluated.
-            let lower = host.to_lowercase();
-            !exhausted.contains(host)
-                && !self
-                    .active_lists()
-                    .any(|(list, _)| has_hours(list) && covers(list, Some(&lower), None, None))
-        });
+        // A spent duplicate wins. Scheduled rules take precedence per URL
+        // in the scoped projection, including keyword and page rules.
+        allowed.retain(|host| !exhausted.contains(host));
         let spent: Vec<_> = exhausted
             .iter()
             .flat_map(|host| hosts_entries(host))
@@ -303,7 +309,7 @@ impl ExtensionRuleInputs {
                 })
             })
             .collect();
-        self.compile_with_overrides(&allowed, &spent)
+        Ok(self.compile(&allowed, &spent))
     }
 
     pub(crate) fn compile(
@@ -374,10 +380,18 @@ impl ExtensionRuleInputs {
             }
         }
 
-        // Inject allowance-exempt domains as exceptions — the domain is
-        // accessible until today's quota runs out.
-        for d in extra_allowed_domains {
-            rules.allowed_domains.extend(hosts_entries(d));
+        let has_list_exceptions = !rules.allowed_domains.is_empty()
+            || !rules.allowed_wildcards.is_empty()
+            || !rules.allowed_url_paths.is_empty();
+
+        // The flat projection remains usable by older clients. Do not let
+        // its domain-wide allowance open a scheduled domain rule.
+        for domain in extra_allowed_domains {
+            if !self.active_lists().any(|(list, _)| {
+                has_hours(list) && crate::shared_allowance::covers(list, Some(domain), None, None)
+            }) {
+                rules.allowed_domains.extend(hosts_entries(domain));
+            }
         }
         for d in spent_domains {
             rules.blocked_domains.extend(hosts_entries(d));
@@ -398,12 +412,27 @@ impl ExtensionRuleInputs {
         rules.allowed_url_paths.sort();
         rules.allowed_url_paths.dedup();
 
-        // Scopes are added only while a shared occurrence is running. The flat
-        // fields above stay as they always were, exceptions included, because an
-        // extension that predates scopes reads nothing else. It keeps blocking
-        // what a shared allowance would open, which is the safe side.
-        if self.active.iter().any(|(_, permits)| permits.is_some()) {
-            rules.scopes = self.website_scopes().map(|(_, scope)| scope).collect();
+        let has_grants = !self.grants.is_empty()
+            && self
+                .active_lists()
+                .any(|(list, _)| self.site_grants(list).is_some());
+        let has_scoped_allowances = self.active.iter().any(|(_, permits)| permits.is_some())
+            || (!extra_allowed_domains.is_empty()
+                && self.active_lists().any(|(list, _)| has_hours(list)));
+        let needs_exceptions = has_list_exceptions && self.active.len() > 1
+            || (!spent_domains.is_empty()
+                && (has_list_exceptions || !extra_allowed_domains.is_empty()));
+        if has_grants || has_scoped_allowances || needs_exceptions {
+            rules.scopes = self
+                .website_scopes()
+                .map(|(list, mut scope)| {
+                    if let Some(grants) = self.site_grants(list) {
+                        // A literal wildcard field entry matches exactly the canonical host.
+                        scope.rules.allowed_wildcards.extend(grants.iter().cloned());
+                    }
+                    scope
+                })
+                .collect();
             // Scoped matching keeps each list's exceptions to that list, so the
             // allowances travel on their own instead of in the flat exceptions.
             rules.allowance_domains = extra_allowed_domains.to_vec();
@@ -443,6 +472,18 @@ impl ExtensionRuleInputs {
         rules.version = hasher.finish();
 
         rules
+    }
+
+    fn site_grants(&self, list: &BlockList) -> Option<&[String]> {
+        if self.grants.is_empty()
+            || !list
+                .intentional_override
+                .as_ref()
+                .is_some_and(|config| config.enabled)
+        {
+            return None;
+        }
+        self.grants.get(&list.id.to_string()).map(Vec::as_slice)
     }
 
     pub(crate) fn website_scopes(

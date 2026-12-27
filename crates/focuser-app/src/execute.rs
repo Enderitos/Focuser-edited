@@ -80,16 +80,23 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
             if stored.temporary_unlock_until().is_some() && !list.enabled {
                 return Err(CommandError::Protected);
             }
+            let now = focuser_common::blocking_time::local_now();
+            // An occurrence unlock is valid only in the current timezone's
+            // matching occurrence. An edit must not revive a stale unlock.
+            list.schedule_unlocked_until = stored.schedule_unlocked_until.filter(|until| {
+                stored
+                    .occurrence_at(now)
+                    .is_some_and(|(_, end)| *until == end)
+            });
             list.manual_edit_until = stored.manual_edit_until;
             list.scheduled_edit_until = stored.scheduled_edit_until;
             list.protection = stored.protection;
             list.lock = stored.lock;
             list.scheduled_protection = stored.scheduled_protection;
-            list.schedule_unlocked_until = stored.schedule_unlocked_until;
             list.shared_allowance = stored.shared_allowance;
             list.intentional_override = stored.intentional_override;
             list.intentional_override_protection = stored.intentional_override_protection;
-            list.reconcile_schedule_bypass();
+            list.reconcile_schedule_bypass_at(now);
 
             engine.db().update_block_list(&list)?;
             engine.refresh()?;
@@ -1261,7 +1268,6 @@ fn add_to_list(
 ) -> CommandOutcome<()> {
     let mut list = engine.db().get_block_list(list_id)?;
     edit(&mut list)?;
-    list.reconcile_schedule_bypass();
     list.updated_at = chrono::Utc::now();
 
     engine.db().update_block_list(&list)?;

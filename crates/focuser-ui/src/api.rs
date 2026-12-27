@@ -1076,6 +1076,20 @@ fn api_allowance_tick(body: &str, state: &AppState) -> (&'static str, String) {
         Ok(e) => e,
         Err(_) => return ("500 Internal Server Error", r#"{"error":"lock"}"#.into()),
     };
+    #[cfg(all(windows, not(feature = "desktop")))]
+    let tick = {
+        let mut tick = tick;
+        let requested = tick
+            .increment_secs
+            .unwrap_or(focuser_core::allowance::TICK_INCREMENT_SECS)
+            .clamp(1, 120);
+        let seconds = crate::platform::lifecycle::browser_usage_credit(requested);
+        if seconds == 0 {
+            return ("200 OK", r#"{"ok":true}"#.into());
+        }
+        tick.increment_secs = Some(seconds);
+        tick
+    };
     if let Err(e) = state.allowance_tracker.ingest_tick(eng.db(), &tick) {
         tracing::warn!(error = %e, "allowance-tick ingest failed");
         return ("500 Internal Server Error", format!(r#"{{"error":"{e}"}}"#));

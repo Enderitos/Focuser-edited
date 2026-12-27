@@ -2,7 +2,7 @@ name: Windows Slint preview
 
 on:
   push:
-    branches: [native-win32-website-management, codex/slint-websites-ci, native-win32-watchdog, codex/stage-6a-windows-reliability, codex/stage-6b-native-recovery, codex/stage-6c-extension-reliability]
+    branches: [native-win32-website-management, codex/slint-websites-ci, native-win32-watchdog, codex/stage-6a-windows-reliability, codex/stage-6b-native-recovery, codex/stage-6c-extension-reliability, codex/stage-6d-scheduling-startup]
   workflow_dispatch:
 
 concurrency:
@@ -53,7 +53,7 @@ jobs:
       - name: Build release Slint UI, native messaging host and CLI
         run: python .github/scripts/slint_payload.py build
       - name: Stage the release binaries and manifest
-        if: github.ref_name != 'codex/stage-6a-windows-reliability' && github.ref_name != 'codex/stage-6b-native-recovery' && github.ref_name != 'codex/stage-6c-extension-reliability'
+        if: github.ref_name != 'codex/stage-6a-windows-reliability' && github.ref_name != 'codex/stage-6b-native-recovery' && github.ref_name != 'codex/stage-6c-extension-reliability' && github.ref_name != 'codex/stage-6d-scheduling-startup'
         id: stage
         run: |
           python .github/scripts/slint_payload.py stage "$env:RUNNER_TEMP/slint-payload"
@@ -109,7 +109,7 @@ jobs:
       - name: Test payload rejection paths
         run: python .github/scripts/test_slint_payload.py
       - name: Upload the validated Slint payload
-        if: github.ref_name != 'codex/stage-6a-windows-reliability' && github.ref_name != 'codex/stage-6b-native-recovery' && github.ref_name != 'codex/stage-6c-extension-reliability'
+        if: github.ref_name != 'codex/stage-6a-windows-reliability' && github.ref_name != 'codex/stage-6b-native-recovery' && github.ref_name != 'codex/stage-6c-extension-reliability' && github.ref_name != 'codex/stage-6d-scheduling-startup'
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -119,7 +119,7 @@ jobs:
           retention-days: 14
 
   provenance:
-    if: github.ref_name != 'codex/stage-6a-windows-reliability' && github.ref_name != 'codex/stage-6b-native-recovery' && github.ref_name != 'codex/stage-6c-extension-reliability'
+    if: github.ref_name != 'codex/stage-6a-windows-reliability' && github.ref_name != 'codex/stage-6b-native-recovery' && github.ref_name != 'codex/stage-6c-extension-reliability' && github.ref_name != 'codex/stage-6d-scheduling-startup'
     needs: preview
     runs-on: windows-2025
     timeout-minutes: 10

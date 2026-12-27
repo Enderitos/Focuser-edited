@@ -76,7 +76,29 @@ function Assert-StartupBatterySettings($Settings) {
     }
 }
 
+function Set-StartupSchedule($Definition, [string] $UserSid) {
+    $Definition.Settings.MultipleInstances = 2 # TASK_INSTANCES_IGNORE_NEW
+    $Definition.Settings.ExecutionTimeLimit = 'PT0S'
+    Set-StartupBatterySettings $Definition.Settings
+    $trigger = $Definition.Triggers.Create(9) # TASK_TRIGGER_LOGON
+    $trigger.UserId = $UserSid
+    $trigger.Enabled = $true
+}
+
+function Assert-StartupSchedule($Definition, [string] $UserSid) {
+    $settings = $Definition.Settings
+    if ($Definition.Triggers.Count -ne 1) { throw 'The startup task must have exactly one trigger.' }
+    $trigger = $Definition.Triggers.Item(1)
+    if ($trigger.Type -ne 9 -or !$trigger.Enabled -or
+        (Resolve-AccountSid $trigger.UserId) -cne $UserSid -or $trigger.Repetition.Interval -or
+        $settings.MultipleInstances -ne 2 -or $settings.ExecutionTimeLimit -cne 'PT0S') {
+        throw 'The startup task did not retain its interactive logon schedule.'
+    }
+    Assert-StartupBatterySettings $settings
+}
+
 function Set-RecoverySchedule($Definition) {
+    Set-StartupBatterySettings $Definition.Settings
     $Definition.Settings.MultipleInstances = 2 # TASK_INSTANCES_IGNORE_NEW
     $Definition.Settings.ExecutionTimeLimit = 'PT1M'
     $trigger = $Definition.Triggers.Create(1) # TASK_TRIGGER_TIME
@@ -338,16 +360,12 @@ try {
                 $definition.Principal.LogonType = 3
                 $definition.Principal.RunLevel = 1
                 $definition.Settings.Enabled = $false
-                $definition.Settings.MultipleInstances = 2
-                Set-StartupBatterySettings $definition.Settings
                 if ($isRecovery) {
                     $definition.RegistrationInfo.Description = 'Checks whether the scheduled Focuser desktop needs crash recovery.'
                     Set-RecoverySchedule $definition
                 } else {
                     $definition.RegistrationInfo.Description = 'Launches Focuser from its machine installation.'
-                    $definition.Settings.ExecutionTimeLimit = 'PT0S'
-                    $trigger = $definition.Triggers.Create(9)
-                    $trigger.UserId = $sid
+                    Set-StartupSchedule $definition $sid
                 }
                 $action = $definition.Actions.Create(0)
                 $action.Path = $installed
@@ -359,7 +377,11 @@ try {
                 if ((Get-VerifiedTask $registered -Recovery:$isRecovery) -ine $installed -or $registered.Enabled) {
                     throw "The new $name task does not match its disabled machine definition."
                 }
-                Assert-StartupBatterySettings $registered.Definition.Settings
+                if ($isRecovery) {
+                    Assert-RecoverySchedule $registered.Definition
+                } else {
+                    Assert-StartupSchedule $registered.Definition $sid
+                }
             }
 
             Set-MachineHostRegistrations Publish
@@ -371,14 +393,16 @@ try {
                 if ([bool] $entry.Task.Enabled -ne $enabled) {
                     throw "The $($entry.Name) task did not retain its saved enabled state."
                 }
-                Assert-StartupBatterySettings $entry.Task.Definition.Settings
                 if ($entry.Recovery) {
                     Assert-RecoverySchedule $entry.Task.Definition
                     $journal.SetValue('RecoveryCheckAcl', $descriptor, 'String')
                     if ($enabled) { Assert-RecoveryActive ($root.GetTask($entry.Name)) }
-                } elseif ($NativeRecovery) {
-                    $journal.SetValue('RecoveryStartupAcl', $descriptor, 'String')
-                    $journal.SetValue('RecoveryPrincipal', [string] $entry.Task.Definition.Principal.UserId, 'String')
+                } else {
+                    Assert-StartupSchedule $entry.Task.Definition $sid
+                    if ($NativeRecovery) {
+                        $journal.SetValue('RecoveryStartupAcl', $descriptor, 'String')
+                        $journal.SetValue('RecoveryPrincipal', [string] $entry.Task.Definition.Principal.UserId, 'String')
+                    }
                 }
             }
             $journal.DeleteValue($sid, $false)

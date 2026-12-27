@@ -130,6 +130,45 @@ impl Sample {
     }
 }
 
+struct BrowserUsageClock {
+    previous: Sample,
+    uninterrupted_since: Duration,
+}
+
+impl BrowserUsageClock {
+    fn new(now: Sample) -> Self {
+        Self {
+            previous: now,
+            uninterrupted_since: now.awake_time(),
+        }
+    }
+
+    fn credit(&mut self, now: Sample, requested: u32) -> u32 {
+        if now.slept_since(self.previous) {
+            self.uninterrupted_since = now.awake_time();
+        }
+        self.previous = now;
+        now.awake_time()
+            .saturating_sub(self.uninterrupted_since)
+            .as_secs()
+            .min(u64::from(requested)) as u32
+    }
+}
+
+static BROWSER_USAGE: Mutex<Option<BrowserUsageClock>> = Mutex::new(None);
+
+pub(super) fn begin_browser_usage() {
+    *BROWSER_USAGE.lock().unwrap() = Some(BrowserUsageClock::new(Sample::now()));
+}
+
+pub(crate) fn browser_usage_credit(requested: u32) -> u32 {
+    BROWSER_USAGE
+        .lock()
+        .unwrap()
+        .as_mut()
+        .map_or(requested, |clock| clock.credit(Sample::now(), requested))
+}
+
 // One pending wake is sufficient. Reconciliation always reads the current
 // authoritative state on the worker that already owns enforcement.
 #[derive(Default)]
@@ -223,5 +262,20 @@ mod tests {
         assert!(sample(3_605, 6).slept_since(sample(5, 5)));
         assert!(!sample(3_605, 3_605).slept_since(sample(5, 5)));
         assert!(!sample(3_606, 7).slept_since(sample(3_605, 6)));
+    }
+
+    #[test]
+    fn browser_ticks_do_not_backfill_shutdown_or_hibernation() {
+        let sample = |boot, awake| Sample {
+            boot: Duration::from_secs(boot),
+            awake: Duration::from_secs(awake),
+        };
+        let mut credit = BrowserUsageClock::new(sample(20, 20));
+        assert_eq!(credit.credit(sample(22, 22), 60), 2);
+        assert_eq!(credit.credit(sample(3_623, 23), 60), 0);
+        assert_eq!(credit.credit(sample(3_628, 28), 60), 5);
+        assert_eq!(credit.credit(sample(3_633, 33), 3), 3);
+        assert_eq!(credit.credit(sample(7_233, 33), 0), 0);
+        assert_eq!(credit.credit(sample(7_234, 34), 60), 1);
     }
 }

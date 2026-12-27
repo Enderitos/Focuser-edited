@@ -84,6 +84,9 @@ pub fn run_blocking_loop(
             let slept = now.slept_since(previous);
             let delayed = now.elapsed_since(previous) >= Duration::from_secs(3);
             previous = now;
+            if slept {
+                crate::platform::lifecycle::browser_usage_credit(0);
+            }
             take_reconcile_request() || slept || delayed
         };
         #[cfg(not(all(windows, not(feature = "desktop"))))]
@@ -445,11 +448,11 @@ fn blocked_processes(
     let wants_paths = active_app_rules(eng).any(|r| matches!(r, AppMatchType::ExecutablePath(_)));
     let mut blocked = Vec::new();
     for proc in procs {
-        if !proc.is_killable()
-            || (!exempt.is_empty() && exempt.contains(&proc.name.to_ascii_lowercase()))
-        {
+        if !proc.is_killable() {
             continue;
         }
+        let daily_allowance =
+            !exempt.is_empty() && exempt.contains(&proc.name.to_ascii_lowercase());
         let path = if wants_paths {
             exe_path(proc.pid)
         } else {
@@ -460,10 +463,12 @@ fn blocked_processes(
             .filter(|_| identify_browser(&proc.name).is_none())
             .filter(|t| !t.is_empty());
         let list = match own_titles {
-            Some(titles) => titles
-                .iter()
-                .find_map(|t| eng.check_app(&proc.name, path.as_deref(), Some(t))),
-            None => eng.check_app(&proc.name, path.as_deref(), None),
+            Some(titles) => titles.iter().find_map(|t| {
+                eng.check_app_with_allowance(&proc.name, path.as_deref(), Some(t), daily_allowance)
+            }),
+            None => {
+                eng.check_app_with_allowance(&proc.name, path.as_deref(), None, daily_allowance)
+            }
         };
         if let Some(list) = list {
             blocked.push((proc.pid, proc.name.clone(), list.to_string()));
