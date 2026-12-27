@@ -13,7 +13,7 @@ import zipfile
 
 TARGET = "x86_64-pc-windows-msvc"
 TOOLCHAIN = "1.100.1"
-WORKFLOW = os.getenv("PAYLOAD_WORKFLOW", ".github/workflows/windows-slint-preview.yml")
+WORKFLOW = os.getenv("PAYLOAD_WORKFLOW") or ".github/workflows/windows-slint-preview.yml"
 BINARIES = ("focuser-ui.exe", "focuser-native.exe", "focuser-cli.exe")
 COMMON = ["--release", "--locked", "--target", TARGET]
 BUILDS = [

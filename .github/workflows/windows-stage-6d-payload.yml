@@ -116,6 +116,8 @@ jobs:
         shell: powershell
         run: ./crates/focuser-ui/nsis/slint-scheduled.test.ps1 -ReportHostedShellLimitation
       - name: Test payload rejection paths
+        env:
+          PAYLOAD_WORKFLOW: ''
         run: python validation-tools/.github/scripts/test_slint_payload.py
       - name: Upload the validated Slint payload
         id: upload
