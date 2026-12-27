@@ -6,7 +6,7 @@ export { SettingsValues, SettingsBrowser }
 import { DashboardPage, DashboardStat, DashboardRank, ChartDay, ChartLine } from "dashboard.slint";
 export { DashboardStat, DashboardRank, ChartDay, ChartLine }
 
-import { Theme, Card, Copy, ActionButton, Toggle, TabButton, EmptyState, Button, ComboBox, LineEdit } from "theme.slint";
+import { Theme, Card, Copy, ActionButton, HoldAction, Toggle, TabButton, EmptyState, Button, ComboBox, LineEdit } from "theme.slint";
 export { Theme }
 import { MindfulUnlock } from "mindful.slint";
 import { TimedProtection } from "protection.slint";
@@ -61,9 +61,9 @@ component NavItem inherits Rectangle {
         padding-right: 8px;
         spacing: 13px;
         VerticalLayout {
-            width: 19px;
+            width: 20px;
             alignment: center;
-            Image { source: icon; width: 19px; height: 19px; colorize: selected ? #a78bfa : Theme.muted; }
+            Image { source: icon; width: Theme.icon-size; height: Theme.icon-size; colorize: selected ? #a78bfa : Theme.muted; }
         }
         Copy { text: label; color: selected ? Theme.ink : Theme.muted; vertical-alignment: center; }
     }
@@ -117,7 +117,12 @@ component RuleCard inherits Card {
                 }
             }
         }
-        Button { text: "Remove"; icon: @image-url("trash-2.svg"); clicked => { root.remove(); } }
+        HoldAction {
+            label: "Remove";
+            icon: @image-url("trash-2.svg");
+            outlined: true;
+            completed => { root.remove(); }
+        }
     }
 }
 
@@ -148,10 +153,15 @@ component ListIconButton inherits ActionButton {
 
 component ListCard inherits Card {
     in property <ListRow> item;
+    in property <bool> editing;
+    in-out property <string> draft;
+    in property <string> rename-notice;
     callback protection();
     callback toggle();
     callback remove();
-    callback rename();
+    callback start-rename();
+    callback save-rename(string);
+    callback cancel-rename();
     callback override-settings();
     callback override-toggle();
     min-height: 122px;
@@ -162,7 +172,53 @@ component ListCard inherits Card {
         spacing: 8px;
         VerticalLayout {
             horizontal-stretch: 1;
-            Copy { text: root.item.title; font-weight: 600; overflow: elide; }
+            if !root.editing: HorizontalLayout {
+                spacing: 4px;
+                title-button := ActionButton {
+                    label: root.item.title;
+                    hint: "Edit name of " + root.item.title;
+                    enabled: !root.item.restricted;
+                    control-height: 28px;
+                    clicked => { root.start-rename(); }
+                }
+                if title-button.hovered || title-button.focused: Copy {
+                    text: "✎";
+                    color: Theme.violet;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            if root.editing: HorizontalLayout {
+                spacing: 6px;
+                name-input := LineEdit {
+                    text <=> root.draft;
+                    accessible-label: "Block list name";
+                    horizontal-stretch: 1;
+                    init => { self.focus(); }
+                    accepted => { root.save-rename(root.draft); }
+                    key-pressed(event) => {
+                        if event.text == Key.Escape { root.cancel-rename(); return accept; }
+                        return reject;
+                    }
+                }
+                ActionButton {
+                    label: "Save";
+                    enabled: root.draft != "";
+                    control-height: Theme.compact-control-height;
+                    clicked => { root.save-rename(root.draft); }
+                }
+                ActionButton {
+                    label: "Cancel";
+                    outlined: true;
+                    control-height: Theme.compact-control-height;
+                    clicked => { root.cancel-rename(); }
+                }
+            }
+            if root.editing && root.rename-notice != "": Copy {
+                text: root.rename-notice;
+                color: #fbbf24;
+                wrap: word-wrap;
+            }
             Copy {
                 text: root.item.counts;
                 color: Theme.muted;
@@ -176,7 +232,7 @@ component ListCard inherits Card {
                 overflow: elide;
             }
         }
-        VerticalLayout {
+        if !root.editing: VerticalLayout {
             alignment: center;
             Toggle {
                 checked: root.item.enabled;
@@ -187,30 +243,24 @@ component ListCard inherits Card {
                 clicked => { root.toggle(); }
             }
         }
-        if root.item.temporary: ActionButton {
+        if !root.editing && root.item.temporary: ActionButton {
             label: root.item.lock-action;
             outlined: true;
             clicked => { root.protection(); }
         }
-        if !root.item.temporary: ListIconButton {
+        if !root.editing && !root.item.temporary: ListIconButton {
             icon: root.item.protected ? @image-url("lock.svg") : @image-url("lock-open.svg");
             icon-color: root.item.protected ? Theme.violet : Theme.muted;
             hint: root.item.lock-action + " · " + root.item.title;
             enabled: root.item.can-change-lock;
             clicked => { root.protection(); }
         }
-        ActionButton {
-            label: "Rename";
-            outlined: true;
-            hint: "Rename " + root.item.title;
-            enabled: !root.item.restricted;
-            clicked => { root.rename(); }
-        }
-        ListIconButton {
+        if !root.editing: HoldAction {
             icon: @image-url("trash-2.svg");
             hint: "Delete " + root.item.title;
             enabled: root.item.can-delete;
-            clicked => { root.remove(); }
+            width: Theme.control-height;
+            completed => { root.remove(); }
         }
     }
         if root.item.temporary && root.item.enabled: Copy {
@@ -268,6 +318,8 @@ export component WebsitesWindow inherits Window {
     background: Theme.desktop-acrylic ? transparent : Theme.canvas;
 
     in-out property <int> page: 0;
+    callback page-changed(int);
+    changed page => { root.page-changed(root.page); }
     in-out property <int> dashboard-tab: 0;
     in-out property <int> dashboard-range: 1;
     in-out property <int> dashboard-chart: 0;
@@ -280,7 +332,6 @@ export component WebsitesWindow inherits Window {
     in-out property <string> dashboard-short-break: "5";
     in-out property <string> dashboard-long-break: "15";
     in-out property <string> dashboard-cycles: "4";
-    in-out property <bool> dashboard-clear-open: false;
     in property <[DashboardStat]> overview-stats;
     in property <[DashboardStat]> statistics-totals;
     in property <[DashboardRank]> dashboard-ranked;
@@ -329,7 +380,7 @@ export component WebsitesWindow inherits Window {
     changed dashboard-chart => { root.dashboard-chart-changed(); }
     Timer {
         interval: 5s;
-        running: root.visible-dashboard-tab >= 0 && !root.dashboard-clear-open;
+        running: root.visible-dashboard-tab >= 0;
         triggered => { root.dashboard-refresh(); }
     }
     Timer {
@@ -366,7 +417,7 @@ export component WebsitesWindow inherits Window {
     in-out property <string> list-name;
     in-out property <bool> name-open;
     in-out property <string> rename-target;
-    in property <string> name-notice;
+    in-out property <string> name-notice;
     in property <bool> override-open;
     in property <string> override-title;
     out property <bool> modal-active: root.protection-dialog != 0 || root.confirmation != ""
@@ -698,7 +749,6 @@ export component WebsitesWindow inherits Window {
                 dashboard-short-break <=> root.dashboard-short-break;
                 dashboard-long-break <=> root.dashboard-long-break;
                 dashboard-cycles <=> root.dashboard-cycles;
-                dashboard-clear-open <=> root.dashboard-clear-open;
                 overview-stats: root.overview-stats;
                 statistics-totals: root.statistics-totals;
                 dashboard-ranked: root.dashboard-ranked;
@@ -736,7 +786,7 @@ export component WebsitesWindow inherits Window {
                 dashboard-retry() => { root.dashboard-retry(); }
             }
             if root.page == 4: SettingsPage {
-                width: min(parent.width, 1080px);
+                width: min(parent.width, Theme.content-max-width);
                 x: (parent.width - self.width) / 2;
                 values: root.settings-values;
                 browsers: root.settings-browsers;
@@ -960,10 +1010,19 @@ export component WebsitesWindow inherits Window {
                             vertical-stretch: 1;
                             for entry in root.sorted-block-lists: ListCard {
                                 item: entry;
+                                editing: root.rename-target == entry.id;
+                                draft <=> root.list-name;
+                                rename-notice: root.name-notice;
                                 protection => { root.open-protection(entry.id); }
                                 toggle => { root.toggle-list(entry.id); }
                                 remove => { root.delete-list(entry.id); }
-                                rename => { root.list-name = entry.title; root.rename-target = entry.id; root.name-open = true; }
+                                start-rename => {
+                                    root.list-name = entry.title;
+                                    root.name-notice = "";
+                                    root.rename-target = entry.id;
+                                }
+                                save-rename(name) => { root.create-list(name); }
+                                cancel-rename => { root.cancel-pending(); }
                                 override-settings => { root.open-override-settings(entry.id); }
                                 override-toggle => { root.toggle-override(entry.id); }
                             }
@@ -1059,7 +1118,7 @@ export component WebsitesWindow inherits Window {
         }
         if root.name-open: VerticalLayout {
             spacing: 12px;
-            Copy { text: root.rename-target == "" ? "Create block list" : "Rename block list"; font-size: Theme.section-title-size; font-weight: 600; }
+            Copy { text: "Create block list"; font-size: Theme.section-title-size; font-weight: 600; }
             LineEdit {
                 text <=> root.list-name;
                 accessible-label: "Block list name";
@@ -1101,6 +1160,23 @@ export component WebsitesWindow inherits Window {
 }
 
 export enum OverrideStage { site, answer, duration }
+
+// Small native surface for exercising the shared hold control with real Slint
+// pointer, key and timer dispatch in the Windows UI test suite.
+export component HoldActionTestWindow inherits Window {
+    preferred-width: 200px;
+    preferred-height: 100px;
+    in-out property <int> completions;
+    in property <bool> can-run: true;
+    HoldAction {
+        x: 10px;
+        y: 10px;
+        width: 160px;
+        label: "Delete";
+        enabled: root.can-run;
+        completed => { root.completions += 1; }
+    }
+}
 
 export component OverrideDialog inherits Window {
     icon: @image-url("../frontend/public/icon.png");

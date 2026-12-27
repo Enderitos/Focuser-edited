@@ -193,7 +193,7 @@ export component SchedulePage inherits Rectangle {
         content-width: self.visible-width;
         content-height: max(self.visible-height, body.preferred-height);
         body := VerticalLayout {
-            width: min(1600px, scroll.visible-width);
+            width: min(Theme.content-max-width, scroll.visible-width);
             x: (scroll.visible-width - self.width) / 2;
             y: 0;
             height: root.selected < 0 ? max(scroll.visible-height, self.preferred-height) : self.preferred-height;

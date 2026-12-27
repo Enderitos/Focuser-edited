@@ -1,6 +1,6 @@
 import { Modal } from "modal.slint";
 import { AboutSlint, ScrollView } from "std-widgets.slint";
-import { ActionButton, Card, Copy, Theme, Toggle, LineEdit } from "theme.slint";
+import { ActionButton, HoldAction, Card, Copy, Theme, Toggle, LineEdit } from "theme.slint";
 
 export struct SettingsValues {
     ready: bool,
@@ -142,22 +142,22 @@ export component SettingsPage inherits VerticalLayout {
             Copy {
                 text: root.pending == "import"
                     ? "Import replaces your block lists, allowances and portable preferences. Focuser saves a recovery file before applying changes."
-                    : root.pending == "delete"
-                        ? "Permanently delete your Focuser data, including lists, allowances and usage history?"
-                        : "Restore default preferences?";
+                    : "Restore default preferences?";
                 wrap: word-wrap;
                 accessible-live-region: polite;
             }
             HorizontalLayout {
                 spacing: 8px;
                 ActionButton { label: "Cancel"; outlined: true; clicked => { root.pending = ""; } }
-                ActionButton {
-                    label: root.pending == "import" ? "Choose file…" : root.pending == "delete" ? "Delete data" : "Reset preferences";
+                if root.pending == "import": ActionButton {
+                    label: "Choose file…";
                     primary: true;
-                    clicked => {
-                        root.action(root.pending);
-                        root.pending = "";
-                    }
+                    clicked => { root.action(root.pending); root.pending = ""; }
+                }
+                if root.pending == "reset": HoldAction {
+                    label: "Reset preferences";
+                    primary: true;
+                    completed => { root.action(root.pending); root.pending = ""; }
                 }
                 Rectangle { horizontal-stretch: 1; }
             }
@@ -169,7 +169,7 @@ export component SettingsPage inherits VerticalLayout {
         content-width: self.visible-width;
         content-height: body.preferred-height;
         body := VerticalLayout {
-            width: min(1096px, scroll.visible-width);
+            width: min(Theme.content-max-width, scroll.visible-width);
             x: (scroll.visible-width - self.width) / 2;
             height: self.preferred-height;
             padding-right: 12px;
@@ -301,7 +301,12 @@ export component SettingsPage inherits VerticalLayout {
                 SettingRow {
                     label: "Delete all data";
                     description: "Remove block lists, allowances, preferences and usage history.";
-                    ActionButton { label: "Delete…"; outlined: true; enabled: root.pending == "" && !root.values.restore-locked; clicked => { root.pending = "delete"; } }
+                    HoldAction {
+                        label: "Delete data";
+                        outlined: true;
+                        enabled: root.pending == "" && !root.values.restore-locked;
+                        completed => { root.action("delete"); }
+                    }
                 }
             }
             Section {

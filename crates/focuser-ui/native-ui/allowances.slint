@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Card, Copy, Theme, ComboBox, LineEdit } from "theme.slint";
+import { Card, Copy, Theme, ComboBox, LineEdit, HoldAction } from "theme.slint";
 import { ScheduleButton, Toggle } from "schedule.slint";
 
 export struct AllowanceRow {
@@ -210,19 +210,19 @@ component DailyCard inherits Card {
                 Tooltip { text: @markdown("\{lock-button.hint}"); }
                 clicked => { root.protection(); }
             }
-            ScheduleButton {
+            HoldAction {
                 icon: @image-url("rotate-ccw.svg");
                 hint: root.edit-locked ? root.locked-hint : "Reset today's usage for " + root.item.target;
-                if root.edit-locked: Tooltip { text: @markdown("\{root.locked-hint}"); }
                 enabled: !root.edit-locked;
-                clicked => { root.reset(); }
+                width: Theme.control-height;
+                completed => { root.reset(); }
             }
-            ScheduleButton {
+            HoldAction {
                 icon: @image-url("trash-2.svg");
                 hint: root.item.protected ? root.locked-hint : "Delete allowance for " + root.item.target;
                 enabled: !root.item.protected;
-                if root.item.protected: Tooltip { text: @markdown("\{root.locked-hint}"); }
-                clicked => { root.remove(); }
+                width: Theme.control-height;
+                completed => { root.remove(); }
             }
         }
         Rectangle {
@@ -287,7 +287,7 @@ export component AllowancesPage inherits Rectangle {
         height: parent.height - self.y;
         content-width: self.visible-width;
         VerticalLayout {
-            width: min(parent.width, 1096px);
+            width: min(parent.width, Theme.content-max-width);
             x: (parent.width - self.width) / 2;
             padding-top: 12px;
             padding-bottom: 12px;

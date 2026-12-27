@@ -34,7 +34,7 @@ export component Modal inherits PopupWindow {
                     body := VerticalLayout {
                         width: parent.width;
                         height: self.preferred-height;
-                        padding: 23px;
+                        padding: Theme.card-inset + 6px;
                         spacing: Theme.card-gap;
                         @children
                     }

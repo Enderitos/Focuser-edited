@@ -107,7 +107,11 @@ fn bind_timed(
             .chain(["Custom"]),
     ));
     on!(on_dashboard_visibility_changed, |page, view| {
-        page.dashboard_tab = view.get_visible_dashboard_tab();
+        let visible = view.get_visible_dashboard_tab();
+        if page.dashboard_tab == visible {
+            return;
+        }
+        page.dashboard_tab = visible;
         if page.dashboard_tab == 0 {
             dashboard::Dashboard::live(&view, &page.state);
         }
@@ -154,11 +158,10 @@ fn bind_timed(
         }
     });
     on!(on_dashboard_clear, |page, view| {
-        if view.get_visible_dashboard_tab() == 1 && view.get_dashboard_clear_open() {
+        if view.get_visible_dashboard_tab() == 1 {
             let error = execute(&page.state, Command::ClearStatistics)
                 .err()
                 .map_or_else(String::new, |error| error.to_string());
-            view.set_dashboard_clear_open(false);
             view.set_dashboard_clear_error(error.into());
             page.refresh_dashboard(&view);
         }
@@ -276,7 +279,14 @@ fn bind_timed(
         page.edit_allowance(&view, &id, allowances::Edit::Focused(focused));
     });
     on!(on_reset_allowance, |page, view, id| {
-        page.edit_allowance(&view, &id, allowances::Edit::Reset);
+        if let Ok(id) = id.parse() {
+            page.confirm(
+                &view,
+                Command::AllowanceResetToday { id },
+                "Reset today's usage for this allowance?",
+                "Allowance usage reset.",
+            );
+        }
     });
     on!(on_delete_allowance, |page, view, id| {
         page.edit_allowance(&view, &id, allowances::Edit::Delete);
@@ -623,7 +633,7 @@ fn bind_timed(
             page.refresh(&view);
         }
     });
-    on!(on_remove_rule, |page, view, id, title| {
+    on!(on_remove_rule, |page, view, id, _title| {
         if let Some(list_id) = page.selected
             && let Ok(rule_id) = id.parse()
         {
@@ -635,12 +645,7 @@ fn bind_timed(
             } else {
                 Command::RemoveWebsiteRule { list_id, rule_id }
             };
-            page.confirm(
-                &view,
-                command,
-                &format!("Remove “{title}”?"),
-                "Rule removed.",
-            );
+            page.apply(&view, command, "Rule removed.");
         }
     });
     on!(on_create_list, |page, view, name| {
@@ -664,7 +669,9 @@ fn bind_timed(
                 feedback(&view, "Block list saved.", false);
                 page.refresh(&view);
             }
-            Err(error) if view.get_name_open() => view.set_name_notice(error.to_string().into()),
+            Err(error) if view.get_name_open() || !view.get_rename_target().is_empty() => {
+                view.set_name_notice(error.to_string().into());
+            }
             Err(error) => feedback(&view, &error.to_string(), true),
         }
     });
@@ -686,13 +693,11 @@ fn bind_timed(
     });
     on!(on_delete_list, |page, view, id| {
         if let Ok(id) = id.parse()
-            && let Some(list) = page.list(id)
+            && page.list(id).is_some()
         {
-            let message = format!("Delete “{}” and all its rules?", list.name);
-            page.confirm(
+            page.apply(
                 &view,
                 Command::DeleteBlockList { id },
-                &message,
                 "Block list deleted.",
             );
         }
@@ -708,6 +713,9 @@ fn bind_timed(
     });
     timing.mark("model_bind_completed");
     page.borrow_mut().refresh_timed(view, timing);
+    if view.get_page() == 3 {
+        view.invoke_dashboard_visibility_changed();
+    }
     timing.mark("initial_models_completed");
     Ok(())
 }
@@ -879,7 +887,7 @@ impl Page {
     }
 
     fn refresh_timed(&mut self, view: &WebsitesWindow, timing: Timing) {
-        if !self.load_list_status_timed(view, true, timing) {
+        if !self.load_list_status_timed(view, view.get_page() == 0, timing) {
             timing.mark("initial_snapshot_failed");
             return;
         }
@@ -1286,6 +1294,38 @@ mod tests {
     }
 
     #[test]
+    fn restored_dashboard_keeps_unopened_website_rules_lazy() {
+        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        let state = Arc::new(AppState::new_headless(
+            BlockEngine::new(Database::open_in_memory().unwrap()).unwrap(),
+        ));
+        let CommandResult::BlockList(list) = execute(
+            &state,
+            Command::CreateBlockList {
+                name: "Focus".into(),
+            },
+        )
+        .unwrap() else {
+            panic!("expected a list")
+        };
+        execute(
+            &state,
+            Command::AddWebsiteRule {
+                list_id: list.id,
+                rule: WebsiteMatchType::Domain("focus.test".into()),
+            },
+        )
+        .unwrap();
+        let view = WebsitesWindow::new().unwrap();
+        view.set_page(3);
+        bind(&view, Backend::local(state)).unwrap();
+        assert_eq!(view.get_rules().row_count(), 0);
+        view.invoke_show_websites();
+        assert_eq!(view.get_page(), 0, "explicit navigation wins");
+        assert_eq!(view.get_rules().row_count(), 1);
+    }
+
+    #[test]
     fn settings_opens_and_browser_preferences_obey_the_engine_lock() {
         slint::platform::set_platform(Box::new(Offscreen)).unwrap();
         let state = Arc::new(AppState::new_headless(
@@ -1331,7 +1371,7 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_refreshes_only_the_visible_tab_and_confirms_history_clear() {
+    fn dashboard_refreshes_only_the_visible_tab_and_deletes_history_without_confirmation() {
         use crate::platform::slint_backend::take_dashboard_requests;
         use chrono::{Days, Local};
         use std::cell::Cell;
@@ -1405,9 +1445,6 @@ mod tests {
         assert_eq!(view.get_statistics_totals().row_data(0).unwrap().value, "4");
 
         assert_eq!(take_dashboard_requests(), 1);
-        view.invoke_dashboard_clear();
-        assert_eq!(view.get_dashboard_ranked().row_count(), 1);
-        view.set_dashboard_clear_open(true);
         view.set_page(0);
         view.invoke_dashboard_visibility_changed();
         view.invoke_dashboard_clear();
@@ -1867,6 +1904,9 @@ mod tests {
         assert!(find_row("example.com").spent);
         assert_eq!(find_row("example.com").progress, 1.0);
         view.invoke_reset_allowance(site.id.clone());
+        assert!(!view.get_confirmation().is_empty());
+        assert!(find_row("example.com").spent);
+        view.invoke_confirm_pending();
         assert_eq!(find_row("example.com").usage, "0s used · 30m left");
         view.invoke_set_allowance_minutes(app.id.clone(), 25);
         view.invoke_set_allowance_enabled(app.id.clone(), false);
@@ -1919,7 +1959,8 @@ mod tests {
         assert!(!locked_row.can_toggle);
         // The command guard also applies to actions sent directly.
         view.invoke_reset_allowance(site.id);
-        assert!(!view.get_allowance_action_error().is_empty());
+        view.invoke_confirm_pending();
+        assert!(view.get_failed());
         assert!(view.get_allowances_locked());
         assert!(shared_row(work.id).locked);
         assert!(!shared_row(other.id).locked);
@@ -2260,7 +2301,6 @@ mod tests {
         assert_eq!(rules.row_count(), 3);
         let first = rules.row_data(0).unwrap();
         view.invoke_remove_rule(first.id, first.title);
-        view.invoke_confirm_pending();
         assert_eq!(rules.row_count(), 2);
         assert_eq!(rules.row_data(0).unwrap().title, "changed.test");
         assert_eq!(rules.row_data(1).unwrap().title, "added.test");
@@ -2328,11 +2368,9 @@ mod tests {
         assert_eq!(view.get_rules().row_data(0).unwrap().title, "example.com");
 
         view.invoke_delete_list(reading);
-        view.invoke_confirm_pending();
         assert_eq!(view.get_lists().row_count(), 1);
         assert_eq!(view.get_rules().row_data(0).unwrap().title, "second.test");
         view.invoke_delete_list(other.id.to_string().into());
-        view.invoke_confirm_pending();
         assert_eq!(view.get_selected(), -1);
         assert_eq!(view.get_lists().row_count(), 0);
         assert_eq!(view.get_rules().row_count(), 0);
@@ -2344,9 +2382,9 @@ mod tests {
     }
 
     #[test]
-    fn list_action_modal_preserves_the_page_and_requires_confirmation() {
+    fn inline_rename_preserves_the_page_and_delete_needs_no_confirmation() {
         slint::platform::set_platform(Box::new(Offscreen)).unwrap();
-        use slint::platform::{Key, WindowEvent, update_timers_and_animations};
+        use slint::platform::update_timers_and_animations;
 
         let state = Arc::new(AppState::new_headless(
             BlockEngine::new(Database::open_in_memory().unwrap()).unwrap(),
@@ -2362,39 +2400,98 @@ mod tests {
 
         view.set_list_name("Reading".into());
         view.set_rename_target(id.clone());
-        view.set_name_open(true);
         update_timers_and_animations();
-        assert!(view.get_modal_active());
-        view.window().dispatch_event(WindowEvent::KeyPressed {
-            text: Key::Escape.into(),
-        });
         assert!(!view.get_modal_active());
+        view.invoke_cancel_pending();
+        assert!(view.get_rename_target().is_empty());
         assert_eq!(view.get_block_lists().row_data(0).unwrap().title, "Focus");
 
         view.set_list_name("Reading".into());
         view.set_rename_target(id.clone());
-        view.set_name_open(true);
         view.invoke_create_list(view.get_list_name());
         assert_eq!(view.get_block_lists().row_data(0).unwrap().title, "Reading");
         assert_eq!(view.get_selected(), selection);
 
         view.invoke_delete_list(id.clone());
         update_timers_and_animations();
-        assert_eq!(view.get_block_lists().row_count(), 1);
-        view.window().dispatch_event(WindowEvent::KeyPressed {
-            text: Key::Return.into(),
-        });
-        assert_eq!(view.get_block_lists().row_count(), 1);
-        view.window().dispatch_event(WindowEvent::KeyPressed {
-            text: Key::Escape.into(),
-        });
+        assert_eq!(view.get_block_lists().row_count(), 0);
         assert!(view.get_confirmation().is_empty());
         assert_eq!(view.get_page(), 1);
         assert_eq!(view.get_draft(), "unfinished.test");
+    }
 
-        view.invoke_delete_list(id);
-        view.invoke_confirm_pending();
-        assert_eq!(view.get_block_lists().row_count(), 0);
+    #[test]
+    fn inline_rename_keeps_validation_and_native_lock_policy() {
+        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        let state = Arc::new(AppState::new_headless(
+            BlockEngine::new(Database::open_in_memory().unwrap()).unwrap(),
+        ));
+        let view = WebsitesWindow::new().unwrap();
+        bind(&view, Backend::local(state.clone())).unwrap();
+        view.invoke_create_list("First".into());
+        view.invoke_create_list("Second".into());
+        let first = view
+            .get_block_lists()
+            .iter()
+            .find(|row| row.title == "First")
+            .unwrap();
+        let second = view
+            .get_block_lists()
+            .iter()
+            .find(|row| row.title == "Second")
+            .unwrap();
+        view.set_page(1);
+        view.set_rename_target(first.id.clone());
+        view.invoke_create_list("  ".into());
+        assert!(!view.get_name_notice().is_empty());
+        assert_eq!(view.get_rename_target(), first.id);
+        view.invoke_cancel_pending();
+        assert!(view.get_rename_target().is_empty());
+        assert_eq!(
+            view.get_block_lists()
+                .iter()
+                .find(|row| row.id == first.id)
+                .unwrap()
+                .title,
+            "First"
+        );
+
+        // Duplicate names are permitted by the command core; inline editing
+        // uses that same policy rather than adding a UI-only restriction.
+        view.set_rename_target(first.id.clone());
+        view.invoke_create_list("Second".into());
+        assert_eq!(
+            view.get_block_lists()
+                .iter()
+                .filter(|row| row.title == "Second")
+                .count(),
+            2
+        );
+
+        execute(
+            &state,
+            Command::EnableProtection {
+                list_id: second.id.parse().unwrap(),
+                duration_minutes: Some(10),
+                prevent_uninstall: false,
+                prevent_service_stop: false,
+                prevent_modification: true,
+                lock: None,
+            },
+        )
+        .unwrap();
+        view.invoke_refresh();
+        view.set_rename_target(second.id.clone());
+        view.invoke_create_list("Blocked".into());
+        assert!(!view.get_name_notice().is_empty());
+        assert_eq!(
+            view.get_block_lists()
+                .iter()
+                .find(|row| row.id == second.id)
+                .unwrap()
+                .title,
+            "Second"
+        );
     }
 
     #[test]
@@ -2584,8 +2681,7 @@ mod tests {
 
         let rule = view.get_rules().row_data(0).unwrap();
         view.invoke_remove_rule(rule.id, rule.title);
-        assert_eq!(view.get_blocked_count(), 5);
-        view.invoke_confirm_pending();
+        assert!(view.get_confirmation().is_empty());
         assert_eq!(view.get_blocked_count(), 4);
 
         view.invoke_change_tab(1);
@@ -2598,7 +2694,6 @@ mod tests {
         assert_eq!(view.get_exception_count(), 4);
         let rule = view.get_rules().row_data(0).unwrap();
         view.invoke_remove_rule(rule.id, rule.title);
-        view.invoke_confirm_pending();
         assert_eq!(view.get_exception_count(), 3);
 
         view.invoke_change_tab(2);
@@ -2654,17 +2749,110 @@ mod tests {
         view.invoke_toggle_list(first.id.clone());
         assert!(view.get_failed());
         view.invoke_delete_list(first.id);
-        view.invoke_confirm_pending();
         assert!(view.get_failed());
         assert_eq!(view.get_block_lists().row_count(), 2);
 
         view.invoke_delete_list(second.id.clone());
-        assert_eq!(view.get_block_lists().row_count(), 2);
+        assert_eq!(view.get_block_lists().row_count(), 1);
         view.invoke_refresh();
         view.invoke_confirm_pending();
-        assert_eq!(view.get_block_lists().row_count(), 2);
-        view.invoke_delete_list(second.id);
-        view.invoke_confirm_pending();
         assert_eq!(view.get_block_lists().row_count(), 1);
+        view.invoke_delete_list(second.id);
+        assert_eq!(view.get_block_lists().row_count(), 1);
+    }
+
+    #[test]
+    fn hold_action_requires_continuous_pointer_or_keyboard_input() {
+        use super::super::{HoldActionTestWindow, Theme};
+        use slint::platform::{Key, PointerEventButton, WindowEvent, update_timers_and_animations};
+        use slint::{LogicalPosition, PhysicalSize};
+
+        let surface = MinimalSoftwareWindow::new(Default::default());
+        struct Surface(Rc<MinimalSoftwareWindow>);
+        impl Platform for Surface {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+        slint::platform::set_platform(Box::new(Surface(surface.clone()))).unwrap();
+        let view = HoldActionTestWindow::new().unwrap();
+        view.show().unwrap();
+        surface.set_size(PhysicalSize::new(200, 100));
+        let inside = LogicalPosition::new(50.0, 30.0);
+        let outside = LogicalPosition::new(190.0, 80.0);
+        let press = || {
+            view.window().dispatch_event(WindowEvent::PointerPressed {
+                position: inside,
+                button: PointerEventButton::Left,
+            })
+        };
+        let release = || {
+            view.window().dispatch_event(WindowEvent::PointerReleased {
+                position: inside,
+                button: PointerEventButton::Left,
+            })
+        };
+        let elapse = || {
+            std::thread::sleep(Duration::from_millis(1650));
+            update_timers_and_animations();
+        };
+
+        press();
+        update_timers_and_animations();
+        release();
+        elapse();
+        assert_eq!(view.get_completions(), 0, "early release cancels");
+
+        press();
+        update_timers_and_animations();
+        view.window()
+            .dispatch_event(WindowEvent::PointerMoved { position: outside });
+        elapse();
+        assert_eq!(view.get_completions(), 0, "pointer departure cancels");
+        release();
+
+        press();
+        update_timers_and_animations();
+        view.global::<Theme>().set_window_active(false);
+        update_timers_and_animations();
+        elapse();
+        assert_eq!(view.get_completions(), 0, "window focus loss cancels");
+        release();
+        view.global::<Theme>().set_window_active(true);
+
+        press();
+        update_timers_and_animations();
+        elapse();
+        elapse();
+        assert_eq!(
+            view.get_completions(),
+            1,
+            "one completion per continuous hold"
+        );
+        release();
+
+        view.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Space.into(),
+        });
+        update_timers_and_animations();
+        view.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Space.into(),
+        });
+        elapse();
+        assert_eq!(view.get_completions(), 1, "early key release cancels");
+
+        view.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Return.into(),
+        });
+        update_timers_and_animations();
+        elapse();
+        view.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Return.into(),
+        });
+        elapse();
+        assert_eq!(view.get_completions(), 2, "key repeat cannot run it twice");
+        view.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Return.into(),
+        });
     }
 }

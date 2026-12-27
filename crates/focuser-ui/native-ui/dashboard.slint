@@ -1,6 +1,5 @@
-import { Modal } from "modal.slint";
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Card, Copy, ActionButton, Toggle, TabButton, ComboBox, LineEdit } from "theme.slint";
+import { Theme, Card, Copy, ActionButton, HoldAction, Toggle, TabButton, ComboBox, LineEdit } from "theme.slint";
 
 export struct DashboardStat { label: string, value: string, hint: string }
 export struct DashboardRank { rank: string, name: string, attempts: string, time: string, share: float }
@@ -254,7 +253,6 @@ export component DashboardPage inherits VerticalLayout {
     in-out property <string> dashboard-short-break: "5";
     in-out property <string> dashboard-long-break: "15";
     in-out property <string> dashboard-cycles: "4";
-    in-out property <bool> dashboard-clear-open: false;
     in property <[DashboardStat]> overview-stats;
     in property <[DashboardStat]> statistics-totals;
     in property <[DashboardRank]> dashboard-ranked;
@@ -310,7 +308,7 @@ export component DashboardPage inherits VerticalLayout {
             label: "Overview";
             hint: root.dashboard-tab == 0 ? "Overview, selected" : "Overview";
             selected: root.dashboard-tab == 0;
-            clicked => { root.dashboard-tab = 0; root.dashboard-clear-open = false; }
+            clicked => { root.dashboard-tab = 0; }
         }
         TabButton {
             label: "Statistics";
@@ -326,10 +324,10 @@ export component DashboardPage inherits VerticalLayout {
             current-index: root.dashboard-range;
             selected => { root.dashboard-range = self.current-index; }
         }
-        if root.dashboard-tab == 1: ActionButton {
-            label: "Clear history";
+        if root.dashboard-tab == 1: HoldAction {
+            label: "Delete history";
             outlined: true;
-            clicked => { root.dashboard-clear-open = !root.dashboard-clear-open; }
+            completed => { root.dashboard-clear(); }
         }
     }
     Rectangle { height: 1px; background: Theme.border; }
@@ -642,30 +640,6 @@ export component DashboardPage inherits VerticalLayout {
             }
         }
     }
-    changed dashboard-clear-open => {
-        if root.dashboard-clear-open { clear-modal.show(); }
-        else { clear-modal.close(); }
-    }
-    clear-modal := Modal {
-        width: root.width;
-        height: root.height;
-        cancel => { root.dashboard-clear-open = false; }
-        Copy {
-            text: "Permanently delete all recorded statistics and blocked events?";
-            wrap: word-wrap;
-            font-size: 18px;
-        }
-        if root.dashboard-clear-error != "": Copy {
-            text: root.dashboard-clear-error;
-            color: #fda4af;
-            wrap: word-wrap;
-        }
-        HorizontalLayout {
-            alignment: end;
-            spacing: 8px;
-            ActionButton { label: "Cancel"; outlined: true; clicked => { root.dashboard-clear-open = false; } }
-            ActionButton { label: "Delete history"; primary: true; clicked => { root.dashboard-clear(); } }
-        }
-    }
+
 
 }

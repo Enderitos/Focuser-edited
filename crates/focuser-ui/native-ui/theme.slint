@@ -2,6 +2,7 @@ import { Button as StandardButton, ComboBox as StandardComboBox, LineEdit as Sta
 
 export global Theme {
     in-out property <bool> desktop-acrylic;
+    in-out property <bool> window-active: true;
     // Logical sizes. The window backend applies the operating system scale.
     out property <length> body-size: 16px;
     out property <length> secondary-size: 14px;
@@ -38,6 +39,121 @@ export component Copy inherits Text {
     font-size: Theme.body-size;
 }
 
+// The timer only runs while an input is held. Releasing, leaving the control,
+// losing focus, or closing the window disarms it before the action can fire.
+export component HoldAction inherits Rectangle {
+    in property <string> label;
+    in property <string> hint: label;
+    in property <image> icon;
+    in property <bool> enabled: true;
+    in property <bool> primary;
+    in property <bool> outlined;
+    in property <length> control-height: Theme.control-height;
+    callback completed();
+    private property <bool> armed;
+    private property <bool> fired;
+    private property <bool> active: Theme.window-active;
+    private property <float> progress;
+    height: control-height;
+    border-radius: 6px;
+    border-width: keys.has-focus && enabled ? 2px : outlined ? 1px : 0px;
+    border-color: keys.has-focus && enabled ? Theme.violet : Theme.border;
+    background: primary ? (enabled ? Theme.violet : #4d3580)
+        : pointer.has-hover && enabled ? #252533 : outlined ? Theme.card : transparent;
+    forward-focus: keys;
+    accessible-role: button;
+    accessible-label: hint + ". Hold for 1.5 seconds";
+    accessible-enabled: enabled;
+
+    changed enabled => { if !enabled { root.cancel(); } }
+    changed active => { if !active { root.cancel(); } }
+    function cancel() { root.armed = false; root.fired = false; root.progress = 0; }
+    function start() {
+        if root.enabled && root.active && !root.armed && !root.fired {
+            root.progress = 0;
+            root.armed = true;
+        }
+    }
+    Timer {
+        interval: 1.5s;
+        running: root.armed && !root.fired && root.enabled && root.active;
+        triggered => {
+            root.fired = true;
+            root.armed = false;
+            root.progress = 1;
+            root.completed();
+        }
+    }
+    Timer {
+        interval: 50ms;
+        running: root.armed && root.enabled && root.active;
+        triggered => { root.progress = min(0.98, root.progress + 1.0 / 30.0); }
+    }
+    Rectangle {
+        y: parent.height - 3px;
+        width: parent.width * root.progress;
+        height: 3px;
+        background: #c4b5fd;
+        border-radius: 2px;
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 7px;
+        alignment: center;
+        if root.icon != @image-url(""): Image {
+            source: root.icon;
+            width: Theme.icon-size;
+            height: Theme.icon-size;
+            colorize: root.enabled ? Theme.ink : Theme.muted;
+        }
+        if root.label != "": Copy {
+            text: root.label;
+            font-weight: 500;
+            color: root.enabled ? Theme.ink : Theme.muted;
+            vertical-alignment: center;
+        }
+    }
+    keys := FocusScope {
+        enabled: root.enabled;
+        changed has-focus => { if !self.has-focus { root.cancel(); } }
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.start();
+                return accept;
+            }
+            if event.text == Key.Escape { root.cancel(); return accept; }
+            return reject;
+        }
+        key-released(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.cancel();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    pointer := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        changed has-hover => { if !self.has-hover && root.armed { root.cancel(); } }
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                keys.focus();
+                root.start();
+            }
+            if event.kind == PointerEventKind.cancel || (event.button == PointerEventButton.left && event.kind == PointerEventKind.up) {
+                root.cancel();
+            }
+        }
+        moved => {
+            if self.mouse-x < 0px || self.mouse-y < 0px || self.mouse-x >= self.width || self.mouse-y >= self.height {
+                root.cancel();
+            }
+        }
+    }
+}
+
 export component Button inherits StandardButton {
     height: Theme.control-height;
 }
@@ -72,6 +188,7 @@ export component ActionButton inherits Rectangle {
     in property <bool> outlined;
     in property <bool> accepts-pointer: true;
     out property <bool> hovered: pointer.has-hover;
+    out property <bool> focused: keys.has-focus;
     callback clicked;
     border-radius: 6px;
     border-color: root.enabled && keys.has-focus ? Theme.violet : Theme.border;

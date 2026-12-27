@@ -33,6 +33,8 @@ use windows::Win32::{
 
 #[path = "slint_acrylic.rs"]
 mod acrylic;
+#[path = "slint_navigation.rs"]
+mod navigation;
 #[path = "slint_pages.rs"]
 mod pages;
 #[path = "slint_override.rs"]
@@ -169,7 +171,22 @@ fn show_websites(state: Arc<Backend>) -> anyhow::Result<()> {
     timing.mark("websites_component_create_started");
     let view = WebsitesWindow::new()?;
     timing.mark("websites_component_created");
+    let page_path = navigation::path();
+    view.set_page(
+        page_path
+            .as_deref()
+            .map_or(navigation::DASHBOARD, navigation::saved_page),
+    );
     pages::bind_startup(&view, state.clone(), timing)?;
+    // Register after restoring the page. The initial value is already on the
+    // view, and a plain activation must not replace it with a default.
+    view.on_page_changed(move |page| {
+        if let Some(path) = page_path.as_deref()
+            && let Err(error) = navigation::save_page(path, page)
+        {
+            tracing::warn!(%error, "Could not save the last navigation page");
+        }
+    });
     view.on_open_intentional_override(move || {
         open(
             state.clone(),
@@ -348,6 +365,7 @@ unsafe extern "system" fn mindful_window_proc(
 
 fn set_mindful_window_focus(view: &WebsitesWindow, active: bool) {
     view.set_mindful_window_active(active);
+    view.global::<Theme>().set_window_active(active);
     if view.get_protection_dialog() == 2 {
         // Deliver the native edge synchronously so a quick loss and regain cannot coalesce.
         view.invoke_mindful_action("window-focus".into(), 0);
