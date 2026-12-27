@@ -11,6 +11,9 @@ use windows::{
 #[derive(Clone, Copy, Default)]
 pub(super) struct Timing(Option<i64>);
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct Stamp(Option<i128>);
+
 impl Timing {
     pub(super) fn enabled() -> Self {
         static FREQUENCY: OnceLock<Option<i64>> = OnceLock::new();
@@ -40,13 +43,38 @@ impl Timing {
     }
 
     fn emit(self, phase: &'static str, child: Option<u32>) {
-        let Some(hz) = self.0 else { return };
+        self.stamp().emit(phase, child);
+    }
+
+    pub(super) fn stamp(self) -> Stamp {
+        let Some(hz) = self.0 else {
+            return Stamp::default();
+        };
         let mut ticks = 0;
         // SAFETY: Windows writes the counter to this live output argument.
         if unsafe { QueryPerformanceCounter(&mut ticks) }.is_err() {
+            return Stamp::default();
+        }
+        Stamp(Some(i128::from(ticks) * 1_000_000 / i128::from(hz)))
+    }
+}
+
+impl Stamp {
+    pub(super) fn mark(self, phase: &'static str) {
+        self.emit(phase, None);
+    }
+
+    fn emit(self, phase: &'static str, child: Option<u32>) {
+        let Some(micros) = self.0 else { return };
+        #[cfg(test)]
+        if TEST_MARKERS.with_borrow_mut(|markers| {
+            markers.as_mut().is_some_and(|markers| {
+                markers.push(phase);
+                true
+            })
+        }) {
             return;
         }
-        let micros = i128::from(ticks) * 1_000_000 / i128::from(hz);
         // This record contains only a fixed phase name, the clock, and PIDs.
         let mut line = format!(
             "FocuserStartup qpc_us={micros} pid={} phase={phase}",
@@ -60,4 +88,19 @@ impl Timing {
         // SAFETY: The record is NUL-terminated and lives through this call.
         unsafe { OutputDebugStringA(PCSTR(line.as_ptr())) };
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_MARKERS: std::cell::RefCell<Option<Vec<&'static str>>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+#[cfg(test)]
+pub(super) fn capture_test_markers(action: impl FnOnce(Timing)) -> Vec<&'static str> {
+    TEST_MARKERS.set(Some(Vec::new()));
+    // The test observes phase names only. The scale of its QPC readings is irrelevant.
+    action(Timing(Some(1)));
+    TEST_MARKERS.take().unwrap()
 }

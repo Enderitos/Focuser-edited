@@ -2,7 +2,7 @@
 use super::{
     slint_backend::{Backend, Request},
     slint_process::ViewRequest,
-    slint_startup::Timing,
+    slint_startup::{Stamp, Timing},
     tray::activate_window,
 };
 use slint::{
@@ -10,7 +10,7 @@ use slint::{
     winit_030::{
         EventResult, WinitWindowAccessor,
         winit::{
-            event::WindowEvent,
+            event::{ElementState, WindowEvent},
             raw_window_handle::{HasWindowHandle, RawWindowHandle},
             window::Window as WinitWindow,
         },
@@ -137,6 +137,16 @@ fn show(state: Arc<Backend>, request: ViewRequest) -> anyhow::Result<()> {
     }
 }
 
+fn is_foreground(window: &slint::Window) -> bool {
+    window
+        .with_winit_window(win32_hwnd)
+        .flatten()
+        .is_some_and(|hwnd| {
+            // SAFETY: This query takes no arguments and does not change activation.
+            unsafe { GetForegroundWindow() == hwnd }
+        })
+}
+
 fn show_websites(state: Arc<Backend>) -> anyhow::Result<()> {
     if let Some(view) = VIEW.with_borrow(|slot| slot.as_ref().map(ComponentHandle::clone_strong)) {
         // A plain activation preserves the current page and any unlock in progress.
@@ -184,16 +194,31 @@ fn show_websites(state: Arc<Backend>) -> anyhow::Result<()> {
     let event_backdrop_request = backdrop_request.clone();
     let refreshed_focus = Rc::new(Cell::new(None));
     let event_focus = refreshed_focus.clone();
-    let mut first_redraw = timing;
+    let published = timing
+        .is_enabled()
+        .then(|| Rc::new(Cell::new(None::<Stamp>)));
+    let mut first_redraw = published.clone();
+    let mut first_key = timing;
     view.window().on_winit_window_event(move |_, event| {
-        if first_redraw.is_enabled() && matches!(event, WindowEvent::RedrawRequested) {
-            let timing = std::mem::take(&mut first_redraw);
-            timing.mark("first_redraw_dispatched");
-            // The software renderer has no presentation callback. Winit draws
-            // after this filter returns; the queued turn is only a draw proxy.
+        if matches!(event, WindowEvent::RedrawRequested)
+            && let Some(published) = first_redraw.as_ref().and_then(|published| published.get())
+        {
+            first_redraw = None;
+            let redraw = timing.stamp();
+            // Winit draws after this filter returns. Emit only after taking the
+            // queued-turn sample so DebugView cannot stall this measured interval.
             let _ = slint::invoke_from_event_loop(move || {
-                timing.mark("event_loop_after_first_redraw");
+                let after_redraw = timing.stamp();
+                published.mark("initial_ui_state_published");
+                redraw.mark("first_redraw_dispatched");
+                after_redraw.mark("event_loop_after_first_redraw");
             });
+        }
+        if first_key.is_enabled()
+            && matches!(event, WindowEvent::KeyboardInput { event, is_synthetic: false, .. }
+                if event.state == ElementState::Pressed && !event.repeat)
+        {
+            std::mem::take(&mut first_key).mark("first_window_key_pressed");
         }
         if matches!(
             event,
@@ -214,20 +239,19 @@ fn show_websites(state: Arc<Backend>) -> anyhow::Result<()> {
     timing.mark("window_show_returned");
     acrylic::refresh(&view, &backdrop_request);
     fit_initial_window(view.window());
-    focus(view.window());
+    if !is_foreground(view.window()) {
+        focus(view.window());
+    }
     // The initial snapshot covers the foreground activation just requested.
     // If Windows left the window in the background, refresh when it gains focus.
-    let foreground = view
-        .window()
-        .with_winit_window(win32_hwnd)
-        .flatten()
-        .is_some_and(|hwnd| {
-            // SAFETY: This query takes no arguments and does not change activation.
-            unsafe { GetForegroundWindow() == hwnd }
-        });
-    refreshed_focus.set(Some(foreground && !view.get_failed()));
-    VIEW.with_borrow_mut(|slot| *slot = Some(view));
-    timing.mark("initial_ui_state_published");
+    refreshed_focus.set(Some(is_foreground(view.window()) && !view.get_failed()));
+    VIEW.with_borrow_mut(|slot| *slot = Some(view.clone_strong()));
+    if let Some(published) = published {
+        published.set(Some(timing.stamp()));
+    }
+    // Winit may have drawn before mapping the window. Request the visible
+    // redraw after final sizing and backdrop changes; pending redraws coalesce.
+    view.window().request_redraw();
     Ok(())
 }
 

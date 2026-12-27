@@ -333,13 +333,15 @@ pub(crate) fn child(elevated: bool) -> Result<()> {
 
 fn run_child(id: EntityId, parent_pid: u32) -> Result<()> {
     let timing = Timing::enabled();
-    timing.mark("slint_initialize_started");
-    slint::BackendSelector::new()
+    let initialize_started = timing.stamp();
+    let selection = slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
-        .select()
-        .context("Could not initialize the software-rendered Slint backend")?;
-    timing.mark("slint_backend_selected");
+        .select();
+    let backend_selected = timing.stamp();
+    initialize_started.mark("slint_initialize_started");
+    selection.context("Could not initialize the software-rendered Slint backend")?;
+    backend_selected.mark("slint_backend_selected");
     let (outgoing, requests) = queue::channel(1);
     let pending = Arc::new(Mutex::new(None));
     let backend = Arc::new(Backend::Child(Client {

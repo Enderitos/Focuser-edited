@@ -530,15 +530,17 @@ fn bind_timed(
         page.publish_rules(&view);
     });
     on!(on_filter, |page, view, query| {
+        let timing = std::mem::take(&mut page.first_filter);
+        let edit_started = timing.stamp();
         let query = query.trim().to_lowercase();
         if page.query != query {
             page.query = query;
             page.rules_dirty = true;
-            let timing = std::mem::take(&mut page.first_filter);
-            timing.mark("first_filter_edit_started");
             page.publish_rules(&view);
-            timing.mark("first_filter_edit_handled");
         }
+        let edit_handled = timing.stamp();
+        edit_started.mark("first_filter_edit_started");
+        edit_handled.mark("first_filter_edit_handled");
     });
     on!(on_filter_kind, |page, view, index| {
         if page.filter != index {
@@ -2143,6 +2145,37 @@ mod tests {
         sync_rows(&model, rows.clone(), same_id);
         assert_eq!(visits.get(), 0);
         assert!(observer.iter().eq(rows));
+    }
+
+    #[test]
+    fn first_search_edit_is_recorded_even_when_filter_is_unchanged() {
+        use crate::platform::slint_startup::capture_test_markers;
+        use focuser_common::types::WebsiteRule;
+
+        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let mut list = BlockList::new("Reading");
+        list.websites.push(WebsiteRule::domain("first.test"));
+        list.websites.push(WebsiteRule::domain("last.test"));
+        db.create_block_list(&list).unwrap();
+        let state = Arc::new(AppState::new_headless(BlockEngine::new(db).unwrap()));
+        let view = WebsitesWindow::new().unwrap();
+        let markers = capture_test_markers(|timing| {
+            bind_startup(&view, Backend::local(state), timing).unwrap();
+            let rules = view.get_rules();
+            view.invoke_filter(" ".into());
+            assert_eq!(rules.row_count(), 2);
+            view.invoke_filter("LAST".into());
+            assert_eq!(rules.row_count(), 1);
+            assert_eq!(rules.row_data(0).unwrap().title, "last.test");
+        });
+        assert_eq!(
+            markers
+                .into_iter()
+                .filter(|phase| phase.starts_with("first_filter"))
+                .collect::<Vec<_>>(),
+            ["first_filter_edit_started", "first_filter_edit_handled"],
+        );
     }
 
     #[test]
