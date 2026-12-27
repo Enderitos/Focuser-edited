@@ -13,7 +13,7 @@ import zipfile
 
 TARGET = "x86_64-pc-windows-msvc"
 TOOLCHAIN = "1.100.1"
-WORKFLOW = ".github/workflows/windows-slint-preview.yml"
+WORKFLOW = os.getenv("PAYLOAD_WORKFLOW", ".github/workflows/windows-slint-preview.yml")
 BINARIES = ("focuser-ui.exe", "focuser-native.exe", "focuser-cli.exe")
 COMMON = ["--release", "--locked", "--target", TARGET]
 BUILDS = [
@@ -103,7 +103,7 @@ def resolve_artifact(expected):
 
 def verify_attestation(archive, expected, artifact_id):
     repo = expected["repository"]
-    sha = expected["source_sha"]
+    sha = os.getenv("PAYLOAD_WORKFLOW_SHA", expected["source_sha"])
     results = json.loads(output(
         "gh", "attestation", "verify", str(archive), "--repo", repo,
         "--signer-workflow", f"{repo}/{WORKFLOW}", "--signer-digest", sha,
