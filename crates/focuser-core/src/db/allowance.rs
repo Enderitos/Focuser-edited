@@ -1,4 +1,4 @@
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use focuser_common::allowance::{Allowance, AllowanceMatch, AllowanceStatus};
 use focuser_common::error::{FocuserError, Result};
 use focuser_common::types::{EntityId, Lock};
@@ -19,7 +19,8 @@ pub struct AllowanceProtection {
 
 impl AllowanceProtection {
     pub fn is_active(&self) -> bool {
-        self.expires_at.is_none_or(|end| Utc::now() < end)
+        self.expires_at
+            .is_none_or(|end| focuser_common::blocking_time::utc_now() < end)
     }
 }
 
@@ -215,8 +216,21 @@ impl Database {
 
     /// Increment today's used_secs for an allowance. Upserts the row if needed.
     pub fn increment_allowance_usage(&self, id: EntityId, add_secs: u32) -> Result<u32> {
+        self.increment_allowance_usage_on(
+            id,
+            add_secs,
+            focuser_common::blocking_time::local_now().date_naive(),
+        )
+    }
+
+    pub(crate) fn increment_allowance_usage_on(
+        &self,
+        id: EntityId,
+        add_secs: u32,
+        day: NaiveDate,
+    ) -> Result<u32> {
         let conn = self.conn_lock()?;
-        let today = Local::now().date_naive().to_string();
+        let today = day.to_string();
         conn.execute(
             "INSERT INTO allowance_usage (allowance_id, usage_date, used_secs)
              VALUES (?1, ?2, ?3)
@@ -237,8 +251,12 @@ impl Database {
     }
 
     pub fn get_allowance_used_today(&self, id: EntityId) -> Result<u32> {
+        self.get_allowance_used_on(id, focuser_common::blocking_time::local_now().date_naive())
+    }
+
+    pub(crate) fn get_allowance_used_on(&self, id: EntityId, day: NaiveDate) -> Result<u32> {
         let conn = self.conn_lock()?;
-        let today = Local::now().date_naive().to_string();
+        let today = day.to_string();
         let used: i64 = conn
             .query_row(
                 "SELECT used_secs FROM allowance_usage
@@ -246,6 +264,8 @@ impl Database {
                 params![id.to_string(), today],
                 |row| row.get(0),
             )
+            .optional()
+            .map_err(|e| FocuserError::Database(e.to_string()))?
             .unwrap_or(0);
         Ok(used.max(0) as u32)
     }
@@ -256,7 +276,9 @@ impl Database {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
         ensure_unprotected(&tx, id)?;
-        let today = Local::now().date_naive().to_string();
+        let today = focuser_common::blocking_time::local_now()
+            .date_naive()
+            .to_string();
         tx.execute(
             "DELETE FROM allowance_usage
              WHERE allowance_id = ?1 AND usage_date = ?2",
@@ -279,8 +301,9 @@ impl Database {
     /// Delete usage rows older than `keep_days`.
     pub fn cleanup_old_allowance_usage(&self, keep_days: u32) -> Result<u64> {
         let conn = self.conn_lock()?;
-        let cutoff =
-            (Local::now().date_naive() - chrono::Duration::days(keep_days as i64)).to_string();
+        let cutoff = (focuser_common::blocking_time::local_now().date_naive()
+            - chrono::Duration::days(keep_days as i64))
+        .to_string();
         let deleted = conn
             .execute(
                 "DELETE FROM allowance_usage WHERE usage_date < ?1",
@@ -297,7 +320,9 @@ impl Database {
         days: u32,
     ) -> Result<Vec<(String, u32)>> {
         let conn = self.conn_lock()?;
-        let cutoff = (Local::now().date_naive() - chrono::Duration::days(days as i64)).to_string();
+        let cutoff = (focuser_common::blocking_time::local_now().date_naive()
+            - chrono::Duration::days(days as i64))
+        .to_string();
         let mut stmt = conn
             .prepare(
                 "SELECT usage_date, used_secs FROM allowance_usage

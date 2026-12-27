@@ -3,8 +3,9 @@
 //! quota is exhausted the target is added to a transient block set that
 //! the extension picks up on its next rules poll.
 
-use chrono::{Local, NaiveDate};
+use chrono::NaiveDate;
 use focuser_common::allowance::{Allowance, AllowanceMatch, AllowanceTick};
+use focuser_common::blocking_time::local_now;
 use focuser_common::error::Result;
 use focuser_common::host::{canonical_host, hosts_entries};
 use focuser_common::types::EntityId;
@@ -70,53 +71,56 @@ impl AllowanceTracker {
         }
     }
 
-    /// Check and reset daily state if the local date has changed.
-    fn reset_if_new_day(&self, inner: &mut TrackerInner) {
-        let today = Local::now().date_naive();
-        if inner.tracked_date != Some(today) {
-            if inner.tracked_date.is_some() {
-                info!("Allowance tracker: new day — resetting blocked set");
-            }
-            inner.blocked_domains.clear();
-            inner.blocked_apps.clear();
-            inner.warned_today.clear();
-            inner.tracked_date = Some(today);
+    fn sync_day(
+        &self,
+        inner: &mut TrackerInner,
+        db: &Database,
+        day: NaiveDate,
+        rebuild: bool,
+    ) -> Result<()> {
+        if !rebuild && inner.tracked_date == Some(day) {
+            return Ok(());
         }
+        let mut domains = HashSet::new();
+        let mut apps = HashSet::new();
+        for a in db.list_allowances()? {
+            if a.enabled && db.get_allowance_used_on(a.id, day)? >= a.daily_limit_secs {
+                match &a.target {
+                    AllowanceMatch::Domain(d) => {
+                        domains.insert(canonical_host(d));
+                    }
+                    AllowanceMatch::AppExecutable(e) => {
+                        apps.insert(e.to_lowercase());
+                    }
+                }
+            }
+        }
+        if inner.tracked_date != Some(day) {
+            info!(%day, "Loaded daily allowances");
+            inner.warned_today.clear();
+            inner.tracked_date = Some(day);
+        }
+        inner.blocked_domains = domains;
+        inner.blocked_apps = apps;
+        Ok(())
     }
 
     /// Recompute the blocked set from DB state (on startup / manual refresh).
     pub fn rebuild_from_db(&self, db: &Database) -> Result<()> {
         let mut inner = self.inner.lock().expect("tracker mutex poisoned");
-        self.reset_if_new_day(&mut inner);
-        inner.blocked_domains.clear();
-        inner.blocked_apps.clear();
-        for a in db.list_allowances()? {
-            if !a.enabled {
-                continue;
-            }
-            let used = db.get_allowance_used_today(a.id)?;
-            if used >= a.daily_limit_secs {
-                match &a.target {
-                    AllowanceMatch::Domain(d) => {
-                        inner.blocked_domains.insert(canonical_host(d));
-                    }
-                    AllowanceMatch::AppExecutable(e) => {
-                        inner.blocked_apps.insert(e.to_lowercase());
-                    }
-                }
-            }
-        }
-        Ok(())
+        self.sync_day(&mut inner, db, local_now().date_naive(), true)
     }
 
     /// Handle one tick. Attributes the tick to any matching allowance,
     /// increments usage, and updates the blocked set when exhausted.
     pub fn ingest_tick(&self, db: &Database, tick: &AllowanceTick) -> Result<()> {
-        if db.ingest_shared_at(tick, Local::now())? || tick.shared_only {
+        let now = local_now();
+        if db.ingest_shared_at(tick, now)? || tick.shared_only {
             return Ok(());
         }
         let mut inner = self.inner.lock().expect("tracker mutex poisoned");
-        self.reset_if_new_day(&mut inner);
+        let day = now.date_naive();
+        self.sync_day(&mut inner, db, day, false)?;
         drop(inner);
 
         // Use the client-provided increment (capped to [1, 120]) so that
@@ -136,7 +140,7 @@ impl AllowanceTracker {
             if a.strict_mode && !tick.active {
                 continue;
             }
-            let used = db.increment_allowance_usage(a.id, inc)?;
+            let used = db.increment_allowance_usage_on(a.id, inc, day)?;
             self.check_thresholds(&a, used);
         }
         Ok(())
@@ -146,7 +150,6 @@ impl AllowanceTracker {
     /// blocked set when a limit is hit.
     fn check_thresholds(&self, a: &Allowance, used: u32) {
         let mut inner = self.inner.lock().expect("tracker mutex poisoned");
-        self.reset_if_new_day(&mut inner);
 
         let limit = a.daily_limit_secs.max(1);
         let pct = ((used as u64) * 100 / (limit as u64)).min(255) as u8;
@@ -202,9 +205,9 @@ impl AllowanceTracker {
     }
 
     /// Is a hostname blocked right now due to an exhausted allowance?
-    pub fn is_domain_blocked(&self, hostname: &str) -> bool {
+    pub fn is_domain_blocked(&self, hostname: &str, db: &Database) -> bool {
         let mut inner = self.inner.lock().expect("tracker mutex poisoned");
-        self.reset_if_new_day(&mut inner);
+        let _ = self.sync_day(&mut inner, db, local_now().date_naive(), false);
         let h = hostname.trim().to_ascii_lowercase();
         let h = h.strip_prefix("www.").unwrap_or(&h).to_string();
         inner
@@ -213,18 +216,18 @@ impl AllowanceTracker {
             .any(|d| d == &h || h.ends_with(&format!(".{d}")))
     }
 
-    pub fn is_app_blocked(&self, exe_name: &str) -> bool {
+    pub fn is_app_blocked(&self, exe_name: &str, db: &Database) -> bool {
         let mut inner = self.inner.lock().expect("tracker mutex poisoned");
-        self.reset_if_new_day(&mut inner);
+        let _ = self.sync_day(&mut inner, db, local_now().date_naive(), false);
         inner
             .blocked_apps
             .contains(&exe_name.trim().to_ascii_lowercase())
     }
 
     /// Snapshot the blocked domain set (for extension rule compilation).
-    pub fn blocked_domains(&self) -> Vec<String> {
+    pub fn blocked_domains(&self, db: &Database) -> Vec<String> {
         let mut inner = self.inner.lock().expect("tracker mutex poisoned");
-        self.reset_if_new_day(&mut inner);
+        let _ = self.sync_day(&mut inner, db, local_now().date_naive(), false);
         inner
             .blocked_domains
             .iter()
@@ -246,7 +249,12 @@ impl AllowanceTracker {
             return Vec::new();
         }
         let mut inner = self.inner.lock().expect("tracker mutex poisoned");
-        self.reset_if_new_day(&mut inner);
+        if self
+            .sync_day(&mut inner, db, local_now().date_naive(), false)
+            .is_err()
+        {
+            return Vec::new();
+        }
         let blocked = inner.blocked_domains.clone();
         drop(inner);
 
@@ -283,7 +291,12 @@ impl AllowanceTracker {
             return Vec::new();
         }
         let mut inner = self.inner.lock().expect("tracker mutex poisoned");
-        self.reset_if_new_day(&mut inner);
+        if self
+            .sync_day(&mut inner, db, local_now().date_naive(), false)
+            .is_err()
+        {
+            return Vec::new();
+        }
         let blocked = inner.blocked_apps.clone();
         drop(inner);
 
@@ -311,9 +324,9 @@ impl AllowanceTracker {
         out
     }
 
-    pub fn blocked_apps(&self) -> Vec<String> {
+    pub fn blocked_apps(&self, db: &Database) -> Vec<String> {
         let mut inner = self.inner.lock().expect("tracker mutex poisoned");
-        self.reset_if_new_day(&mut inner);
+        let _ = self.sync_day(&mut inner, db, local_now().date_naive(), false);
         inner.blocked_apps.iter().cloned().collect()
     }
 
@@ -377,6 +390,26 @@ mod tests {
     }
 
     #[test]
+    fn returning_to_a_local_date_restores_its_exhausted_budget() {
+        let db = mk_db();
+        let allowance = Allowance::new(AllowanceMatch::Domain("example.com".into()), 10, false);
+        db.create_allowance(&allowance).unwrap();
+        let today = local_now().date_naive();
+        db.increment_allowance_usage_on(allowance.id, 10, today)
+            .unwrap();
+        let tracker = AllowanceTracker::new();
+        let mut inner = tracker.inner.lock().unwrap();
+        tracker.sync_day(&mut inner, &db, today, false).unwrap();
+        assert!(inner.blocked_domains.contains("example.com"));
+        tracker
+            .sync_day(&mut inner, &db, today.succ_opt().unwrap(), false)
+            .unwrap();
+        assert!(inner.blocked_domains.is_empty());
+        tracker.sync_day(&mut inner, &db, today, false).unwrap();
+        assert!(inner.blocked_domains.contains("example.com"));
+    }
+
+    #[test]
     fn locked_daily_allowance_rolls_over_and_timed_protection_expires() {
         let db = mk_db();
         let allowance =
@@ -409,9 +442,9 @@ mod tests {
                 },
             )
             .unwrap();
-        assert!(tracker.is_app_blocked("steam.exe"));
+        assert!(tracker.is_app_blocked("steam.exe", &db));
         // Simulate the previous day's cache and usage without changing the system clock.
-        let yesterday = Local::now().date_naive().pred_opt().unwrap();
+        let yesterday = local_now().date_naive().pred_opt().unwrap();
         db.conn_lock()
             .unwrap()
             .execute(
@@ -420,7 +453,7 @@ mod tests {
             )
             .unwrap();
         tracker.inner.lock().unwrap().tracked_date = Some(yesterday);
-        assert!(!tracker.is_app_blocked("steam.exe"));
+        assert!(!tracker.is_app_blocked("steam.exe", &db));
         assert_eq!(db.get_allowance_used_today(allowance.id).unwrap(), 0);
         assert!(db.allowance_protection(allowance.id).unwrap().is_some());
         assert!(db.delete_allowance(allowance.id).is_err());
@@ -505,8 +538,8 @@ mod tests {
         for _ in 0..3 {
             tracker.ingest_tick(&db, &tick).unwrap();
         }
-        assert!(tracker.is_domain_blocked("reddit.com"));
-        assert!(tracker.is_domain_blocked("old.reddit.com"));
+        assert!(tracker.is_domain_blocked("reddit.com", &db));
+        assert!(tracker.is_domain_blocked("old.reddit.com", &db));
     }
 
     /// A list blocking reddit and steam, with an allowance for each.
@@ -546,7 +579,7 @@ mod tests {
     fn a_scheduled_list_in_its_hours_beats_the_allowance() {
         use chrono::Datelike;
         // #17: set hours are a hard block, whatever budget is left.
-        let engine = engine_with_hours(Some(all_day(Local::now().weekday())));
+        let engine = engine_with_hours(Some(all_day(local_now().weekday())));
         let tracker = AllowanceTracker::new();
 
         assert!(tracker.active_allowance_domains(&engine).is_empty());
@@ -556,7 +589,7 @@ mod tests {
     #[test]
     fn outside_its_hours_or_with_no_hours_the_allowance_applies() {
         use chrono::Datelike;
-        let tomorrow = all_day(Local::now().weekday().succ());
+        let tomorrow = all_day(local_now().weekday().succ());
 
         for schedule in [None, Some(tomorrow)] {
             let engine = engine_with_hours(schedule);

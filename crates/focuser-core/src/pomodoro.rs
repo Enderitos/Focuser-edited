@@ -58,7 +58,7 @@ impl PomodoroRuntime {
     /// Reset the monotonic anchor (e.g., when starting a new session).
     pub fn reset_clock_anchor(&mut self) {
         self.last_tick_instant = Some(Instant::now());
-        self.last_tick_wall = Some(Utc::now());
+        self.last_tick_wall = Some(focuser_common::blocking_time::utc_now());
     }
 
     /// Check for wall-clock tampering. Returns true if a suspicious forward
@@ -151,7 +151,7 @@ pub fn start_session(
     // Enable the block list for the work phase (will be toggled per phase).
     let mut updated = block_list.clone();
     updated.enabled = true;
-    updated.updated_at = Utc::now();
+    updated.updated_at = focuser_common::blocking_time::utc_now();
     eng.db().update_block_list(&updated)?;
 
     let mut session = PomodoroSession::new(block_list_id, config, prev_enabled);
@@ -178,7 +178,8 @@ pub fn stop_session(eng: &mut BlockEngine) -> Result<bool> {
     let Some(session) = eng.db().get_active_pomodoro_session()? else {
         return Ok(false);
     };
-    eng.db().end_pomodoro_session(session.id, Utc::now())?;
+    eng.db()
+        .end_pomodoro_session(session.id, focuser_common::blocking_time::utc_now())?;
     let _ = set_list_enabled(eng, session.block_list_id, session.prev_enabled);
     let _ = eng.refresh();
     info!(session_id = %session.id, "Pomodoro session stopped");
@@ -193,7 +194,7 @@ pub fn pause_session(eng: &mut BlockEngine) -> Result<bool> {
     if session.is_paused() {
         return Ok(true);
     }
-    let now = Utc::now();
+    let now = focuser_common::blocking_time::utc_now();
     let remaining = session.remaining_secs(now);
     session.paused_remaining_secs = Some(remaining);
     eng.db().update_pomodoro_session(&session)?;
@@ -208,7 +209,7 @@ pub fn resume_session(eng: &mut BlockEngine) -> Result<bool> {
     let Some(rem) = session.paused_remaining_secs else {
         return Ok(true);
     };
-    let now = Utc::now();
+    let now = focuser_common::blocking_time::utc_now();
     // Shift phase_started_at backward so that `remaining` equals `rem` from `now`.
     let duration = session.current_phase_duration_secs() as i64;
     let offset = duration - rem as i64;
@@ -223,7 +224,7 @@ pub fn skip_phase(eng: &mut BlockEngine) -> Result<Option<TickOutcome>> {
     let Some(mut session) = eng.db().get_active_pomodoro_session()? else {
         return Ok(None);
     };
-    let now = Utc::now();
+    let now = focuser_common::blocking_time::utc_now();
     // Force remaining to 0 by shifting phase_started_at back
     let duration = session.current_phase_duration_secs() as i64;
     session.phase_started_at = now - chrono::Duration::seconds(duration);
@@ -250,11 +251,11 @@ pub fn tick(eng: &mut BlockEngine, runtime: &mut PomodoroRuntime) -> Result<Tick
         runtime.last_tick_wall = None;
         return Ok(TickOutcome::Idle);
     };
-    let now = Utc::now();
+    let now = focuser_common::blocking_time::utc_now();
 
     // Tamper detection. A locked session is not ended by it, which would end
     // the lock too: the phase it was in starts over instead.
-    let tampered = runtime.detect_tamper(now);
+    let tampered = !focuser_common::blocking_time::is_anchored() && runtime.detect_tamper(now);
     if tampered && session.locked_rounds_left() > 0 {
         warn!(
             session_id = %session.id,
@@ -313,7 +314,7 @@ fn set_list_enabled(eng: &BlockEngine, id: EntityId, enabled: bool) -> Result<()
     let enabled = enabled || bl.is_modification_protected();
     if bl.enabled != enabled {
         bl.enabled = enabled;
-        bl.updated_at = Utc::now();
+        bl.updated_at = focuser_common::blocking_time::utc_now();
         eng.db().update_block_list(&bl)?;
     }
     Ok(())
@@ -328,7 +329,7 @@ pub fn build_status(db: &Database) -> Result<Option<PomodoroStatus>> {
         .get_block_list(session.block_list_id)
         .map(|bl| bl.name)
         .unwrap_or_else(|_| "(unknown)".into());
-    let now = Utc::now();
+    let now = focuser_common::blocking_time::utc_now();
     let remaining = session.remaining_secs(now);
     Ok(Some(PomodoroStatus {
         session_id: session.id,

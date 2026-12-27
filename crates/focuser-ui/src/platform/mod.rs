@@ -1,4 +1,5 @@
 pub(crate) mod instance;
+pub(crate) mod lifecycle;
 pub(crate) mod maintenance;
 #[cfg(not(feature = "native-slint"))]
 mod override_answer;

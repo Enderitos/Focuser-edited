@@ -21,6 +21,8 @@ use windows::{
 
 use crate::{AppState, api, autostart, blocker, closing, foreground_watcher, machine_install};
 
+use super::lifecycle::{self, Change, Notifications};
+
 const TRAY: u32 = WM_APP + 1;
 const TRAY_ACTION: u32 = WM_APP + 8;
 const ICON_ID: u32 = 1;
@@ -48,7 +50,7 @@ pub(crate) fn overrides_changed(engine: &BlockEngine) -> bool {
 
 fn read_grants(engine: &BlockEngine) -> Vec<SiteGrant> {
     engine
-        .active_website_overrides(chrono::Local::now())
+        .active_website_overrides(focuser_common::blocking_time::local_now())
         .unwrap_or_else(|error| {
             tracing::warn!(%error, "Could not read active website overrides for the tray");
             Vec::new()
@@ -139,6 +141,7 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
     if elevated {
         startup_recovery::note_start(login);
     }
+    focuser_common::blocking_time::anchor_native_resident();
     let state = crate::open_app_state()?;
     if elevated {
         if let Ok(engine) = state.engine.lock() {
@@ -166,6 +169,7 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
             None => LoadIconW(None, IDI_APPLICATION)?,
         };
         let window = create_tray_window(instance)?;
+        let notifications = Notifications::register(window);
         if elevated && let Err(error) = maintenance::advertise(window) {
             tracing::warn!(%error, "Could not advertise Focuser upgrade shutdown");
         }
@@ -192,6 +196,7 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
         let blocker = std::thread::spawn(move || {
             blocker::run_blocking_loop(blocking_state, Some(worker_stop))
         });
+        lifecycle::set_worker(Some(blocker.thread().clone()));
         let api_state = Arc::clone(&state);
         std::thread::spawn(move || api::serve(listener, api_state));
         let foreground_state = Arc::clone(&state);
@@ -203,6 +208,7 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
             request_websites();
         }
         let result = message_loop(window, &mut icon, &mut countdown, &state, elevated);
+        lifecycle::set_worker(None);
         stop.store(true, Ordering::Release);
         blocker.thread().unpark();
         let _ = blocker.join();
@@ -215,6 +221,7 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
         }
         RECEIVER.store(0, Ordering::Relaxed);
         let _ = Shell_NotifyIconW(NIM_DELETE, &icon);
+        drop(notifications);
         let _ = DestroyWindow(window);
         result.map(|_| ())
     }
@@ -292,9 +299,21 @@ unsafe extern "system" fn default_window_proc(
         let _ = unsafe { PostMessageW(window, RESTORE_TRAY, WPARAM(0), LPARAM(0)) };
         return LRESULT(0);
     }
-    if matches!(message, WM_TIMECHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED) {
+    let change = lifecycle::change(message, wparam);
+    if matches!(
+        change,
+        Some(Change::Resume | Change::Session | Change::Clock)
+    ) {
+        lifecycle::request_reconcile();
+    }
+    if matches!(change, Some(Change::Resume | Change::Clock))
+        || matches!(message, WM_DISPLAYCHANGE | WM_DPICHANGED)
+    {
         // SAFETY: Defer the refresh to the owning window's outer message loop.
         let _ = unsafe { PostMessageW(window, OVERRIDES_CHANGED, WPARAM(0), LPARAM(0)) };
+    }
+    if matches!(change, Some(Change::Suspend | Change::Resume)) {
+        return LRESULT(1);
     }
     if message == WM_ENDSESSION && wparam.0 != 0 {
         super::startup_recovery::note_exit();
@@ -637,7 +656,10 @@ impl TrayCountdown {
     fn read(&mut self, icon: &mut NOTIFYICONDATAW, state: &AppState) -> NOTIFY_ICON_DATA_FLAGS {
         let view = if let Ok(engine) = state.engine.lock() {
             let grants = read_grants(&engine);
-            let view = countdown::Countdown::new(&grants, chrono::Utc::now().timestamp_millis());
+            let view = countdown::Countdown::new(
+                &grants,
+                focuser_common::blocking_time::utc_now().timestamp_millis(),
+            );
             *DISPLAYED_GRANTS.lock().unwrap() = grants;
             view
         } else {
@@ -1000,6 +1022,34 @@ mod tests {
         #[cfg(not(feature = "native-slint"))]
         super::super::website_override::register_for_test(instance);
         let _icon = TrayIcon::load().unwrap();
+        // SAFETY: These simulate the notifications on our test window without
+        // putting the machine to sleep or changing the session or clock.
+        unsafe {
+            use super::super::lifecycle::take_reconcile_request;
+            assert!(!take_reconcile_request());
+            SendMessageW(
+                window,
+                WM_POWERBROADCAST,
+                WPARAM(PBT_APMSUSPEND as _),
+                LPARAM(0),
+            );
+            assert!(!take_reconcile_request());
+            for event in [PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND] {
+                SendMessageW(window, WM_POWERBROADCAST, WPARAM(event as _), LPARAM(0));
+            }
+            assert!(take_reconcile_request());
+            assert!(!take_reconcile_request());
+            SendMessageW(
+                window,
+                WM_WTSSESSION_CHANGE,
+                WPARAM(WTS_SESSION_UNLOCK as _),
+                LPARAM(0),
+            );
+            assert!(take_reconcile_request());
+            SendMessageW(window, WM_TIMECHANGE, WPARAM(0), LPARAM(0));
+            assert!(take_reconcile_request());
+        }
+        discard_duplicate_override_refreshes(window);
         // SAFETY: All messages use scalar parameters and the test owns the window.
         unsafe {
             for input in [WM_LBUTTONUP, WM_LBUTTONDBLCLK] {

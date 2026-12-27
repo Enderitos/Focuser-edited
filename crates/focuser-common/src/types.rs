@@ -124,7 +124,7 @@ impl BlockList {
     /// - If schedule has no time slots → always active when enabled
     /// - If schedule has time slots → active only when current time matches a slot
     pub fn is_effectively_active(&self) -> bool {
-        self.is_effectively_active_at(chrono::Local::now())
+        self.is_effectively_active_at(crate::blocking_time::local_now())
     }
 
     pub fn is_effectively_active_at<T: chrono::TimeZone>(&self, now: DateTime<T>) -> bool {
@@ -185,7 +185,7 @@ impl BlockList {
 
     /// The next temporary unlock to expire. Expiry needs no database write.
     pub fn temporary_unlock_until(&self) -> Option<DateTime<Utc>> {
-        let now = Utc::now();
+        let now = crate::blocking_time::utc_now();
         [self.manual_edit_until, self.scheduled_edit_until]
             .into_iter()
             .flatten()
@@ -194,7 +194,7 @@ impl BlockList {
     }
 
     pub fn scheduled_lock_state(&self) -> ScheduledLockState {
-        self.scheduled_lock_state_at(chrono::Local::now())
+        self.scheduled_lock_state_at(crate::blocking_time::local_now())
     }
 
     pub fn scheduled_lock_state_at<T: chrono::TimeZone>(
@@ -231,7 +231,7 @@ impl BlockList {
     /// an edited database does not go through it, and a lock nobody can end is
     /// worse than no lock.
     pub fn manual_protection(&self) -> Option<&Protection> {
-        self.manual_protection_at(Utc::now())
+        self.manual_protection_at(crate::blocking_time::utc_now())
     }
 
     pub fn manual_protection_at(&self, now: DateTime<Utc>) -> Option<&Protection> {
@@ -243,7 +243,7 @@ impl BlockList {
 
     pub fn effective_protection(&self) -> Option<Protection> {
         let manual = self.manual_protection().cloned();
-        let scheduled = self.scheduled_protection_at(chrono::Local::now());
+        let scheduled = self.scheduled_protection_at(crate::blocking_time::local_now());
         match (manual, scheduled) {
             (Some(mut p), Some(s)) => {
                 p.prevent_modification |= s.prevent_modification;
@@ -294,7 +294,7 @@ impl BlockList {
     /// Called after edits: becoming inactive ends the occurrence bypass. Disabling
     /// the list alone does not end it, so re-enabling permits further edits.
     pub fn reconcile_schedule_bypass(&mut self) {
-        self.reconcile_schedule_bypass_at(chrono::Local::now());
+        self.reconcile_schedule_bypass_at(crate::blocking_time::local_now());
     }
 
     pub fn reconcile_schedule_bypass_at<T: chrono::TimeZone>(&mut self, now: DateTime<T>) {
@@ -621,7 +621,7 @@ impl<'de> Deserialize<'de> for Protection {
 
 impl Protection {
     pub fn for_duration(minutes: u32) -> Self {
-        let now = Utc::now();
+        let now = crate::blocking_time::utc_now();
         Self {
             prevent_uninstall: true,
             prevent_service_stop: true,
@@ -639,7 +639,7 @@ impl Protection {
     }
 
     pub fn is_active(&self) -> bool {
-        self.is_active_at(Utc::now())
+        self.is_active_at(crate::blocking_time::utc_now())
     }
 
     pub fn is_active_at(&self, now: DateTime<Utc>) -> bool {
@@ -649,7 +649,7 @@ impl Protection {
     /// `None` while it runs until unlocked.
     pub fn remaining_seconds(&self) -> Option<u64> {
         self.expires_at
-            .map(|end| (end - Utc::now()).num_seconds().max(0) as u64)
+            .map(|end| (end - crate::blocking_time::utc_now()).num_seconds().max(0) as u64)
     }
 }
 

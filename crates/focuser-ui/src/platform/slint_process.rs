@@ -2,7 +2,9 @@
 use super::{
     instance,
     slint_backend::{Backend, Reply, Request, dispatch},
-    slint_launch, slint_startup::Timing, slint_websites,
+    slint_launch,
+    slint_startup::Timing,
+    slint_websites,
     tray::{grant_foreground, notify_window_open_failed},
 };
 use crate::AppState;
@@ -46,7 +48,7 @@ pub(super) enum ViewRequest {
 
 #[derive(Serialize, Deserialize)]
 enum ToChild {
-    Open(ViewRequest),
+    Open(ViewRequest, Option<focuser_common::blocking_time::Anchor>),
     Reply(Reply),
 }
 
@@ -258,7 +260,8 @@ async fn parent_session(
         // immediately before each open sent to an existing child.
         grant_for_open();
         timing.mark("owner_first_open_send_started");
-        send(&mut write, &ToChild::Open(first_view)).await?;
+        let anchor = focuser_common::blocking_time::native_anchor();
+        send(&mut write, &ToChild::Open(first_view, anchor)).await?;
         timing.mark("owner_first_open_sent");
         loop {
             let message = tokio::select! {
@@ -266,7 +269,7 @@ async fn parent_session(
                 reply = outgoing.recv() => reply,
                 view = views.recv() => view.map(|view| {
                     grant_for_open();
-                    ToChild::Open(view)
+                    ToChild::Open(view, None)
                 }),
             };
             let Some(message) = message else {
@@ -432,7 +435,10 @@ async fn child_session(
         let mut first_open = timing;
         while let Some(message) = read_frame(&mut read).await? {
             match message {
-                ToChild::Open(view) => {
+                ToChild::Open(view, anchor) => {
+                    if let Some(anchor) = anchor {
+                        focuser_common::blocking_time::adopt_native_anchor(anchor);
+                    }
                     let timing = std::mem::take(&mut first_open);
                     timing.mark("child_received_first_open");
                     let backend = backend.clone();
@@ -552,11 +558,16 @@ mod tests {
                 let mut pipe = ClientOptions::new().open(pipe_name(id)).unwrap();
                 assert!(matches!(
                     read_frame(&mut pipe).await.unwrap(),
-                    Some(ToChild::Open(ViewRequest::Websites))
+                    Some(ToChild::Open(ViewRequest::Websites, _))
                 ));
                 assert!(matches!(
                     read_frame(&mut pipe).await.unwrap(),
-                    Some(ToChild::Open(ViewRequest::Override { from_extension: true }))
+                    Some(ToChild::Open(
+                        ViewRequest::Override {
+                            from_extension: true
+                        },
+                        _
+                    ))
                 ));
                 for (command, error) in [
                     (

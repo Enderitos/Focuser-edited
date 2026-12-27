@@ -1,4 +1,5 @@
 //! Manual and scheduled list protection. The command layer owns lock setup and verification.
+use super::super::MindfulContinuity;
 use super::{Page, WebsitesWindow, feedback, model};
 use crate::platform::slint_backend::execute;
 use focuser_app::{Command, CommandResult, command::LockSetup};
@@ -52,6 +53,7 @@ pub(super) struct Session {
     scheduled: bool,
     stage: Stage,
     deadline: Option<Instant>,
+    continuity: Option<MindfulContinuity>,
     before: u8,
     ticket: Option<EntityId>,
     blocks: blocks::Blocks,
@@ -95,6 +97,7 @@ impl Session {
     fn set_stage(&mut self, view: &WebsitesWindow, stage: Stage) {
         self.stage = stage;
         self.deadline = None;
+        self.continuity = None;
         view.set_mindful_step(stage.name().into());
     }
 
@@ -104,6 +107,14 @@ impl Session {
             Stage::StepAway | Stage::Puzzle => (Duration::from_secs(180), Stage::After),
             _ => return,
         };
+        let now_continuity = MindfulContinuity::now();
+        if self
+            .continuity
+            .replace(now_continuity)
+            .is_some_and(|prior| now_continuity.interrupted_since(prior))
+        {
+            self.deadline = None;
+        }
         let remaining = if super::super::mindful_window_focused(view) {
             self.deadline
                 .get_or_insert(now + duration)
@@ -155,7 +166,9 @@ fn type_protection_prefix(challenge: &str, response: &str, key: &str) -> (String
 pub(super) fn remaining(list: &BlockList) -> String {
     list.temporary_unlock_until()
         .map_or_else(String::new, |end| {
-            let seconds = (end - chrono::Utc::now()).num_seconds().max(0);
+            let seconds = (end - focuser_common::blocking_time::utc_now())
+                .num_seconds()
+                .max(0);
             format!(
                 "Editing unlocked · {}:{:02} left",
                 seconds / 60,
@@ -245,7 +258,7 @@ impl Page {
         let manual = list.manual_protection();
         let Some(protection) = manual
             .cloned()
-            .or_else(|| list.scheduled_protection_at(chrono::Local::now()))
+            .or_else(|| list.scheduled_protection_at(focuser_common::blocking_time::local_now()))
         else {
             return;
         };
@@ -274,6 +287,7 @@ impl Page {
             scheduled,
             stage: Stage::Before,
             deadline: None,
+            continuity: None,
             before: 0,
             ticket: None,
             blocks: blocks::Blocks::default(),
@@ -383,7 +397,7 @@ impl Page {
             self.list(session.id).and_then(|list| {
                 let manual = list.manual_protection();
                 let started_at = manual.map(|p| p.started_at).or_else(|| {
-                    list.scheduled_protection_at(chrono::Local::now())
+                    list.scheduled_protection_at(focuser_common::blocking_time::local_now())
                         .map(|p| p.started_at)
                 });
                 if started_at != Some(session.started_at) || manual.is_none() != session.scheduled {

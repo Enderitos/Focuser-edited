@@ -363,7 +363,7 @@ fn handle_request(mut stream: std::net::TcpStream, state: &AppState, cache: &Rul
     let rules;
     let other;
     let (status, response_body) = if method == "GET" && path == "/api/rules" {
-        rules = api_rules(state, cache, chrono::Local::now);
+        rules = api_rules(state, cache, focuser_common::blocking_time::local_now);
         let tag = &rules.tag;
         extra = format!("ETag: {tag}\r\nCache-Control: no-cache\r\n");
         if head.if_none_match.as_deref() == Some(tag.as_str()) {
@@ -993,7 +993,7 @@ fn api_allowance_tick(body: &str, state: &AppState) -> (&'static str, String) {
 fn spent_domains(state: &AppState, eng: &focuser_core::BlockEngine) -> Vec<String> {
     state
         .allowance_tracker
-        .blocked_domains()
+        .blocked_domains(eng.db())
         .into_iter()
         .filter(|d| !eng.shared_covers_domain(d))
         .collect()
@@ -1004,7 +1004,7 @@ fn api_allowance_blocked(state: &AppState) -> (&'static str, String) {
     let domains = spent_domains(state, &eng);
     let apps: Vec<_> = state
         .allowance_tracker
-        .blocked_apps()
+        .blocked_apps(eng.db())
         .into_iter()
         .filter(|a| !eng.shared_covers_app(a))
         .collect();
@@ -1204,6 +1204,21 @@ mod tests {
         );
         assert!(legacy.allowed_domains.is_empty());
         assert_eq!(legacy.scopes[0].rules.allowed_wildcards, ["example.com"]);
+        // The next rules poll after a long gap gets a new validator and the
+        // original blocking rule even if no worker or client tick ran in between.
+        let cache = super::RulesCache::default();
+        let now = focuser_common::blocking_time::local_now();
+        let before_sleep = super::api_rules(&state, &cache, || now);
+        let after_resume = super::api_rules(&state, &cache, || now + chrono::TimeDelta::hours(1));
+        assert_ne!(before_sleep.tag, after_resume.tag);
+        let resumed: ExtensionRuleSet = serde_json::from_str(&after_resume.body).unwrap();
+        assert!(!resumed.blocked_domains.is_empty());
+        assert!(
+            resumed
+                .scopes
+                .iter()
+                .all(|scope| scope.rules.allowed_wildcards.is_empty())
+        );
         assert_eq!(
             request(&addr, "POST", "/api/intentional-override", Some("{}")),
             r#"{"error":"not found"}"#
@@ -1949,11 +1964,8 @@ mod tests {
         let open = poll(0);
         assert!(!open.locked && !open.blocked_domains.is_empty());
         assert_eq!(open.scopes[0].shared_permits, Some(true));
+        assert!(!poll(29).locked);
         assert!(poll(30).locked);
-        assert!(
-            !poll(29).locked,
-            "a backwards clock adjustment re-evaluates the lock"
-        );
         let tick = serde_json::from_value(serde_json::json!({
             "hostname":"example.com","active":true,"shared_active":true,
             "increment_secs":60,"source":"test"

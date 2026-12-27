@@ -1,6 +1,7 @@
 pub mod allowance;
 pub mod appicon;
 pub mod block;
+pub mod blocking_time;
 pub mod browser;
 pub mod error;
 pub mod extension;

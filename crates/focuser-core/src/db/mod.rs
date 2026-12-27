@@ -85,7 +85,7 @@ impl Database {
     }
 
     pub fn update_block_list(&self, list: &BlockList) -> Result<()> {
-        self.update_block_list_at(list, chrono::Local::now())
+        self.update_block_list_at(list, focuser_common::blocking_time::local_now())
     }
 
     pub(crate) fn update_block_list_at<T: chrono::TimeZone>(

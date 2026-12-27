@@ -56,7 +56,7 @@ impl Database {
             .iter()
             .map(|list| (list.id, list))
             .collect();
-        let now = chrono::Local::now();
+        let now = focuser_common::blocking_time::local_now();
         for list in lists {
             if let Some(old) = previous.get(&list.id) {
                 crate::shared_allowance::schedule_edited(&tx, old, list, now)?;

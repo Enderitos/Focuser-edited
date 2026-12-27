@@ -125,7 +125,7 @@ fn submit(view: &OverrideDialog, state: &Backend, challenge: &mut Challenge) {
             still_blocked,
         }) => {
             let seconds = expires_at_ms
-                .saturating_sub(chrono::Utc::now().timestamp_millis())
+                .saturating_sub(focuser_common::blocking_time::utc_now().timestamp_millis())
                 .max(1) as u64;
             let seconds = seconds.div_ceil(1_000);
             let remaining = if seconds >= 3600 {

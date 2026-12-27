@@ -152,7 +152,7 @@ pub struct PomodoroSession {
 
 impl PomodoroSession {
     pub fn new(block_list_id: EntityId, config: PomodoroConfig, prev_enabled: bool) -> Self {
-        let now = Utc::now();
+        let now = crate::blocking_time::utc_now();
         Self {
             id: new_id(),
             block_list_id,

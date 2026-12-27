@@ -1,6 +1,6 @@
 //! List-scoped scheduled budgets. Runtime activity is stored separately from
 //! exported configuration, as a union of intervals to avoid double charging.
-use chrono::{DateTime, Local, TimeZone, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use focuser_common::allowance::{
     AllowanceMatch, AllowanceStatus, AllowanceTick, SharedAllowanceStatus,
 };
@@ -322,7 +322,7 @@ impl Database {
         let mut statuses = self.list_allowance_statuses()?;
         for s in &mut statuses {
             s.paused_by_shared = lists.iter().any(|l| {
-                occurrence(l, Local::now()).is_some()
+                occurrence(l, focuser_common::blocking_time::local_now()).is_some()
                     && match &s.allowance.target {
                         AllowanceMatch::Domain(d) => covers(l, Some(d), None, None),
                         AllowanceMatch::AppExecutable(a) => covers(l, None, None, Some(a)),
@@ -366,7 +366,7 @@ mod tests {
     /// Hours that are running whenever the test is, for the code that reads the
     /// real clock. Two days, so a run across midnight stays inside them.
     fn running_now() -> Vec<TimeSlot> {
-        let today = Local::now().weekday();
+        let today = chrono::Local::now().weekday();
         [today, today.succ()]
             .into_iter()
             .map(|d| TimeSlot::new(d, NaiveTime::MIN, NaiveTime::MIN))

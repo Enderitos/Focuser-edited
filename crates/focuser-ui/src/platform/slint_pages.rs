@@ -1459,6 +1459,12 @@ mod tests {
             assert_eq!(view.get_mindful_step(), "reflect");
             focus(true);
             advance(19);
+            super::super::interrupt_mindful_countdown();
+            super::super::interrupt_mindful_countdown();
+            advance(3600);
+            assert_eq!(view.get_mindful_seconds(), 20);
+            assert_eq!(view.get_mindful_step(), "reflect");
+            advance(19);
             view.invoke_mindful_action(activity.into(), 0);
             assert_eq!(view.get_mindful_step(), "reflect");
             advance(1);

@@ -142,7 +142,12 @@ impl BlockEngine {
         request: OverrideRequest,
         allowance_domains: &[String],
     ) -> Result<OverrideReply> {
-        self.respond_to_override(request, allowance_domains, Local::now(), Instant::now())
+        self.respond_to_override(
+            request,
+            allowance_domains,
+            focuser_common::blocking_time::local_now(),
+            Instant::now(),
+        )
     }
 
     fn respond_to_override(
@@ -275,7 +280,11 @@ impl BlockEngine {
         allowance_domains: &[String],
         spent_domains: &[String],
     ) -> Result<ExtensionRuleSet> {
-        self.extension_rules_with_overrides_at(allowance_domains, spent_domains, Local::now())
+        self.extension_rules_with_overrides_at(
+            allowance_domains,
+            spent_domains,
+            focuser_common::blocking_time::local_now(),
+        )
     }
 
     fn extension_rules_with_overrides_at(

@@ -350,7 +350,7 @@ pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
         Request::DashboardLive => {
             let engine = state.engine.lock().map_err(|_| "engine lock poisoned")?;
             let grants = engine
-                .active_website_overrides(chrono::Local::now())
+                .active_website_overrides(focuser_common::blocking_time::local_now())
                 .map(|grants| {
                     grants
                         .into_iter()

@@ -2,7 +2,7 @@ name: Windows Slint preview
 
 on:
   push:
-    branches: [native-win32-website-management, codex/slint-websites-ci, native-win32-watchdog]
+    branches: [native-win32-website-management, codex/slint-websites-ci, native-win32-watchdog, codex/stage-6a-windows-reliability]
   workflow_dispatch:
 
 concurrency:
@@ -53,6 +53,7 @@ jobs:
       - name: Build release Slint UI, native messaging host and CLI
         run: python .github/scripts/slint_payload.py build
       - name: Stage the release binaries and manifest
+        if: github.ref_name != 'codex/stage-6a-windows-reliability'
         id: stage
         run: |
           python .github/scripts/slint_payload.py stage "$env:RUNNER_TEMP/slint-payload"
@@ -108,6 +109,7 @@ jobs:
       - name: Test payload rejection paths
         run: python .github/scripts/test_slint_payload.py
       - name: Upload the validated Slint payload
+        if: github.ref_name != 'codex/stage-6a-windows-reliability'
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -117,6 +119,7 @@ jobs:
           retention-days: 14
 
   provenance:
+    if: github.ref_name != 'codex/stage-6a-windows-reliability'
     needs: preview
     runs-on: windows-2025
     timeout-minutes: 10

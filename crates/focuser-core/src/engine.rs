@@ -86,7 +86,9 @@ impl BlockEngine {
     pub fn check_domain(&self, domain: &str) -> Option<&str> {
         for list in self.cached_lists.iter() {
             if list.should_block_domain(domain)
-                && !self.db.shared_permits_at(list, chrono::Local::now())
+                && !self
+                    .db
+                    .shared_permits_at(list, focuser_common::blocking_time::local_now())
             {
                 return Some(&list.name);
             }
@@ -105,7 +107,9 @@ impl BlockEngine {
         for list in self.cached_lists.iter() {
             if list.should_block_app(process_name, exe_path, window_title)
                 && !(focuser_common::session::app_usage_measurable()
-                    && self.db.shared_permits_at(list, chrono::Local::now()))
+                    && self
+                        .db
+                        .shared_permits_at(list, focuser_common::blocking_time::local_now()))
             {
                 return Some(&list.name);
             }
@@ -130,14 +134,16 @@ impl BlockEngine {
 
     pub fn shared_covers_app(&self, exe: &str) -> bool {
         self.cached_lists.iter().any(|l| {
-            crate::shared_allowance::occurrence(l, chrono::Local::now()).is_some()
+            crate::shared_allowance::occurrence(l, focuser_common::blocking_time::local_now())
+                .is_some()
                 && crate::shared_allowance::covers(l, None, None, Some(exe))
         })
     }
 
     pub fn shared_covers_domain(&self, domain: &str) -> bool {
         self.cached_lists.iter().any(|l| {
-            crate::shared_allowance::occurrence(l, chrono::Local::now()).is_some()
+            crate::shared_allowance::occurrence(l, focuser_common::blocking_time::local_now())
+                .is_some()
                 && crate::shared_allowance::covers(l, Some(domain), None, None)
         })
     }
@@ -195,7 +201,11 @@ impl BlockEngine {
         extra_allowed_domains: &[String],
         spent_domains: &[String],
     ) -> ExtensionRuleSet {
-        self.compile_extension_rules_at(extra_allowed_domains, spent_domains, chrono::Local::now())
+        self.compile_extension_rules_at(
+            extra_allowed_domains,
+            spent_domains,
+            focuser_common::blocking_time::local_now(),
+        )
     }
 
     pub(crate) fn compile_extension_rules_at(

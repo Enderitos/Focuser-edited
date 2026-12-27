@@ -21,6 +21,8 @@ native-tray = [
     "windows/Win32_System_JobObjects",
     "windows/Win32_System_TaskScheduler",
     "windows/Win32_System_Pipes",
+    "windows/Win32_System_Power",
+    "windows/Win32_System_WindowsProgramming",
     "windows/Win32_Storage_FileSystem",
 ]
 
@@ -31,7 +33,6 @@ native-slint = [
     "windows/Win32_Security_Authorization",
     "windows/Win32_System_Diagnostics_Debug",
     "windows/Win32_System_Performance",
-    "windows/Win32_System_Power",
     "windows/Win32_System_Variant",
     "windows/Win32_UI_Controls_Dialogs",
 ]

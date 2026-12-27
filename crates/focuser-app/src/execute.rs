@@ -125,7 +125,9 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
             // existing manual-lock behavior that permits re-enabling.
             if !enabled
                 || engine.block_lists().iter().any(|l| {
-                    l.id == id && l.scheduled_protection_at(chrono::Local::now()).is_some()
+                    l.id == id
+                        && l.scheduled_protection_at(focuser_common::blocking_time::local_now())
+                            .is_some()
                 })
             {
                 ensure_unprotected(&engine, id)?;
@@ -426,7 +428,7 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
                 return Err(CommandError::Protected);
             }
 
-            let now = chrono::Utc::now();
+            let now = focuser_common::blocking_time::utc_now();
             list.manual_edit_until = None;
             list.protection = Some(Protection {
                 prevent_uninstall,
@@ -495,7 +497,10 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
         Command::GetSharedAllowanceStatus => {
             let mut statuses = Vec::new();
             for list in engine.block_lists() {
-                if let Some(status) = engine.db().shared_status_at(list, chrono::Local::now())? {
+                if let Some(status) = engine
+                    .db()
+                    .shared_status_at(list, focuser_common::blocking_time::local_now())?
+                {
                     statuses.push(status);
                 }
             }
@@ -563,7 +568,7 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
             if let Some(previous) = previous {
                 engine.db().take_unlock_challenge(previous.id)?;
             }
-            let now = chrono::Utc::now();
+            let now = focuser_common::blocking_time::utc_now();
             list.intentional_override_protection = Some(Box::new(
                 focuser_common::types::IntentionalOverrideProtection {
                     id: focuser_common::types::new_id(),
@@ -644,7 +649,9 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
             if list.manual_protection().is_some() {
                 list.protection = None;
                 list.lock = None;
-            } else if let Some(p) = list.scheduled_protection_at(chrono::Local::now()) {
+            } else if let Some(p) =
+                list.scheduled_protection_at(focuser_common::blocking_time::local_now())
+            {
                 list.schedule_unlocked_until = p.expires_at;
             }
             list.updated_at = chrono::Utc::now();
@@ -836,7 +843,7 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
             if engine.db().get_allowance(id)?.is_none() {
                 return Err(CommandError::AllowanceNotFound(id));
             }
-            let now = chrono::Utc::now();
+            let now = focuser_common::blocking_time::utc_now();
             engine.db().protect_allowance(
                 id,
                 &AllowanceProtection {

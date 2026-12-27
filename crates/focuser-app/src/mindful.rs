@@ -3,7 +3,7 @@ use super::{
     AllowanceProtection, AppContext, BlockEngine, BlockList, CommandError, CommandOutcome,
     CommandResult, EntityId, Lock, Protection, verify_native_unlock,
 };
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Utc};
 use focuser_common::types::new_id;
 use std::time::{Duration, Instant};
 
@@ -20,7 +20,7 @@ impl ListTarget {
         if !list.enabled {
             return Err(CommandError::Protected);
         }
-        let now = Local::now();
+        let now = focuser_common::blocking_time::local_now();
         let (scheduled, protection, lock) =
             if let Some(manual) = list.manual_protection_at(now.to_utc()) {
                 (false, manual.clone(), list.lock.as_ref())
@@ -145,7 +145,7 @@ pub(super) fn confirm(
     if ListTarget::current(&list)? != target {
         return Err(CommandError::Protected);
     }
-    let now = Utc::now();
+    let now = focuser_common::blocking_time::utc_now();
     if let Some(minutes) = minutes {
         let requested = now + chrono::Duration::minutes(i64::from(minutes));
         let end = target

@@ -140,7 +140,7 @@ impl Dashboard {
     }
 
     pub(super) fn live(view: &WebsitesWindow, state: &Backend) {
-        let now = Local::now();
+        let now = focuser_common::blocking_time::local_now();
         let live: Result<DashboardLive, _> = state.call(Request::DashboardLive);
         let DashboardLive { grants, focus } = match live {
             Ok(live) => live,

@@ -1,5 +1,6 @@
 //! Slint windows owned solely by the on-demand child process.
 use super::{
+    lifecycle::{self, Change, Notifications, Sample},
     slint_backend::{Backend, Request},
     slint_process::ViewRequest,
     slint_startup::{Stamp, Timing},
@@ -20,8 +21,15 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     rc::Rc,
     sync::Arc,
+    time::Duration,
 };
-use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic}};
+use windows::Win32::{
+    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    UI::{
+        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+        WindowsAndMessaging::{GetForegroundWindow, IsIconic, WM_NCDESTROY},
+    },
+};
 
 #[path = "slint_acrylic.rs"]
 mod acrylic;
@@ -35,6 +43,7 @@ slint::include_modules!();
 thread_local! {
     static VIEW: RefCell<Option<WebsitesWindow>> = const { RefCell::new(None) };
     static OVERRIDE: RefCell<Option<OverrideDialog>> = const { RefCell::new(None) };
+    static MINDFUL_INTERRUPTIONS: Cell<u64> = const { Cell::new(0) };
 }
 
 pub(super) fn open(state: Arc<Backend>, request: ViewRequest) {
@@ -237,6 +246,9 @@ fn show_websites(state: Arc<Backend>) -> anyhow::Result<()> {
     timing.mark("window_show_started");
     view.show()?;
     timing.mark("window_show_returned");
+    if let Some(hwnd) = view.window().with_winit_window(win32_hwnd).flatten() {
+        listen_for_mindful_interruptions(hwnd);
+    }
     acrylic::refresh(&view, &backdrop_request);
     fit_initial_window(view.window());
     if !is_foreground(view.window()) {
@@ -260,12 +272,78 @@ fn show_websites(state: Arc<Backend>) -> anyhow::Result<()> {
 fn mindful_window_focused(view: &WebsitesWindow) -> bool {
     view.get_mindful_window_active()
         && !view.window().is_minimized()
-        && view.window().with_winit_window(|window| {
-            win32_hwnd(window).is_some_and(|hwnd| {
-                // SAFETY: Both calls query the state of the live window without activating it.
-                unsafe { GetForegroundWindow() == hwnd && !IsIconic(hwnd).as_bool() }
+        && view
+            .window()
+            .with_winit_window(|window| {
+                win32_hwnd(window).is_some_and(|hwnd| {
+                    // SAFETY: Both calls query the state of the live window without activating it.
+                    unsafe { GetForegroundWindow() == hwnd && !IsIconic(hwnd).as_bool() }
+                })
             })
-        }).unwrap_or(true)
+            .unwrap_or(true)
+}
+
+#[derive(Clone, Copy)]
+struct MindfulContinuity {
+    event: u64,
+    sample: Sample,
+}
+
+impl MindfulContinuity {
+    fn now() -> Self {
+        Self {
+            event: MINDFUL_INTERRUPTIONS.get(),
+            sample: Sample::now(),
+        }
+    }
+
+    fn interrupted_since(self, prior: Self) -> bool {
+        self.event != prior.event
+            || self.sample.slept_since(prior.sample)
+            || self.sample.elapsed_since(prior.sample) >= Duration::from_secs(3)
+    }
+}
+
+fn interrupt_mindful_countdown() {
+    MINDFUL_INTERRUPTIONS.set(MINDFUL_INTERRUPTIONS.get().wrapping_add(1));
+}
+
+fn listen_for_mindful_interruptions(hwnd: HWND) {
+    let data = Box::into_raw(Box::new(Notifications::register(hwnd)));
+    // SAFETY: The window is owned by this thread. The subclass owns the
+    // registrations until destruction if installation succeeds.
+    if !unsafe { SetWindowSubclass(hwnd, Some(mindful_window_proc), 1, data as usize) }.as_bool() {
+        // SAFETY: Installation failed, so no callback owns this allocation.
+        drop(unsafe { Box::from_raw(data) });
+        tracing::warn!("Could not subscribe Mindful Unlock to Windows transitions");
+    }
+}
+
+unsafe extern "system" fn mindful_window_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    data: usize,
+) -> LRESULT {
+    if matches!(
+        lifecycle::change(message, wparam),
+        Some(Change::Suspend | Change::Resume | Change::Session)
+    ) {
+        // Record the edge synchronously, including when focus is restored
+        // before Slint gets its next timer callback. No reentrant UI work.
+        interrupt_mindful_countdown();
+    }
+    if message == WM_NCDESTROY {
+        // SAFETY: This callback owns the allocation passed at installation.
+        unsafe {
+            let _ = RemoveWindowSubclass(window, Some(mindful_window_proc), id);
+            drop(Box::from_raw(data as *mut Notifications));
+        }
+    }
+    // SAFETY: Pass the original arguments on to Win32's subclass chain.
+    unsafe { DefSubclassProc(window, message, wparam, lparam) }
 }
 
 fn set_mindful_window_focus(view: &WebsitesWindow, active: bool) {

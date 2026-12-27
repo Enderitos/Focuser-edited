@@ -27,6 +27,8 @@ pub fn run_foreground_watcher(state: Arc<AppState>) {
     info!("Foreground app watcher started");
     let mut last_tick = Instant::now();
     let mut previous_exe: Option<String> = None;
+    #[cfg(all(windows, not(feature = "desktop")))]
+    let mut previous = crate::platform::lifecycle::Sample::now();
 
     loop {
         thread::sleep(TICK_INTERVAL);
@@ -34,6 +36,17 @@ pub fn run_foreground_watcher(state: Arc<AppState>) {
         let now = Instant::now();
         let elapsed = now.duration_since(last_tick).as_secs() as u32;
         last_tick = now;
+        #[cfg(all(windows, not(feature = "desktop")))]
+        {
+            let now = crate::platform::lifecycle::Sample::now();
+            let interrupted =
+                now.slept_since(previous) || now.elapsed_since(previous) > 2 * TICK_INTERVAL;
+            previous = now;
+            if interrupted {
+                previous_exe = None;
+                continue;
+            }
+        }
 
         // Skip idle users — quota only counts when they're actually present.
         if user_idle_seconds().unwrap_or(0) >= IDLE_THRESHOLD_SECS {

@@ -56,7 +56,9 @@ pub fn run_blocking_loop(state: Arc<AppState>, stop: Option<Arc<AtomicBool>>) {
     }
 
     let mut pomodoro_runtime = focuser_core::pomodoro::PomodoroRuntime::new();
-    let mut heavy_tick_counter: u8 = 0;
+    let mut heavy_tick_counter = 0;
+    #[cfg(all(windows, not(feature = "desktop")))]
+    let mut previous = crate::platform::lifecycle::Sample::now();
 
     loop {
         thread::park_timeout(Duration::from_secs(1));
@@ -66,8 +68,23 @@ pub fn run_blocking_loop(state: Arc<AppState>, stop: Option<Arc<AtomicBool>>) {
         {
             break;
         }
-        heavy_tick_counter = heavy_tick_counter.wrapping_add(1);
-        let run_heavy = heavy_tick_counter.is_multiple_of(3);
+        #[cfg(all(windows, not(feature = "desktop")))]
+        let reconcile = {
+            use crate::platform::lifecycle::{Sample, take_reconcile_request};
+            let now = Sample::now();
+            let slept = now.slept_since(previous);
+            let delayed = now.elapsed_since(previous) >= Duration::from_secs(3);
+            previous = now;
+            if slept {
+                // A browser can reconnect through the existing poll before
+                // time spent asleep counts against its installation grace.
+                grace_periods.clear();
+            }
+            take_reconcile_request() || slept || delayed
+        };
+        #[cfg(not(all(windows, not(feature = "desktop"))))]
+        let reconcile = false;
+        heavy_tick_counter += 1;
 
         // Pomodoro tick — advances phase and toggles block list enabled.
         // Evaluated every 1s so phase changes feel responsive.
@@ -87,9 +104,10 @@ pub fn run_blocking_loop(state: Arc<AppState>, stop: Option<Arc<AtomicBool>>) {
             }
         }
 
-        if !run_heavy {
+        if !reconcile && heavy_tick_counter < 3 {
             continue;
         }
+        heavy_tick_counter = 0;
 
         let mut processes = OnceCell::new();
         let mut apps_closing = false;
@@ -132,7 +150,7 @@ pub fn run_blocking_loop(state: Arc<AppState>, stop: Option<Arc<AtomicBool>>) {
                 was_using_hosts = true;
                 let mut domains = eng.collect_blocked_domains();
                 // Add allowance-exhausted domains to the hosts set.
-                domains.extend(state.allowance_tracker.blocked_domains());
+                domains.extend(state.allowance_tracker.blocked_domains(eng.db()));
                 // Remove domains that currently have an active (non-exhausted)
                 // allowance — they should be reachable until the daily quota
                 // runs out. Matches any subdomain too.
@@ -170,7 +188,7 @@ pub fn run_blocking_loop(state: Arc<AppState>, stop: Option<Arc<AtomicBool>>) {
             if let Some(soon) = warner.check(
                 &eng,
                 snapshot,
-                chrono::Local::now(),
+                focuser_common::blocking_time::local_now(),
                 process::exe_path,
                 process::window_titles,
             ) {
@@ -448,7 +466,7 @@ fn exhausted_app_allowances(
     eng: &focuser_core::BlockEngine,
 ) -> HashSet<String> {
     tracker
-        .blocked_apps()
+        .blocked_apps(eng.db())
         .into_iter()
         .filter(|exe| !eng.shared_covers_app(exe))
         .map(|mut exe| {
