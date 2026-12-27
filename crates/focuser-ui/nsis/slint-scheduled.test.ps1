@@ -57,6 +57,27 @@ function Invoke-ScheduledSlintTest([string] $Executable, [string] $Temp) {
     $task = $root.RegisterTaskDefinition($name, $definition, 2, $sid, $null, 3, $null)
     if ($ExecutablePath) { Write-Output "Strict Slint task: $name" }
     try {
+        if ($ExecutablePath) {
+            $registered = $root.GetTask($name).Definition
+            $account = [string] $registered.Principal.UserId
+            $registeredSid = if ($account -match '^S-1-') { $account } else {
+                [Security.Principal.NTAccount]::new($account).Translate(
+                    [Security.Principal.SecurityIdentifier]).Value
+            }
+            if ($registeredSid -cne $sid -or $registered.Principal.LogonType -ne 3 -or
+                $registered.Principal.RunLevel -ne 1 -or $registered.Triggers.Count -ne 0 -or
+                !$registered.Settings.Enabled -or !$registered.Settings.AllowDemandStart -or
+                $registered.Settings.ExecutionTimeLimit -cne 'PT1M' -or
+                $registered.Actions.Count -ne 1 -or $registered.Actions.Item(1).Path -ine $Executable -or
+                $registered.Actions.Item(1).WorkingDirectory -ine $action.WorkingDirectory -or
+                $registered.Actions.Item(1).Arguments -cne $action.Arguments) {
+                throw 'The registered strict test task differs from the expected interactive definition.'
+            }
+            $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+            Write-Output "Verified interactive highest-privilege task. Account $account SID $sid launcher session $session."
+            Write-Output ('Task conditions: demand start, one-minute limit, battery launch blocked={0}, stop on battery={1}' -f
+                $registered.Settings.DisallowStartIfOnBatteries, $registered.Settings.StopIfGoingOnBatteries)
+        }
         $null = $task.Run($null)
         $deadline = (Get-Date).AddSeconds(60)
         $completed = $false
@@ -87,6 +108,7 @@ function Invoke-ScheduledSlintTest([string] $Executable, [string] $Temp) {
         }
         $outcome = Get-ScheduledSlintOutcome $completed $task.LastTaskResult $testLog $ownerLog
         if ($outcome -ceq 'Passed') {
+            if ($ExecutablePath) { Write-Output 'Task completed with result 0x00000000 and zero running instances.' }
             Write-Output 'Scheduled Slint runtime validation passed.'
         } elseif ($outcome -ceq 'BlockedElevatedShell') {
             $message = 'Scheduled Slint runtime validation BLOCKED. The interactive shell is elevated. A passing strict run on interactive Windows is required.'
@@ -98,6 +120,12 @@ function Invoke-ScheduledSlintTest([string] $Executable, [string] $Temp) {
         }
     } finally {
         try { $task.Stop(0) } finally { $root.DeleteTask($name, 0) }
+        if ($ExecutablePath) {
+            if (@($root.GetTasks(1) | Where-Object { $_.Name -ceq $name }).Count) {
+                throw 'The temporary strict Slint task still exists.'
+            }
+            Write-Output "Temporary task removed: $name"
+        }
     }
 }
 
@@ -169,5 +197,6 @@ try {
     Confirm-DefenderEnabled
 } finally {
     Remove-Item -LiteralPath $stage -Recurse -Force
+    if (Test-Path -LiteralPath $stage) { throw 'The strict Slint staging directory still exists.' }
 }
 Write-Output 'Strict Slint staging cleaned up; Defender is enabled.'
