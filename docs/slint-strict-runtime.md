@@ -194,3 +194,15 @@ Packaging is approved for this exact source for the operator's personal testing.
 The earlier inconclusive attempts are consistent with the temporary test task’s default battery launch restrictions. Their evidence did not establish the cause. Run this procedure on AC power. The strict fixture does not set the production task’s explicit battery settings, so this pass does not validate production startup on battery. The unsigned launcher rejection remains a separate policy block.
 
 The exact source passed [Slint preview and provenance](https://github.com/Enderitos/Focuser-edited/actions/runs/51984123638) and [native tray and uninstall](https://github.com/Enderitos/Focuser-edited/actions/runs/51984123629) on attempt 1. Packaging is approved for personal Windows testing of this exact source. The distribution hold remains in effect.
+
+### Stage 5C strict interactive runtime passed
+
+The protected transcript excerpt identifies source `7a02ebf636830e1365aaf00f288adce54f5177a5`, workflow `ae8aec9f3cf1498d09a21f559ec6fef4cf348159`, run `52076604332`, attempt 1, artifact `17963157002`. [Attested strict test ZIP](https://github.com/Enderitos/Focuser-edited/actions/runs/52076604332/artifacts/17963157002)
+
+- ZIP SHA-256 `ef74fa6d63f14e04fd09b70a746a8661caac027c1c4affde6bd3387bc9beb847`.
+- Executable SHA-256 `3c2264f0a01ab2bb89e7440816e642b9bb3bfd8bc95c533661009f6fc75131e4`.
+- AC power confirmed. The scheduler recorded a fresh completed instance, zero active instances, exit `0x00000000`, and the exact `ok platform::slint_process::tests::scheduled_owner_opens_unelevated_slint_window` marker.
+- The elevated owner in interactive session 1 authenticated the unelevated Slint child. The Websites window closed normally, IPC returned `Ok(())`, and the child's event loop and process exited.
+- The temporary task and staging were removed. Defender remained enabled and reported no detection. The AC result applies to the fixture. Production startup on battery requires separate evidence.
+
+The distribution hold applies.
