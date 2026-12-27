@@ -124,10 +124,7 @@ jobs:
           if ($preview.Count -ne 1 -or @($preview[0].steps | Where-Object { $_.name -ceq 'Check scheduled Slint runtime validation and report hosted shell limits' -and $_.conclusion -ceq 'success' }).Count -ne 1) { throw 'Exact-source hosted Slint check is missing.' }
           Write-Output 'Personal strict runtime was separately reported passed for this exact application source.'
       - name: Test payload rejection paths
-        env:
-          PAYLOAD_WORKFLOW: ''
-          PAYLOAD_WORKFLOW_SHA: ''
-        run: python validation-tools/.github/scripts/test_slint_payload.py
+        run: python -B -m unittest discover -s validation-tools/.github/scripts -v
       - name: Upload the validated Slint payload
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

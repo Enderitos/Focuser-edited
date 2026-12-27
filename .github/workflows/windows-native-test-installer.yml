@@ -43,7 +43,10 @@ jobs:
             throw 'Use a full lowercase 40-character source commit SHA'
           }
 
-          $watchdog = $env:GITHUB_REF -ceq 'refs/heads/codex/stage-6d-personal-packaging'
+          $watchdog = $env:GITHUB_REF -cin @(
+            'refs/heads/codex/stage-6d-personal-packaging',
+            'refs/heads/codex/stage-6e-packaging-hardening'
+          )
           if ($watchdog) {
             if ($env:GITHUB_REPOSITORY -cne 'Enderitos/Focuser-edited' -or
                 $env:NATIVE_VARIANT -cne 'native-slint' -or
@@ -147,6 +150,7 @@ jobs:
               "SOURCE_BRANCH=codex/stage-6d-personal-packaging" >> $env:GITHUB_ENV
               "PAYLOAD_WORKFLOW=.github/workflows/windows-stage-6d-payload.yml" >> $env:GITHUB_ENV
               "PAYLOAD_WORKFLOW_SHA=c34c571d6d4ca63f54e61f6df1b1ed5529eb9678" >> $env:GITHUB_ENV
+              "STRICT_PERSONAL_INVENTORY=true" >> $env:GITHUB_ENV
             } else {
               "ORDINARY_CI=$($tray.id)" >> $env:GITHUB_ENV
             }
@@ -274,8 +278,18 @@ jobs:
           # Inspect the archive without starting setup on the hosted runner.
           $extractor = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
           $unpacked = Join-Path $env:RUNNER_TEMP 'native-test-extracted'
-          & $extractor x -y "-o$unpacked" $installer
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $fullInventory = $null
+          if ($env:STRICT_PERSONAL_INVENTORY -ceq 'true') {
+            if (!$identityDigest -or !$preview) { throw 'Missing personal build identity.' }
+            $env:NATIVE_APP_VERSION = $appVersion
+            $inventoryPath = Join-Path $env:RUNNER_TEMP 'verified-inventory.json'
+            python packaging-tools/.github/scripts/package_inventory.py nsis $extractor $installer $unpacked $identityPath $inventoryPath
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $fullInventory = Get-Content -LiteralPath $inventoryPath -Raw | ConvertFrom-Json
+          } else {
+            & $extractor x -y "-o$unpacked" $installer
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           $expected = [ordered]@{
             'focuser-ui.exe' = 'focuser-ui.exe'
             'focuser-native.exe' = 'focuser-native.exe'
@@ -353,10 +367,15 @@ jobs:
             installer = $installerName
             installer_sha256 = $digest
             extracted_payload = $files
+            verified_inventory = $fullInventory
             validation = 'Compilation, dependency inspection and archive extraction only. Installer execution was excluded.'
           } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $stage 'build-evidence.json') -Encoding utf8
           "Installer SHA-256: $digest" >> $env:GITHUB_STEP_SUMMARY
           Write-Output "::notice title=Installer SHA-256::$digest"
+          if ($env:STRICT_PERSONAL_INVENTORY -ceq 'true') {
+            python packaging-tools/.github/scripts/package_inventory.py stage $stage
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         if: ${{ github.event.repository.visibility == 'public' }}
@@ -367,7 +386,7 @@ jobs:
           push-to-registry: false
 
       - name: Verify personal installer and evidence attestations
-        if: github.ref_name == 'codex/stage-6d-personal-packaging'
+        if: env.STRICT_PERSONAL_INVENTORY == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -386,9 +405,31 @@ jobs:
           }
 
       # Upload the staging contents so the downloaded ZIP has files at its root.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - id: installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ${{ env.PREVIEW_BUILD == 'true' && 'Focuser-Slint-Websites-Block-Lists-x64' || 'Focuser-Native-Websites-x64' }}
           path: native-test-output/*
           if-no-files-found: error
           retention-days: 14
+
+      - name: Verify the uploaded personal installer ZIP
+        if: env.STRICT_PERSONAL_INVENTORY == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.installer.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.installer.outputs.artifact-digest }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:ARTIFACT_ID -cnotmatch '\A[1-9][0-9]*\z' -or
+              $env:ARTIFACT_DIGEST -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Missing immutable installer artifact identity.' }
+          $archive = Join-Path $env:RUNNER_TEMP 'published-personal-installer.zip'
+          if ($PSVersionTable.PSVersion -lt [version]'7.4') { throw 'Binary redirection requires PowerShell 7.4.' }
+          gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$env:ARTIFACT_ID/zip" > $archive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $env:ARTIFACT_DIGEST) {
+            throw 'Published ZIP differs from its immutable artifact digest.'
+          }
+          python packaging-tools/.github/scripts/package_inventory.py zip $archive native-test-output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

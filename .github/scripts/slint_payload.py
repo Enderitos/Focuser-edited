@@ -3,7 +3,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -13,7 +15,7 @@ import zipfile
 
 TARGET = "x86_64-pc-windows-msvc"
 TOOLCHAIN = "1.100.1"
-WORKFLOW = os.getenv("PAYLOAD_WORKFLOW") or ".github/workflows/windows-slint-preview.yml"
+DEFAULT_WORKFLOW = ".github/workflows/windows-slint-preview.yml"
 BINARIES = ("focuser-ui.exe", "focuser-native.exe", "focuser-cli.exe")
 COMMON = ["--release", "--locked", "--target", TARGET]
 BUILDS = [
@@ -29,6 +31,53 @@ def output(*args):
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def check_digest(path, expected):
+    if digest(path) != expected:
+        raise ValueError(f"SHA-256 mismatch for {path.name}")
+
+
+def check_inventory(paths, expected):
+    seen = set()
+    for path in paths:
+        # Literal ASCII components only. No traversal, drive letters, ADS,
+        # trailing dots, Windows device names or normalization aliases.
+        if any(not re.fullmatch(r"[A-Za-z0-9_$.-]+", part)
+               or part.endswith(".")
+               or re.fullmatch(r"CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]",
+                               part.split(".")[0], re.IGNORECASE)
+               for part in path.split("/")):
+            raise ValueError(f"Unsafe archive path: {path!r}")
+        if path.casefold() in seen:
+            raise ValueError(f"Duplicate archive entry: {path!r}")
+        seen.add(path.casefold())
+        if path not in expected:
+            raise ValueError(f"Unexpected archive entry: {path!r}")
+    if len(seen) != len(expected):
+        raise ValueError("Missing required archive entries")
+
+
+def zip_inventory(archive, expected):
+    infos = archive.infolist()
+    check_inventory((entry.orig_filename for entry in infos), expected)
+    for entry in infos:
+        mode = entry.external_attr >> 16
+        if (entry.filename != entry.orig_filename or entry.is_dir()
+                or stat.S_IFMT(mode) not in (0, stat.S_IFREG)
+                or entry.external_attr & 0x410):
+            raise ValueError(f"Unexpected archive entry type: {entry.orig_filename!r}")
+
+
+def workflow_identity(source_sha):
+    workflow = os.getenv("PAYLOAD_WORKFLOW")
+    signer_sha = os.getenv("PAYLOAD_WORKFLOW_SHA")
+    if workflow is None and signer_sha is None:
+        return DEFAULT_WORKFLOW, source_sha
+    if (not workflow or not re.fullmatch(r"\.github/workflows/[a-z0-9-]+\.yml", workflow)
+            or not signer_sha or not re.fullmatch(r"[0-9a-f]{40}", signer_sha)):
+        raise ValueError("Incomplete or invalid payload workflow pins")
+    return workflow, signer_sha
 
 
 def compiler():
@@ -60,7 +109,7 @@ def context():
         "repository": env["GITHUB_REPOSITORY"],
         "source_sha": sha,
         "source_tree": output("git", "rev-parse", "HEAD^{tree}"),
-        "workflow": WORKFLOW,
+        "workflow": workflow_identity(sha)[0],
         "source_ref": "refs/heads/" + env["SOURCE_BRANCH"],
         "run_id": env["PREVIEW_CI"],
         "run_attempt": env["PREVIEW_ATTEMPT"],
@@ -103,10 +152,14 @@ def resolve_artifact(expected):
 
 def verify_attestation(archive, expected, artifact_id):
     repo = expected["repository"]
-    sha = os.getenv("PAYLOAD_WORKFLOW_SHA") or expected["source_sha"]
+    workflow, sha = workflow_identity(expected["source_sha"])
+    if workflow != expected["workflow"]:
+        raise ValueError("Approved workflow differs from signer policy")
+    # Both certificate digests describe the workflow run. The separately
+    # checked-out application is bound by the manifest in the signed ZIP.
     results = json.loads(output(
         "gh", "attestation", "verify", str(archive), "--repo", repo,
-        "--signer-workflow", f"{repo}/{WORKFLOW}", "--signer-digest", sha,
+        "--signer-workflow", f"{repo}/{workflow}", "--signer-digest", sha,
         "--source-ref", expected["source_ref"], "--source-digest", sha,
         "--deny-self-hosted-runners", "--predicate-type", "https://slsa.dev/provenance/v1",
         "--format", "json",
@@ -125,8 +178,7 @@ def verify_attestation(archive, expected, artifact_id):
 
 def unpack(archive, expected, destination):
     with zipfile.ZipFile(archive) as payload:
-        if sorted(payload.namelist()) != sorted([*BINARIES, "manifest.json"]):
-            raise ValueError("Unexpected payload inventory")
+        zip_inventory(payload, (*BINARIES, "manifest.json"))
         manifest = json.loads(payload.read("manifest.json"))
         hashes = manifest.pop("binaries")
         if manifest != expected or set(hashes) != set(BINARIES):
@@ -139,11 +191,11 @@ def unpack(archive, expected, destination):
                 path = staged / name
                 with payload.open(name) as src, path.open("xb") as dst:
                     shutil.copyfileobj(src, dst)
-                if digest(path) != hashes[name]:
-                    raise ValueError(f"SHA-256 mismatch for {name}")
+                check_digest(path, hashes[name])
             if destination.exists():
                 raise FileExistsError(destination)
             staged.rename(destination)
+    return hashes
 
 
 def fetch(destination):
@@ -158,9 +210,10 @@ def fetch(destination):
         if artifact["digest"] != "sha256:" + checksum:
             raise ValueError("Downloaded archive differs from immutable artifact digest")
         verify_attestation(archive, expected, artifact["id"])
-        unpack(archive, expected, destination)
+        hashes = unpack(archive, expected, destination)
     with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
         print(f"SLINT_ARTIFACT_ID={artifact['id']}", f"SLINT_ARCHIVE_SHA256={checksum}", sep="\n", file=env)
+        print(f"SLINT_BINARY_SHA256={json.dumps(hashes)}", file=env)
     print(f"Verified artifact {artifact['id']} from Slint run {expected['run_id']} attempt {expected['run_attempt']}")
 
 

@@ -1,0 +1,24 @@
+name: Windows packaging verification
+
+on:
+  push:
+    branches: [codex/stage-6e-packaging-hardening]
+    paths:
+      - '.github/scripts/**'
+      - '.github/workflows/windows-packaging-verification.yml'
+      - '.github/workflows/windows-native-test-installer.yml'
+      - '.github/workflows/windows-stage-6d-payload.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  verification:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Test provenance and inventory enforcement
+        run: python -B -m unittest discover -s .github/scripts -v
