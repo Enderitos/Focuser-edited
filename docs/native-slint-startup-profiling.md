@@ -150,3 +150,20 @@ Mean request-to-queued-turn time was **735.866 ms**. Backend selection averaged 
 - **First search input.** The old marker only fired when an edit changed the normalized query. It also required the actual Search rules field to receive an edit. The missing marker does not identify focus, callback delivery, or input as the cause. Stage 5C marks the first non-synthetic, non-repeat window key press and separately records entry and completion of the first search-edit callback, even if normalization leaves the query unchanged. It records no key or query text. For the next capture, click directly in **Search rules** and type a letter. A window key marker without search markers narrows the investigation to focus or edit delivery. Both markers remain independent of visual presentation.
 
 Backend internals, IPC, database reads and data/model behavior are outside the optimization diff. Validate startup gains with comparable repeated Windows openings at the same DPI, rules, and diagnostic settings. Record visible presentation and input responsiveness separately. Disabled markers skip QPC and debugger calls after a small gate. The capture does not justify a persistent UI process, resident preloading, or a renderer change.
+
+## Stage 5D live comparison and closeout
+
+The operator measured one first opening and two warm openings on personal Windows x64 using the attested Stage 5C build at `7a02ebf636830e1365aaf00f288adce54f5177a5`. Values are milliseconds.
+
+| Phase | First | Warm 1 | Warm 2 | Stage 5D mean | Stage 5B mean |
+|---|---:|---:|---:|---:|---:|
+| Request to event loop after first redraw | 454.080 | 378.347 | 382.382 | 404.936 | 735.866 |
+| Backend initialization | 268.130 | 255.663 | 254.329 | 259.374 | 510.495 |
+| UI publication to first redraw dispatch | 118.936 | 70.594 | 74.116 | 87.882 | 124.396 |
+| Key press to filter edit handled | 0.747 | 0.846 | 0.809 | 0.801 | Unavailable |
+
+The observed startup mean was **330.930 ms lower (45.0%)**. All revised input markers were captured. The redraw endpoint is an event-loop proxy for startup. The input interval measures handling after a recorded key press. Actual presentation and time to first usable input were not directly measured.
+
+This is a historical comparison across builds and sessions. Stage 5C revised timestamp collection to move debugger output outside the measured selector and redraw intervals. Workload and cache state were uncontrolled, and each session has only three openings. Backend initialization code was unchanged, so the full change in that interval cannot be attributed to Stage 5C. The observed differences do not establish a controlled speedup.
+
+**Stage 5D and the performance optimization phase are closed.** The resource snapshots and six passed personal installation checks are recorded in the validation notes. The distribution hold remains in effect. [Stage 5D validation](native-win32-validation.md#stage-5d-personal-validation-and-resource-benchmark)

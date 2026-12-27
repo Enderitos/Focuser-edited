@@ -174,6 +174,37 @@ Live checks remain pending for the changed candidate. Verify the exact-source st
 
 The operator observed about **5 s cold** and **1.5 s warm** opening latency. For Slint child PID `12936`, initial → settled working set was **51,640 → 49,524 KiB**, private working set was **13,148 → 13,112 KiB**, and private bytes were **19,096 → 19,104 KiB**. The settled working set was **73.5% shareable**. The full VMMap table includes image, heap, private data and stack breakdowns. Prioritize startup latency. Phase attribution remains pending. [Stage 5A live profiling](native-slint-startup-profiling.md#stage-5a-live-windows-result)
 
+## Stage 5D personal validation and resource benchmark
+
+**Closed.** The operator reported all six personal installation regression checks passed on the attested Windows x64 installer for source `7a02ebf636830e1365aaf00f288adce54f5177a5`. [Installer provenance](https://github.com/Enderitos/Focuser-edited/actions/runs/52091654607)
+
+1. **PASS** Upgrade installation with Defender enabled.
+2. **PASS** Settings, lists, and native locks preserved.
+3. **PASS** Unmodified official Chrome and Firefox extensions connected, enforced ordinary blocking, applied rule updates, and reconnected.
+4. **PASS** Intentional Override granted temporary access and restored blocking on expiry.
+5. **PASS** The actual challenge answer field wrapped, scrolled, and retained its paste restriction.
+6. **PASS** Production startup on battery and across the AC-to-battery transition.
+
+### Resource measurements
+
+Stage 4B values retain their original MiB units. Stage 5D memory values retain the operator's MB label. Each memory pair is working set / reported private memory. CPU is cumulative process time in seconds. Stage 5D resident PID was `5596`, and open-window child PID was `9648`.
+
+| Sample | Stage 4B (MiB) | Stage 5D (MB) | Stage 5D CPU (s) |
+|---|---:|---:|---:|
+| Resident fresh startup | 12.30 / 4.28 | 5.79 / 4.22 | 0.296875 |
+| Resident settled idle | 6.34 / 4.18 | Missing (60-second sample) | Missing |
+| Websites open, resident | — | 8.76 / 4.66 | 1.953125 |
+| Websites open, child | 63.51 / 19.19 | 51.86 / 19.11 | 0.578125 |
+| Websites open, combined | 71.95 / 23.50 | 60.62 / 23.77 | — |
+| Resident immediately after close | 8.35 / 4.19 | 8.20 / 4.55 | 2.203125 |
+| Resident after 10 open-close cycles | 9.39 / 4.67 | 8.73 / 4.56 | 2.71875 |
+| Resident before browsing | — | 8.54 / 4.60 | 2.859375 |
+| Resident after browsing | 21.88 / 4.68 | 6.12 / 4.65 | 5.453125 |
+
+Stage 5D browsing ran from 12:20:33 to 12:32:06 (693 seconds) and added 2.59375 CPU seconds. The historical Stage 4B browsing session lasted about 10 minutes and added 2.266 CPU seconds. Stage 5D recorded lower working-set figures with Websites open and after browsing, while reported private-memory figures were broadly similar. Units, private-memory counter definitions, browser workload, sampling, and OS caching were not controlled across sessions. These snapshots support a descriptive comparison only. The 60-second idle sample was never recorded.
+
+Stage 5D closes the performance optimization phase. Official Chrome and Firefox extension compatibility remains required, and the personal-testing distribution hold remains in effect. [Timing comparison](native-slint-startup-profiling.md#stage-5d-live-comparison-and-closeout)
+
 ## Distribution hold
 
 Zen Browser blocked the GitHub Actions ZIP from commit `c8e5494` twice with a malware download warning. Windows Defender showed no new detection in the reported test. The browser's underlying reason and any specific flagged payload remain unresolved. The investigation is paused and that artifact remains on hold.
