@@ -103,7 +103,7 @@ def resolve_artifact(expected):
 
 def verify_attestation(archive, expected, artifact_id):
     repo = expected["repository"]
-    sha = os.getenv("PAYLOAD_WORKFLOW_SHA", expected["source_sha"])
+    sha = os.getenv("PAYLOAD_WORKFLOW_SHA") or expected["source_sha"]
     results = json.loads(output(
         "gh", "attestation", "verify", str(archive), "--repo", repo,
         "--signer-workflow", f"{repo}/{WORKFLOW}", "--signer-digest", sha,

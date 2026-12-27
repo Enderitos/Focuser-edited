@@ -118,6 +118,7 @@ jobs:
       - name: Test payload rejection paths
         env:
           PAYLOAD_WORKFLOW: ''
+          PAYLOAD_WORKFLOW_SHA: ''
         run: python validation-tools/.github/scripts/test_slint_payload.py
       - name: Upload the validated Slint payload
         id: upload
