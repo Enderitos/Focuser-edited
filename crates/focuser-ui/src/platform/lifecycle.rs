@@ -115,6 +115,10 @@ impl Sample {
         }
     }
 
+    pub(crate) fn awake_time(self) -> Duration {
+        self.awake
+    }
+
     pub(crate) fn elapsed_since(self, prior: Self) -> Duration {
         self.boot.saturating_sub(prior.boot)
     }

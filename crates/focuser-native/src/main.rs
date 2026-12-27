@@ -25,7 +25,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use focuser_common::extension::{BrowserType, ExtensionEvent, NativeMessage, NativeMessageType};
 use focuser_common::ipc::{IpcRequest, IpcResponse};
-use tracing::{debug, error, info};
+use tracing::{debug, info};
 
 #[derive(Parser)]
 #[command(
@@ -103,14 +103,31 @@ async fn run_native_host() -> Result<()> {
     };
     let _ = ipc_client::send(IpcRequest::ExtensionEvent(connect_event)).await;
 
-    // Main loop: read messages from stdin, forward to service
     loop {
-        let msg = match read_native_message() {
-            Ok(msg) => msg,
-            Err(e) => {
-                // EOF or read error — extension disconnected
-                debug!(error = %e, "Failed to read native message, shutting down");
+        let frame = match read_native_frame(&mut io::stdin().lock()) {
+            Ok(Some(frame)) => frame,
+            Ok(None) => break,
+            Err(error) => {
+                debug!(%error, "Native Messaging frame ended unexpectedly");
                 break;
+            }
+        };
+        let msg: NativeMessage = match serde_json::from_slice(&frame) {
+            Ok(msg) => msg,
+            Err(error) => {
+                // The frame boundary is known. Report a bad JSON message and
+                // keep reading the browser's following frames.
+                let response = NativeMessage {
+                    msg_type: NativeMessageType::Error,
+                    payload: serde_json::Value::String(format!(
+                        "Invalid Native Messaging message: {error}"
+                    )),
+                };
+                if let Err(error) = write_native_message(&response) {
+                    debug!(%error, "Native Messaging client disconnected");
+                    break;
+                }
+                continue;
             }
         };
 
@@ -168,7 +185,7 @@ async fn run_native_host() -> Result<()> {
         };
 
         if let Err(e) = write_native_message(&response) {
-            error!(error = %e, "Failed to write native message");
+            debug!(%e, "Native Messaging client disconnected");
             break;
         }
     }
@@ -185,36 +202,39 @@ async fn run_native_host() -> Result<()> {
 
 // ─── Native Messaging Protocol ──────────────────────────────────────
 
-/// Read a length-prefixed JSON message from stdin.
-fn read_native_message() -> Result<NativeMessage> {
-    let stdin = io::stdin();
-    let mut handle = stdin.lock();
+const MAX_NATIVE_MESSAGE_BYTES: usize = 1024 * 1024;
 
-    // Read 4-byte little-endian length
+/// EOF between frames is a normal disconnect. A partial frame or an invalid
+/// length cannot be safely skipped, so the browser must open a new pipe.
+fn read_native_frame(reader: &mut impl Read) -> Result<Option<Vec<u8>>> {
     let mut len_buf = [0u8; 4];
-    handle
-        .read_exact(&mut len_buf)
+    match reader.read_exact(&mut len_buf[..1]) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
+    reader
+        .read_exact(&mut len_buf[1..])
         .context("Failed to read message length")?;
     let len = u32::from_le_bytes(len_buf) as usize;
-
-    if len == 0 || len > 1024 * 1024 {
-        anyhow::bail!("Invalid message length: {len}");
-    }
-
-    // Read JSON payload
-    let mut buf = vec![0u8; len];
-    handle
-        .read_exact(&mut buf)
+    anyhow::ensure!(
+        (1..=MAX_NATIVE_MESSAGE_BYTES).contains(&len),
+        "Invalid message length: {len}"
+    );
+    let mut frame = vec![0u8; len];
+    reader
+        .read_exact(&mut frame)
         .context("Failed to read message body")?;
-
-    let msg: NativeMessage =
-        serde_json::from_slice(&buf).context("Failed to parse native message JSON")?;
-    Ok(msg)
+    Ok(Some(frame))
 }
 
 /// Write a length-prefixed JSON message to stdout.
 fn write_native_message(msg: &NativeMessage) -> Result<()> {
     let json = serde_json::to_vec(msg).context("Failed to serialize native message")?;
+    anyhow::ensure!(
+        json.len() <= MAX_NATIVE_MESSAGE_BYTES,
+        "Native Messaging response exceeded the size limit"
+    );
     let len = json.len() as u32;
 
     let stdout = io::stdout();

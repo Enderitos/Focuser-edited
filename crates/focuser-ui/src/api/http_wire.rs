@@ -1,6 +1,9 @@
 //! HTTP framing for the resident loopback API.
 use std::io::{self, BufRead, IoSlice, Read, Write};
 
+const MAX_HEAD_BYTES: u64 = 32 * 1024;
+const MAX_BODY_BYTES: usize = 1024 * 1024;
+
 pub(super) struct RequestHead {
     request_line: String,
     pub(super) content_length: usize,
@@ -18,66 +21,68 @@ impl RequestHead {
 }
 
 pub(super) fn read_head(reader: &mut impl BufRead) -> Option<RequestHead> {
-    // Read request line
+    // A single budget covers the request line and all headers. Take borrows
+    // the buffer, leaving any prefetched body bytes available to read_body.
+    let mut reader = reader.take(MAX_HEAD_BYTES);
     let mut request_line = String::new();
-    if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+    reader.read_line(&mut request_line).ok()?;
+    if !request_line.ends_with('\n') {
+        return None;
+    }
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next()?;
+    let path = parts.next()?;
+    if method.bytes().any(|b| !b.is_ascii_uppercase())
+        || !path.starts_with('/')
+        || !matches!(parts.next(), Some("HTTP/1.0" | "HTTP/1.1"))
+        || parts.next().is_some()
+    {
         return None;
     }
 
-    // Read headers, extract Content-Length, X-Focuser-Browser and If-None-Match
-    let mut content_length: usize = 0;
-    let mut focuser_browser: Option<String> = None;
-    let mut if_none_match: Option<String> = None;
+    let mut content_length = None;
+    let mut focuser_browser = None;
+    let mut if_none_match = None;
     let mut origin = None;
     let mut json_request = false;
     let mut header = String::new();
     loop {
         header.clear();
-        if reader.read_line(&mut header).unwrap_or(0) == 0 {
+        reader.read_line(&mut header).ok()?;
+        if !header.ends_with('\n') {
+            return None;
+        }
+        if matches!(header.as_str(), "\r\n" | "\n") {
             break;
         }
-        if header.trim().is_empty() {
-            break;
-        }
-        if let Some(val) = header.strip_prefix("Content-Length:") {
-            content_length = val.trim().parse().unwrap_or(0);
-        }
-        if let Some(val) = header.strip_prefix("content-length:") {
-            content_length = val.trim().parse().unwrap_or(0);
-        }
-        if let Some((name, value)) = header.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("if-none-match") {
-                if_none_match = Some(value.trim().to_string());
+        let (name, value) = header.split_once(':')?;
+        let name = name.trim_end();
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("content-length") {
+            let length: usize = value.parse().ok()?;
+            if length > MAX_BODY_BYTES || content_length.is_some_and(|previous| previous != length)
+            {
+                return None;
             }
-            if name.eq_ignore_ascii_case("origin") {
-                origin = Some(value.trim().to_string());
-            }
-            if name.eq_ignore_ascii_case("content-type") {
-                json_request = value.trim().eq_ignore_ascii_case("application/json");
-            }
-        }
-        // Keep the legacy substring match and Unicode fallback. The normal
-        // ASCII path avoids allocating a lowercase copy of every header.
-        const BROWSER_HEADER: &str = "x-focuser-browser:";
-        let browser_offset = if header.is_ascii() {
-            header
-                .as_bytes()
-                .windows(BROWSER_HEADER.len())
-                .position(|candidate| candidate.eq_ignore_ascii_case(BROWSER_HEADER.as_bytes()))
-        } else {
-            header.to_lowercase().find(BROWSER_HEADER)
-        };
-        if let Some(pos) = browser_offset {
-            let val_start = pos + BROWSER_HEADER.len();
-            if val_start < header.len() {
-                focuser_browser = Some(header[val_start..].trim().to_string());
-            }
+            content_length = Some(length);
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            // The official clients send fixed-length bodies. Reject ambiguous
+            // framing instead of dispatching with a missing or partial body.
+            return None;
+        } else if name.eq_ignore_ascii_case("x-focuser-browser") {
+            focuser_browser = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case("if-none-match") {
+            if_none_match = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case("origin") {
+            origin = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case("content-type") {
+            json_request = value.eq_ignore_ascii_case("application/json");
         }
     }
 
     Some(RequestHead {
         request_line,
-        content_length,
+        content_length: content_length.unwrap_or(0),
         focuser_browser,
         if_none_match,
         origin,
@@ -85,14 +90,16 @@ pub(super) fn read_head(reader: &mut impl BufRead) -> Option<RequestHead> {
     })
 }
 
-pub(super) fn read_body(reader: &mut impl Read, content_length: usize) -> String {
+pub(super) fn read_body(reader: &mut impl Read, content_length: usize) -> io::Result<String> {
     if content_length == 0 {
-        return String::new();
+        return Ok(String::new());
+    }
+    if content_length > MAX_BODY_BYTES {
+        return Err(io::ErrorKind::InvalidData.into());
     }
     let mut buf = vec![0u8; content_length];
-    let _ = reader.read_exact(&mut buf);
-    String::from_utf8(buf)
-        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
+    reader.read_exact(&mut buf)?;
+    String::from_utf8(buf).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
 pub(super) fn write_response(
@@ -100,7 +107,7 @@ pub(super) fn write_response(
     status: &str,
     extra: &str,
     response_body: &str,
-) {
+) -> io::Result<()> {
     // A 304 has no body, and must not claim a length the full answer lacks.
     let content = if status.starts_with("304") {
         String::new()
@@ -123,11 +130,11 @@ pub(super) fn write_response(
     );
 
     if response_body.is_empty() {
-        let _ = writer.write_all(headers.as_bytes());
+        writer.write_all(headers.as_bytes())?;
     } else {
-        let _ = write_head_and_body(writer, headers.as_bytes(), response_body.as_bytes());
+        write_head_and_body(writer, headers.as_bytes(), response_body.as_bytes())?;
     }
-    let _ = writer.flush();
+    writer.flush()
 }
 
 // On TCP the headers and existing body can go in the same vectored write.

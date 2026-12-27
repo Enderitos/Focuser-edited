@@ -45,7 +45,9 @@ pub fn run_blocking_loop(
     };
 
     // Browser enforcement state
-    let mut grace_periods: HashMap<BrowserType, Grace> = HashMap::new();
+    let mut grace_periods = HashMap::new();
+    #[cfg(not(all(windows, not(feature = "desktop"))))]
+    let grace_clock = Instant::now();
     let mut was_using_hosts = true;
     let mut cleared_processes = HashSet::new();
     let mut closer = crate::closing::Closer::default();
@@ -82,11 +84,6 @@ pub fn run_blocking_loop(
             let slept = now.slept_since(previous);
             let delayed = now.elapsed_since(previous) >= Duration::from_secs(3);
             previous = now;
-            if slept {
-                // A browser can reconnect through the existing poll before
-                // time spent asleep counts against its installation grace.
-                grace_periods.clear();
-            }
             take_reconcile_request() || slept || delayed
         };
         #[cfg(not(all(windows, not(feature = "desktop"))))]
@@ -229,11 +226,16 @@ pub fn run_blocking_loop(
         if apps_closing {
             processes.take();
         }
+        #[cfg(all(windows, not(feature = "desktop")))]
+        let grace_now = previous.awake_time();
+        #[cfg(not(all(windows, not(feature = "desktop"))))]
+        let grace_now = grace_clock.elapsed();
         if let Some(settings) = enforce_browsers
             && enforce_browser_extension(
                 processes.get_or_init(process::list),
                 &settings,
                 &mut grace_periods,
+                grace_now,
             )
         {
             processes.take();
@@ -511,99 +513,65 @@ fn over_allowance<'a>(
 fn enforce_browser_extension(
     processes: &[process::Process],
     settings: &Enforcement,
-    grace_periods: &mut HashMap<BrowserType, Grace>,
+    grace_periods: &mut BrowserGrace,
+    now: Duration,
 ) -> bool {
-    let grace_duration = settings.grace;
-    let now = Instant::now();
     let mut closing = false;
     let mut running = browser_main_processes(processes, process::cmdline);
     if settings.spare_automation {
         spare_automation_browsers(&mut running, process::cmdline);
     }
 
-    // Generous 2-minute window: extensions use chrome.alarms, which fires
-    // every 30s once the service worker sleeps. Anything tighter would call a
-    // healthy extension dead during a slow startup or a suspended worker.
-    //
-    // "Safely connected" requires *both* a recent check-in *and* "Allow in
-    // Incognito" being granted. A browser that is merely connected but has
-    // not been granted incognito access is not actually covered: Chrome
-    // hides private windows from an extension without that permission, so a
-    // private window there has nothing blocking it at all. Treating that the
-    // same as "extension not installed" is deliberate — it is the same gap.
-    let safely_connected = crate::api::get_safely_connected_browsers(120);
+    // Service-worker alarms normally check in every 30 seconds. Keep the
+    // existing two-minute window, including profile-specific private access.
+    let safely_connected = crate::api::get_safely_connected_browsers(crate::EXTENSION_SEEN_SECS);
+    grace_periods.retain(|(browser, pid), _| {
+        !safely_connected.contains(browser)
+            && running.get(browser).is_some_and(|pids| pids.contains(pid))
+    });
 
     for (browser, pids) in &running {
         if safely_connected.contains(browser) {
-            grace_periods.remove(browser);
             continue;
         }
 
-        let grace = grace_periods.entry(browser.clone()).or_insert_with(|| {
-            warn!(
-                browser = ?browser,
-                grace_secs = grace_duration.as_secs(),
-                "Browser running without full Focuser coverage — grace period started"
-            );
-            Grace {
-                started: now,
-                warned: false,
-            }
-        });
-        let started = grace.started;
-        let waited = now.duration_since(started);
-
-        // The extension may still be checking in — just without incognito
-        // access — which changes what the user needs to be told to fix.
-        let reason = || {
-            if crate::api::get_connected_browsers(180).contains(browser) {
+        let (close, warning) =
+            advance_browser_grace(grace_periods, browser, pids, now, settings.grace);
+        if close.is_empty() && warning.is_none() {
+            continue;
+        }
+        if crate::api::is_safely_connected(browser) {
+            grace_periods.retain(|(kind, _), _| kind != browser);
+            continue;
+        }
+        let reason =
+            if crate::api::get_connected_browsers(crate::EXTENSION_SEEN_SECS).contains(browser) {
                 crate::api::ClosedReason::IncognitoNotAllowed
             } else {
                 crate::api::ClosedReason::NotInstalled
-            }
-        };
+            };
         let name = focuser_common::browser::KNOWN_BROWSERS
             .iter()
             .find(|b| b.browser_type == *browser)
             .map(|b| b.display_name)
             .unwrap_or("your browser");
 
-        match grace_step(waited, grace_duration, grace.warned) {
-            GraceStep::Wait => continue,
-            GraceStep::Warn => {
-                grace.warned = true;
-                crate::api::prompt_about_browser(crate::api::BrowserPrompt {
-                    browser: name.to_string(),
-                    reason: reason(),
-                    closing_in_secs: Some(grace_duration.saturating_sub(waited).as_secs()),
-                });
-                continue;
-            }
-            GraceStep::Close => {}
-        }
-
-        // Last look before closing anything: the extension may have been
-        // installed (or granted incognito) mid-grace. Only a check-in since the
-        // grace began counts. The one before it is the extension going quiet.
-        if crate::api::safely_checked_in_since(browser, started) {
-            info!(
-                browser = ?browser,
-                "Extension fully connected during grace period — cancelling termination"
-            );
-            grace_periods.remove(browser);
+        if close.is_empty() {
+            crate::api::prompt_about_browser(crate::api::BrowserPrompt {
+                browser: name.to_string(),
+                reason,
+                closing_in_secs: warning.map(|left| left.as_secs()),
+            });
             continue;
         }
-
-        let reason = reason();
         info!(
-            browser = ?browser,
-            pid_count = pids.len(),
-            reason = ?reason,
+            browser = ?browser, pid_count = close.len(), reason = ?reason,
             "Grace period expired — terminating browser without full extension coverage"
         );
         closing = true;
-        for &pid in pids {
+        for pid in close {
             process::terminate(pid);
+            grace_periods.remove(&(browser.clone(), pid));
         }
 
         crate::api::prompt_about_browser(crate::api::BrowserPrompt {
@@ -613,13 +581,48 @@ fn enforce_browser_extension(
         });
         #[cfg(feature = "desktop")]
         crate::api::request_show();
-
-        // Reset so the grace period restarts if the browser is relaunched.
-        grace_periods.remove(browser);
     }
-
-    grace_periods.retain(|browser, _| running.contains_key(browser));
     closing
+}
+
+type BrowserGrace = HashMap<(BrowserType, u32), Grace>;
+
+fn advance_browser_grace(
+    grace_periods: &mut BrowserGrace,
+    browser: &BrowserType,
+    pids: &[u32],
+    now: Duration,
+    duration: Duration,
+) -> (Vec<u32>, Option<Duration>) {
+    let mut close = Vec::new();
+    let mut warning: Option<Duration> = None;
+    for &pid in pids {
+        let grace = grace_periods
+            .entry((browser.clone(), pid))
+            .or_insert_with(|| {
+                warn!(
+                    ?browser,
+                    pid,
+                    grace_secs = duration.as_secs(),
+                    "Browser running without full Focuser coverage"
+                );
+                Grace {
+                    started: now,
+                    warned: false,
+                }
+            });
+        let waited = now.saturating_sub(grace.started);
+        match grace_step(waited, duration, grace.warned) {
+            GraceStep::Wait => {}
+            GraceStep::Warn => {
+                grace.warned = true;
+                let left = duration.saturating_sub(waited);
+                warning = Some(warning.map_or(left, |previous| previous.min(left)));
+            }
+            GraceStep::Close => close.push(pid),
+        }
+    }
+    (close, warning)
 }
 
 /// Leave out the browsers a test tool started (#45). A browser type with
@@ -639,7 +642,7 @@ fn spare_automation_browsers(
 /// How long a browser has been running without cover, and whether the user
 /// has been told.
 struct Grace {
-    started: Instant,
+    started: Duration,
     warned: bool,
 }
 
@@ -693,10 +696,17 @@ fn browser_main_processes(
         let Some(info) = identify_browser(&proc.name) else {
             continue;
         };
-        if helpers_share_the_name
-            && read_cmdline(proc.pid).is_some_and(|cmd| is_browser_subprocess(&cmd))
-        {
-            continue;
+        if helpers_share_the_name {
+            let Some(command_line) = read_cmdline(proc.pid) else {
+                tracing::debug!(
+                    pid = proc.pid,
+                    "Browser process role unavailable; checking on the next scan"
+                );
+                continue;
+            };
+            if is_browser_subprocess(&command_line) {
+                continue;
+            }
         }
         running
             .entry(info.browser_type.clone())
@@ -710,7 +720,10 @@ fn browser_main_processes(
 /// (Chromium `--type=...`, Firefox `-contentproc`) rather than the browser
 /// itself.
 fn is_browser_subprocess(cmdline: &str) -> bool {
-    cmdline.contains("--type=") || cmdline.contains("-contentproc")
+    cmdline.split_whitespace().any(|arg| {
+        let arg = arg.trim_matches('"');
+        arg.starts_with("--type=") || matches!(arg, "--type" | "-contentproc")
+    })
 }
 
 fn hosts_path() -> std::io::Result<std::path::PathBuf> {
@@ -996,15 +1009,53 @@ mod tests {
     }
 
     #[test]
+    fn a_restarted_browser_gets_its_own_awake_grace() {
+        use BrowserType::{Chrome, Firefox};
+        let mut grace = BrowserGrace::new();
+        assert!(
+            advance_browser_grace(&mut grace, &Chrome, &[10], secs(5), MINUTE)
+                .0
+                .is_empty()
+        );
+        assert!(
+            advance_browser_grace(&mut grace, &Firefox, &[20], secs(50), MINUTE)
+                .0
+                .is_empty()
+        );
+
+        // The clock is Windows awake time. Hours of simulated suspension
+        // between these calls therefore add no time to any pending grace.
+        assert!(
+            advance_browser_grace(&mut grace, &Chrome, &[10], secs(64), MINUTE)
+                .0
+                .is_empty()
+        );
+        let (closed, _) = advance_browser_grace(&mut grace, &Chrome, &[10, 11], secs(65), MINUTE);
+        assert_eq!(closed, [10]);
+        assert!(
+            advance_browser_grace(&mut grace, &Firefox, &[20], secs(65), MINUTE)
+                .0
+                .is_empty()
+        );
+        assert_eq!(
+            advance_browser_grace(&mut grace, &Chrome, &[11], secs(125), MINUTE).0,
+            [11]
+        );
+    }
+
+    #[test]
     fn a_browser_is_closed_through_its_main_process_only() {
         let name = focuser_common::browser::KNOWN_BROWSERS[0].exe_names[0];
-        let procs = [10, 11].map(|pid| Process {
+        let procs = [10, 11, 12].map(|pid| Process {
             pid,
             name: name.into(),
         });
         let mut reads = 0;
         let running = browser_main_processes(&procs, |pid| {
             reads += 1;
+            if pid == 12 {
+                return None;
+            }
             Some(
                 if pid == 11 {
                     "browser --type=renderer"
@@ -1019,7 +1070,7 @@ mod tests {
         if cfg!(target_os = "macos") {
             // A helper has its own name there, so both of these are main
             // processes, and nothing had to start `ps` to find that out.
-            assert_eq!((pids, reads), (vec![10, 11], 0));
+            assert_eq!((pids, reads), (vec![10, 11, 12], 0));
         } else {
             assert_eq!(pids, [10]);
         }

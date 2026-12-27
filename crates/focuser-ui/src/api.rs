@@ -7,11 +7,11 @@
 //! `X-Focuser-Browser` header sent by the extension on each request.
 
 use std::collections::HashMap;
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, Read};
 use std::net::TcpListener;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use focuser_common::extension::{BrowserType, ExtensionRuleSet};
 use focuser_core::engine::ExtensionRuleInputs;
@@ -62,7 +62,7 @@ static BROWSER_PROMPT: Mutex<Option<BrowserPrompt>> = Mutex::new(None);
 /// What one browser's extensions last said.
 #[derive(Debug, Clone)]
 struct BrowserHeartbeat {
-    last_seen: Instant,
+    last_seen: Duration,
     /// Whether the extension may run in private windows, and when it said so,
     /// for each profile. A browser runs one copy of the extension per profile,
     /// and each copy makes up an id for itself and sends it along.
@@ -74,7 +74,7 @@ struct BrowserHeartbeat {
     /// Empty until an extension reports. One from before this never does, and
     /// stays trusted as it was, so an app update cannot close a browser whose
     /// store extension has not updated yet.
-    private_windows: HashMap<String, (Instant, bool)>,
+    private_windows: HashMap<String, (Duration, bool)>,
 }
 
 /// A browser has a handful of profiles. More ids than this is something else
@@ -82,23 +82,25 @@ struct BrowserHeartbeat {
 const MAX_PROFILES: usize = 16;
 
 impl BrowserHeartbeat {
-    fn new() -> Self {
+    fn new(now: Duration) -> Self {
         Self {
-            last_seen: Instant::now(),
+            last_seen: now,
             private_windows: HashMap::new(),
         }
     }
 
     /// Note a check-in. `None` is a rules poll, which says nothing about
     /// private windows and keeps the last real answers.
-    fn record(&mut self, report: Option<(&str, bool)>) {
-        let now = Instant::now();
+    fn record(&mut self, report: Option<(&str, bool)>, now: Duration) {
         self.last_seen = now;
         let Some((profile, allowed)) = report else {
             return;
         };
-        if !self.private_windows.contains_key(profile) && self.private_windows.len() >= MAX_PROFILES
-        {
+        if let Some(last) = self.private_windows.get_mut(profile) {
+            *last = (now, allowed);
+            return;
+        }
+        if self.private_windows.len() >= MAX_PROFILES {
             let stalest = self
                 .private_windows
                 .iter()
@@ -112,17 +114,17 @@ impl BrowserHeartbeat {
             .insert(profile.to_string(), (now, allowed));
     }
 
-    fn checked_in_since(&self, since: Instant) -> bool {
-        self.last_seen > since
+    fn is_recent(&self, now: Duration, within: Duration) -> bool {
+        now.saturating_sub(self.last_seen) < within
     }
 
     /// Only a profile that said, within `within`, that it cannot see private
     /// windows leaves a gap. One that has gone quiet drops out.
-    fn covers_private_windows(&self, within: std::time::Duration) -> bool {
+    fn covers_private_windows(&self, now: Duration, within: Duration) -> bool {
         !self
             .private_windows
             .values()
-            .any(|(at, allowed)| !allowed && at.elapsed() < within)
+            .any(|(at, allowed)| !allowed && now.saturating_sub(*at) < within)
     }
 }
 
@@ -174,28 +176,43 @@ fn should_record_blocked(tracking_key: &str) -> bool {
 /// `incognito_allowed` is `None` for the frequent header-based ping, which
 /// carries no such information — only the dedicated heartbeat endpoint
 /// reports it, and a bare rules poll must not erase the last real answer.
-fn record_extension_heartbeat(browser_name: &str, private_windows: Option<(&str, bool)>) {
-    let Some(browser_type) = browser_type_named(browser_name) else {
-        return;
-    };
-
+fn record_extension_heartbeat(browser: BrowserType, private_windows: Option<(&str, bool)>) {
+    debug!(?browser, "Extension heartbeat recorded");
     let mut guard = CONNECTED_BROWSERS.lock().unwrap();
-    let map = guard.get_or_insert_with(HashMap::new);
-    map.entry(browser_type)
-        .or_insert_with(BrowserHeartbeat::new)
-        .record(private_windows);
-    debug!(browser = browser_name, "Extension heartbeat recorded");
+    let now = connection_time();
+    guard
+        .get_or_insert_with(HashMap::new)
+        .entry(browser)
+        .or_insert_with(|| BrowserHeartbeat::new(now))
+        .record(private_windows, now);
 }
 
 /// The browser an extension says it runs in.
 fn browser_type_named(name: &str) -> Option<BrowserType> {
-    match name.to_lowercase().as_str() {
-        "chrome" => Some(BrowserType::Chrome),
-        "firefox" => Some(BrowserType::Firefox),
-        "edge" => Some(BrowserType::Edge),
-        "brave" => Some(BrowserType::Brave),
-        "opera" => Some(BrowserType::Opera),
-        _ => None,
+    use BrowserType::*;
+    [
+        ("chrome", Chrome),
+        ("firefox", Firefox),
+        ("edge", Edge),
+        ("brave", Brave),
+        ("opera", Opera),
+    ]
+    .into_iter()
+    .find_map(|(key, browser)| key.eq_ignore_ascii_case(name).then_some(browser))
+}
+
+/// Check-ins age during sleep and hibernation, independently of wall time.
+fn connection_time() -> Duration {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::SystemInformation::GetTickCount64;
+        // SAFETY: This parameterless Windows query reads boot-relative time.
+        Duration::from_millis(unsafe { GetTickCount64() })
+    }
+    #[cfg(not(windows))]
+    {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        START.get_or_init(Instant::now).elapsed()
     }
 }
 
@@ -207,7 +224,7 @@ fn browser_type_named(name: &str) -> Option<BrowserType> {
 /// For "is it safe to leave this browser running", see
 /// [`get_safely_connected_browsers`].
 pub fn get_connected_browsers(timeout_secs: u64) -> std::collections::HashSet<BrowserType> {
-    connected_browsers_matching(timeout_secs, |_, _| true)
+    connected_browsers_matching(timeout_secs, |_, _, _| true)
 }
 
 /// Get the set of browsers whose extension was seen within the timeout and
@@ -221,21 +238,15 @@ pub fn get_safely_connected_browsers(timeout_secs: u64) -> std::collections::Has
     connected_browsers_matching(timeout_secs, BrowserHeartbeat::covers_private_windows)
 }
 
-/// Whether this browser's extension checked in after `since`, with no profile
-/// left out of private windows.
-///
-/// The last look before closing a browser asks this. A check-in from before
-/// its grace period began is the one that went quiet, and counting it kept a
-/// browser open for minutes after its extension was removed (#43).
-pub fn safely_checked_in_since(browser: &BrowserType, since: Instant) -> bool {
+/// Recheck immediately before closing using the same freshness cutoff.
+pub fn is_safely_connected(browser: &BrowserType) -> bool {
     let guard = CONNECTED_BROWSERS.lock().unwrap();
+    let now = connection_time();
+    let cutoff = Duration::from_secs(crate::EXTENSION_SEEN_SECS);
     guard
         .as_ref()
         .and_then(|map| map.get(browser))
-        .is_some_and(|hb| {
-            hb.checked_in_since(since)
-                && hb.covers_private_windows(std::time::Duration::from_secs(180))
-        })
+        .is_some_and(|hb| hb.is_recent(now, cutoff) && hb.covers_private_windows(now, cutoff))
 }
 
 /// The browser opened the address the extension left for its removal.
@@ -265,16 +276,16 @@ fn forget_removed_extension(browser_name: &str, profile: &str) {
 
 fn connected_browsers_matching(
     timeout_secs: u64,
-    predicate: impl Fn(&BrowserHeartbeat, std::time::Duration) -> bool,
+    predicate: impl Fn(&BrowserHeartbeat, Duration, Duration) -> bool,
 ) -> std::collections::HashSet<BrowserType> {
-    let cutoff = std::time::Duration::from_secs(timeout_secs);
-    let now = Instant::now();
+    let cutoff = Duration::from_secs(timeout_secs);
     let guard = CONNECTED_BROWSERS.lock().unwrap();
+    let now = connection_time();
 
     match guard.as_ref() {
         Some(map) => map
             .iter()
-            .filter(|(_, hb)| now.duration_since(hb.last_seen) < cutoff && predicate(hb, cutoff))
+            .filter(|(_, hb)| hb.is_recent(now, cutoff) && predicate(hb, now, cutoff))
             .map(|(bt, _)| bt.clone())
             .collect(),
         None => std::collections::HashSet::new(),
@@ -321,14 +332,61 @@ pub fn run_api_server(state: Arc<AppState>) {
 /// Split out so tests can bind an ephemeral port and drive the real endpoints
 /// over real HTTP — the extension's half of the contract is otherwise only
 /// exercised by installing the extension and watching.
+const MAX_ACTIVE_REQUESTS: usize = 64;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+struct RequestSlot(Arc<AtomicUsize>);
+
+impl RequestSlot {
+    fn reserve(active: &Arc<AtomicUsize>) -> Option<Self> {
+        // The listener reserves from its single accept thread. Requests only
+        // release slots, so a rejected reservation cannot start a handler.
+        if active.fetch_add(1, Ordering::Relaxed) >= MAX_ACTIVE_REQUESTS {
+            active.fetch_sub(1, Ordering::Relaxed);
+            return None;
+        }
+        Some(Self(Arc::clone(active)))
+    }
+}
+
+impl Drop for RequestSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+struct RequestReader<'a> {
+    stream: &'a std::net::TcpStream,
+    deadline: Instant,
+}
+
+impl Read for RequestReader<'_> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(remaining))?;
+        self.stream.read(bytes)
+    }
+}
+
 pub fn serve(listener: TcpListener, state: Arc<AppState>) -> io::Result<()> {
     let cache = Arc::new(RulesCache::default());
+    let active = Arc::new(AtomicUsize::new(0));
     accept_connections(
         || {
             let (stream, _) = listener.accept()?;
+            let Some(slot) = RequestSlot::reserve(&active) else {
+                return Ok(());
+            };
             let cache = Arc::clone(&cache);
             let state = Arc::clone(&state);
-            std::thread::Builder::new().spawn(move || handle_request(stream, &state, &cache))?;
+            let deadline = Instant::now() + REQUEST_TIMEOUT;
+            std::thread::Builder::new().spawn(move || {
+                let _slot = slot;
+                handle_request(stream, &state, &cache, deadline);
+            })?;
             Ok(())
         },
         || std::thread::sleep(std::time::Duration::from_millis(100)),
@@ -355,25 +413,32 @@ fn accept_connections(
     }
 }
 
-fn handle_request(mut stream: std::net::TcpStream, state: &AppState, cache: &RulesCache) {
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
-    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(5)));
-
-    let mut reader = BufReader::new(&stream);
-
+fn handle_request(
+    mut stream: std::net::TcpStream,
+    state: &AppState,
+    cache: &RulesCache,
+    deadline: Instant,
+) {
+    let mut reader = BufReader::new(RequestReader {
+        stream: &stream,
+        deadline,
+    });
     let Some(head) = http_wire::read_head(&mut reader) else {
         return;
     };
-
-    // Track connected browser extension. This header rides every /api/rules
-    // poll (every 2s) and carries no incognito info, so only the recency is
-    // updated here — see `record_extension_heartbeat`.
-    if let Some(ref browser_name) = head.focuser_browser {
-        record_extension_heartbeat(browser_name, None);
+    let Ok(body) = http_wire::read_body(&mut reader, head.content_length) else {
+        return;
+    };
+    if stream.set_write_timeout(Some(REQUEST_TIMEOUT)).is_err() {
+        return;
     }
-
-    let body = http_wire::read_body(&mut reader, head.content_length);
     let (method, path) = head.method_and_path();
+    let rules_poll = method == "GET" && path == "/api/rules";
+    let browser = if rules_poll {
+        head.focuser_browser.as_deref().and_then(browser_type_named)
+    } else {
+        None
+    };
 
     // Keep legacy show requests working. Only the extensions' JSON POST
     // can offer a suggestion. Ordinary webpages cannot trigger that offer.
@@ -387,8 +452,13 @@ fn handle_request(mut stream: std::net::TcpStream, state: &AppState, cache: &Rul
     let mut extra = String::new();
     let rules;
     let other;
-    let (status, response_body) = if method == "GET" && path == "/api/rules" {
-        rules = api_rules(state, cache, focuser_common::blocking_time::local_now);
+    let (status, response_body) = if rules_poll {
+        rules = api_rules(
+            state,
+            cache,
+            browser.is_some(),
+            focuser_common::blocking_time::local_now,
+        );
         let tag = &rules.tag;
         extra = format!("ETag: {tag}\r\nCache-Control: no-cache\r\n");
         if head.if_none_match.as_deref() == Some(tag.as_str()) {
@@ -406,7 +476,11 @@ fn handle_request(mut stream: std::net::TcpStream, state: &AppState, cache: &Rul
             (status, other.as_str())
         }
     };
-    http_wire::write_response(&mut stream, status, &extra, response_body);
+    if http_wire::write_response(&mut stream, status, &extra, response_body).is_ok()
+        && let Some(browser) = browser
+    {
+        record_extension_heartbeat(browser, None);
+    }
 }
 
 fn extension_origin(origin: Option<&str>) -> bool {
@@ -462,7 +536,7 @@ fn route(method: &str, path: &str, body: &str, state: &AppState) -> (&'static st
             let browser = query_param(query, "browser").unwrap_or("");
             let allowed = query_param(query, "incognito_allowed").and_then(parse_flag);
             let profile = query_param(query, "profile").unwrap_or("");
-            if !browser.is_empty() {
+            if let Some(browser) = browser_type_named(browser) {
                 record_extension_heartbeat(browser, allowed.map(|allowed| (profile, allowed)));
             }
             ("200 OK", r#"{"ok":true}"#.into())
@@ -538,13 +612,16 @@ type RulesCache = Mutex<Option<(ExtensionRuleInputs, Arc<RulesResponse>)>>;
 fn api_rules(
     state: &AppState,
     cache: &RulesCache,
+    polling_browser: bool,
     clock: impl FnOnce() -> chrono::DateTime<chrono::Local>,
 ) -> Arc<RulesResponse> {
     let mut eng = state.engine.lock().unwrap();
     let result: focuser_common::error::Result<_> = (|| {
         eng.refresh()?;
-        let mut inputs =
-            eng.browser_rule_inputs_at(clock(), !state.connected_browsers().is_empty())?;
+        let mut inputs = eng.browser_rule_inputs_at(
+            clock(),
+            polling_browser || !state.connected_browsers().is_empty(),
+        )?;
         // Only an effective lock needs the extensions-page setting.
         if inputs.locked {
             inputs.locked = guards_extensions_page(eng.db());
@@ -1106,6 +1183,52 @@ mod tests {
         assert_eq!(error.to_string(), "simulated accept failure");
     }
 
+    #[test]
+    fn request_slots_are_bounded_and_returned_on_disconnect() {
+        let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut slots = (0..super::MAX_ACTIVE_REQUESTS)
+            .map(|_| super::RequestSlot::reserve(&active).unwrap())
+            .collect::<Vec<_>>();
+        assert!(super::RequestSlot::reserve(&active).is_none());
+        drop(slots.pop());
+        assert!(super::RequestSlot::reserve(&active).is_some());
+    }
+
+    #[test]
+    fn partial_or_unrelated_http_traffic_does_not_record_a_check_in() {
+        use std::{
+            net::{Shutdown, TcpStream},
+            time::Duration,
+        };
+        let addr = start(ctx_with_extension(|_| {}));
+        let seen = || super::get_connected_browsers(120).contains(&super::BrowserType::Edge);
+        for incomplete in [
+            "GET /api/rules HTTP/1.1\r\nX-Focuser-Browser: Edge\r\n",
+            "GET /api/rules HTTP/1.1\r\nX-Focuser-Browser: Edge\r\nContent-Length: 2\r\n\r\n",
+        ] {
+            let mut stream = TcpStream::connect(&addr).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            stream.write_all(incomplete.as_bytes()).unwrap();
+            stream.shutdown(Shutdown::Write).unwrap();
+            let mut response = Vec::new();
+            stream.read_to_end(&mut response).unwrap();
+            assert!(response.is_empty());
+            assert!(!seen());
+        }
+        assert!(
+            raw_request_with(&addr, "/api/status", "X-Focuser-Browser: Edge\r\n")
+                .starts_with("HTTP/1.1 200")
+        );
+        assert!(!seen());
+        assert!(
+            raw_request_with(&addr, "/api/rules", "X-Focuser-Browser: Edge\r\n")
+                .starts_with("HTTP/1.1 200")
+        );
+        assert!(seen());
+    }
+
     /// A context that reports a connected extension, since that is the state
     /// any request to these endpoints implies.
     fn ctx_with_extension(setup: impl FnOnce(&Database)) -> Arc<AppContext> {
@@ -1257,8 +1380,11 @@ mod tests {
         // original blocking rule even if no worker or client tick ran in between.
         let cache = super::RulesCache::default();
         let now = focuser_common::blocking_time::local_now();
-        let before_sleep = super::api_rules(&state, &cache, || now);
-        let after_resume = super::api_rules(&state, &cache, || now + chrono::TimeDelta::hours(1));
+        let before_sleep = super::api_rules(&state, &cache, false, || now);
+        let recovered_cache = super::RulesCache::default();
+        let after_resume = super::api_rules(&state, &recovered_cache, false, || {
+            now + chrono::TimeDelta::hours(1)
+        });
         assert_ne!(before_sleep.tag, after_resume.tag);
         let resumed: ExtensionRuleSet = serde_json::from_str(&after_resume.body).unwrap();
         assert!(!resumed.blocked_domains.is_empty());
@@ -1525,7 +1651,7 @@ mod tests {
         });
         let cache = super::RulesCache::default();
         let rules: serde_json::Value =
-            serde_json::from_str(&super::api_rules(&state, &cache, chrono::Local::now).body)
+            serde_json::from_str(&super::api_rules(&state, &cache, false, chrono::Local::now).body)
                 .unwrap();
         assert_eq!(rules["scopes"][0]["shared_permits"], true);
         assert!(rules["allowed_domains"].as_array().unwrap().is_empty());
@@ -1544,7 +1670,7 @@ mod tests {
         assert_eq!(result.0, "200 OK");
         assert_eq!(used_secs(&state), 0);
         let rules: serde_json::Value =
-            serde_json::from_str(&super::api_rules(&state, &cache, chrono::Local::now).body)
+            serde_json::from_str(&super::api_rules(&state, &cache, false, chrono::Local::now).body)
                 .unwrap();
         assert_eq!(rules["scopes"][0]["shared_permits"], false);
         let eng = state.engine.lock().unwrap();
@@ -1748,24 +1874,24 @@ mod tests {
 
     #[test]
     fn an_extension_too_old_to_report_still_counts_as_covering() {
-        let mut hb = super::BrowserHeartbeat::new();
-        hb.record(None);
-        assert!(hb.covers_private_windows(WINDOW));
+        let mut hb = super::BrowserHeartbeat::new(std::time::Duration::ZERO);
+        hb.record(None, std::time::Duration::ZERO);
+        assert!(hb.covers_private_windows(std::time::Duration::ZERO, WINDOW));
     }
 
     #[test]
     fn an_extension_without_private_window_access_leaves_a_gap() {
-        let mut hb = super::BrowserHeartbeat::new();
-        hb.record(Some(("a", false)));
-        assert!(!hb.covers_private_windows(WINDOW));
+        let mut hb = super::BrowserHeartbeat::new(std::time::Duration::ZERO);
+        hb.record(Some(("a", false)), std::time::Duration::ZERO);
+        assert!(!hb.covers_private_windows(std::time::Duration::ZERO, WINDOW));
     }
 
     #[test]
     fn a_rules_poll_does_not_forget_a_reported_gap() {
-        let mut hb = super::BrowserHeartbeat::new();
-        hb.record(Some(("a", false)));
-        hb.record(None);
-        assert!(!hb.covers_private_windows(WINDOW));
+        let mut hb = super::BrowserHeartbeat::new(std::time::Duration::ZERO);
+        hb.record(Some(("a", false)), std::time::Duration::ZERO);
+        hb.record(None, std::time::Duration::ZERO);
+        assert!(!hb.covers_private_windows(std::time::Duration::ZERO, WINDOW));
     }
 
     /// Two profiles of one browser report in turn. With one slot per browser
@@ -1773,11 +1899,11 @@ mod tests {
     /// the gap was never held to it.
     #[test]
     fn one_profile_without_access_is_a_gap_whatever_the_others_say() {
-        let mut hb = super::BrowserHeartbeat::new();
-        hb.record(Some(("work", true)));
-        hb.record(Some(("home", false)));
-        hb.record(Some(("work", true)));
-        assert!(!hb.covers_private_windows(WINDOW));
+        let mut hb = super::BrowserHeartbeat::new(std::time::Duration::ZERO);
+        hb.record(Some(("work", true)), std::time::Duration::ZERO);
+        hb.record(Some(("home", false)), std::time::Duration::ZERO);
+        hb.record(Some(("work", true)), std::time::Duration::ZERO);
+        assert!(!hb.covers_private_windows(std::time::Duration::ZERO, WINDOW));
     }
 
     /// The browser restarts the extension when the switch is flipped, and it
@@ -1785,25 +1911,25 @@ mod tests {
     /// not have the browser closed anyway.
     #[test]
     fn granting_access_in_that_profile_closes_the_gap_at_once() {
-        let mut hb = super::BrowserHeartbeat::new();
-        hb.record(Some(("home", false)));
-        hb.record(Some(("home", true)));
-        assert!(hb.covers_private_windows(WINDOW));
+        let mut hb = super::BrowserHeartbeat::new(std::time::Duration::ZERO);
+        hb.record(Some(("home", false)), std::time::Duration::ZERO);
+        hb.record(Some(("home", true)), std::time::Duration::ZERO);
+        assert!(hb.covers_private_windows(std::time::Duration::ZERO, WINDOW));
     }
 
     #[test]
     fn a_profile_that_went_quiet_stops_counting() {
-        let mut hb = super::BrowserHeartbeat::new();
-        hb.record(Some(("gone", false)));
+        let mut hb = super::BrowserHeartbeat::new(std::time::Duration::ZERO);
+        hb.record(Some(("gone", false)), std::time::Duration::ZERO);
         // Anything it said is older than a window of no length.
-        assert!(hb.covers_private_windows(std::time::Duration::ZERO));
+        assert!(hb.covers_private_windows(WINDOW, WINDOW));
     }
 
     #[test]
     fn the_profiles_kept_per_browser_are_bounded() {
-        let mut hb = super::BrowserHeartbeat::new();
+        let mut hb = super::BrowserHeartbeat::new(std::time::Duration::ZERO);
         for n in 0..500 {
-            hb.record(Some((&format!("p{n}"), true)));
+            hb.record(Some((&format!("p{n}"), true)), std::time::Duration::ZERO);
         }
         assert!(hb.private_windows.len() <= super::MAX_PROFILES);
     }
@@ -1931,8 +2057,11 @@ mod tests {
         });
         let cache = super::RulesCache::default();
         let now = chrono::Local::now();
-        let poll =
-            |secs| super::api_rules(&state, &cache, || now + chrono::Duration::seconds(secs));
+        let poll = |secs| {
+            super::api_rules(&state, &cache, false, || {
+                now + chrono::Duration::seconds(secs)
+            })
+        };
         let first = poll(0);
         assert_eq!(first.tag, super::content_tag(&first.body));
         // Neither statistics writes nor below-limit ticks change the projection.
@@ -2006,7 +2135,8 @@ mod tests {
         let state = ctx_with_extension(|db| db.create_block_list(&list).unwrap());
         let cache = super::RulesCache::default();
         let poll = |offset| {
-            let response = super::api_rules(&state, &cache, || start + Duration::seconds(offset));
+            let response =
+                super::api_rules(&state, &cache, false, || start + Duration::seconds(offset));
             serde_json::from_str::<super::ExtensionRuleSet>(&response.body).unwrap()
         };
         assert!(poll(-1).blocked_domains.is_empty());
@@ -2065,16 +2195,41 @@ mod tests {
             raw_request_with(&addr, "/api/rules", "If-None-Match: \"stale\"\r\n"),
             first
         );
-        let same = raw_request_with(
-            &addr,
-            "/api/rules",
-            &format!("If-None-Match: {tag}\r\nX-Focuser-Browser: Firefox\r\n"),
-        );
+        let (chrome, same) = std::thread::scope(|scope| {
+            let poll = |browser| {
+                raw_request_with(
+                    &addr,
+                    "/api/rules",
+                    &format!("If-None-Match: {tag}\r\nX-Focuser-Browser: {browser}\r\n"),
+                )
+            };
+            let chrome = scope.spawn(move || poll("Chrome"));
+            let firefox = poll("Firefox");
+            (chrome.join().unwrap(), firefox)
+        });
+        assert_eq!(chrome, same);
+        assert!(super::get_connected_browsers(60).contains(&super::BrowserType::Chrome));
         assert!(super::get_connected_browsers(60).contains(&super::BrowserType::Firefox));
         assert_eq!(header_value(&same, "ETag").as_ref(), Some(&tag));
         assert_eq!(header_value(&same, "Content-Length"), None);
         assert!(same.starts_with("HTTP/1.1 304"), "{same}");
         assert_eq!(same.split("\r\n\r\n").nth(1), Some(""), "a 304 has no body");
+
+        raw_request(
+            &addr,
+            "/api/heartbeat?browser=Chrome&incognito_allowed=false&profile=wire-fixture",
+        );
+        raw_request(
+            &addr,
+            "/api/heartbeat?browser=Firefox&incognito_allowed=true&profile=wire-fixture",
+        );
+        let covered = super::get_safely_connected_browsers(60);
+        raw_request(
+            &addr,
+            "/api/heartbeat?browser=Chrome&incognito_allowed=true&profile=wire-fixture",
+        );
+        assert!(!covered.contains(&super::BrowserType::Chrome));
+        assert!(covered.contains(&super::BrowserType::Firefox));
 
         // A new rule is a new answer, with a new tag.
         let body = serde_json::json!({"list_id": list_id, "domain": "new.example"}).to_string();
@@ -2086,18 +2241,75 @@ mod tests {
     }
 
     #[test]
-    fn only_a_check_in_after_the_moment_counts_as_one_since_then() {
-        let pause = || std::thread::sleep(std::time::Duration::from_millis(5));
-        let mut beat = super::BrowserHeartbeat::new();
-        pause();
-        let grace_started = std::time::Instant::now();
-        assert!(
-            !beat.checked_in_since(grace_started),
-            "the check-in that went quiet counted"
-        );
-        pause();
-        beat.record(None);
-        assert!(beat.checked_in_since(grace_started));
+    fn store_polls_after_a_closed_connection_use_the_replacement_rules() {
+        use std::{
+            net::{TcpListener, TcpStream},
+            time::{Duration, Instant},
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let before = ctx_with_extension(|db| {
+            let mut list = BlockList::new("Initial");
+            list.websites.push(WebsiteRule::domain("old.test"));
+            db.create_block_list(&list).unwrap();
+        });
+        let after = ctx_with_extension(|db| {
+            let mut list = BlockList::new("Recovered");
+            list.websites.push(WebsiteRule::domain("new.test"));
+            list.protection = Some(focuser_common::types::Protection::for_duration(5));
+            db.create_block_list(&list).unwrap();
+        });
+        let server = std::thread::spawn(move || {
+            // Keep the fixture port reserved across the simulated outage, and
+            // give the replacement a fresh rules cache and authoritative state.
+            for resident in [Some(before), None, Some(after.clone()), Some(after)] {
+                let (stream, _) = listener.accept().unwrap();
+                if let Some(state) = resident {
+                    super::handle_request(
+                        stream,
+                        &state,
+                        &super::RulesCache::default(),
+                        Instant::now() + Duration::from_secs(5),
+                    );
+                }
+            }
+        });
+
+        let first = raw_request_with(&addr, "/api/rules", "X-Focuser-Browser: Chrome\r\n");
+        let tag = header_value(&first, "ETag").unwrap();
+        assert!(first.contains("old.test"));
+        let mut interrupted = TcpStream::connect(&addr).unwrap();
+        interrupted
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        assert_eq!(interrupted.read(&mut [0; 1]).unwrap(), 0);
+        for browser in ["Chrome", "Firefox"] {
+            let response = raw_request_with(
+                &addr,
+                "/api/rules",
+                &format!("X-Focuser-Browser: {browser}\r\nIf-None-Match: {tag}\r\n"),
+            );
+            assert!(response.starts_with("HTTP/1.1 200"));
+            assert_ne!(header_value(&response, "ETag"), Some(tag.clone()));
+            let rules: super::ExtensionRuleSet =
+                serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert!(rules.locked && rules.blocked_domains.contains(&"new.test".into()));
+        }
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn stale_check_ins_expire_at_the_same_boundary_after_a_long_gap() {
+        use std::time::Duration;
+        let start = Duration::from_secs(10);
+        let mut beat = super::BrowserHeartbeat::new(start);
+        beat.record(Some(("desktop", false)), start);
+        assert!(beat.is_recent(start + WINDOW - Duration::from_millis(1), WINDOW));
+        assert!(!beat.is_recent(start + WINDOW, WINDOW));
+        assert!(!beat.is_recent(start + Duration::from_secs(3_600), WINDOW));
+        beat.record(None, start + Duration::from_secs(3_600));
+        assert!(beat.is_recent(start + Duration::from_secs(3_600), WINDOW));
+        assert!(beat.covers_private_windows(start + Duration::from_secs(3_600), WINDOW));
     }
 
     // ─── query_param ────────────────────────────────────────────────

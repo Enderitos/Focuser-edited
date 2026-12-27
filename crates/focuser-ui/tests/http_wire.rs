@@ -91,7 +91,7 @@ fn allocation_benchmark() {
         let stats = measure(|| {
             let mut reader = BufReader::new(black_box(input.as_bytes()));
             let head = http_wire::read_head(&mut reader).unwrap();
-            let body = http_wire::read_body(&mut reader, head.content_length);
+            let body = http_wire::read_body(&mut reader, head.content_length).unwrap();
             black_box(head.method_and_path());
             black_box((
                 &head.origin,
@@ -129,7 +129,8 @@ fn allocation_benchmark() {
                 black_box(status),
                 black_box(extra),
                 black_box(body),
-            );
+            )
+            .unwrap();
             black_box(writer.position());
             black_box(&output);
         });
@@ -147,23 +148,82 @@ fn allocation_benchmark() {
 #[test]
 fn parsing_preserves_header_matching_and_body_bytes() {
     let mut input = &b" POST\t/api/show HTTP/1.1\r\n\
-        CoNtEnT-LeNgTh: 7\r\ncontent-length: 3\r\n\
+        CoNtEnT-LeNgTh: 3\r\ncontent-length: 3\r\n\
         ORIGIN: moz-extension://example\r\nContent-Type: APPLICATION/JSON\r\n\
         If-None-Match : \"first\"\r\nIF-NONE-MATCH: \"last\"\r\n\
         X-FoCuSeR-BrOwSeR: Chrome\r\nX-Other: caf\xc3\xa9 X-Focuser-Browser: Firefox\r\n\r\n\
-        a\xffbignored"[..];
+        abcignored"[..];
     let head = http_wire::read_head(&mut input).unwrap();
     assert_eq!(head.method_and_path(), ("POST", "/api/show"));
     assert_eq!(head.origin.as_deref(), Some("moz-extension://example"));
     assert!(head.json_request);
     assert_eq!(head.if_none_match.as_deref(), Some("\"last\""));
-    assert_eq!(head.focuser_browser.as_deref(), Some("Firefox"));
+    assert_eq!(head.focuser_browser.as_deref(), Some("Chrome"));
     assert_eq!(
-        http_wire::read_body(&mut input, head.content_length),
-        "a\u{fffd}b"
+        http_wire::read_body(&mut input, head.content_length).unwrap(),
+        "abc"
     );
     assert_eq!(input, b"ignored");
-    assert_eq!(http_wire::read_body(&mut &b"{}"[..], 2), "{}");
+    assert_eq!(http_wire::read_body(&mut &b"{}"[..], 2).unwrap(), "{}");
+}
+
+#[test]
+fn incomplete_or_oversized_frames_are_discarded() {
+    use std::io::ErrorKind;
+    for request in [
+        "GET /api/rules HTTP/1.1\r\nX-Focuser-Browser: Chrome\r\n",
+        "POST /api/show HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n",
+        "POST /api/show HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "POST /api/show HTTP/1.1\r\nContent-Length: 1048577\r\n\r\n",
+    ] {
+        assert!(http_wire::read_head(&mut request.as_bytes()).is_none());
+    }
+    let large = format!(
+        "GET /api/rules HTTP/1.1\r\nX-Other: {}\r\n\r\n",
+        "x".repeat(33 * 1024)
+    );
+    assert!(http_wire::read_head(&mut large.as_bytes()).is_none());
+    assert_eq!(
+        http_wire::read_body(&mut &b"{}"[..], 3).unwrap_err().kind(),
+        ErrorKind::UnexpectedEof
+    );
+    assert_eq!(
+        http_wire::read_body(&mut &b"\xff"[..], 1)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidData
+    );
+}
+
+#[test]
+fn partial_reads_follow_the_message_boundary() {
+    let request = b"POST /api/blocked HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}";
+    let mut reader = BufReader::with_capacity(2, request.as_slice());
+    let head = http_wire::read_head(&mut reader).unwrap();
+    assert_eq!(head.method_and_path(), ("POST", "/api/blocked"));
+    assert_eq!(
+        http_wire::read_body(&mut reader, head.content_length).unwrap(),
+        "{}"
+    );
+}
+
+#[test]
+fn broken_pipe_is_reported_without_replaying_the_response() {
+    use std::io::{self, Write};
+    struct Disconnected(usize);
+    impl Write for Disconnected {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            self.0 += 1;
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            panic!("must not flush a failed response")
+        }
+    }
+    let mut stream = Disconnected(0);
+    let error = http_wire::write_response(&mut stream, "200 OK", "", "{}").unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    assert_eq!(stream.0, 1);
 }
 
 #[test]
@@ -244,7 +304,7 @@ fn response_bytes_survive_interrupted_and_partial_writes() {
         ),
     ] {
         let mut writer = ShortWriter::default();
-        http_wire::write_response(&mut writer, status, extra, body);
+        http_wire::write_response(&mut writer, status, extra, body).unwrap();
         assert_eq!(String::from_utf8(writer.bytes).unwrap(), expected);
         assert!(writer.flushed && writer.writes > 2);
     }
