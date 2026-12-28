@@ -19,6 +19,7 @@ use windows::{
 use super::slint_websites::WebsitesWindow;
 
 pub(super) enum Picker {
+    Application,
     Import,
     Export,
     Sound,
@@ -28,6 +29,7 @@ impl Picker {
     pub(super) fn pick(self, view: &WebsitesWindow) -> Result<Option<PathBuf>, String> {
         let mut file = vec![0; 32768];
         let (title, filter) = match self {
+            Self::Application => (w!("Choose an executable"), w!("Programs (*.exe)\0*.exe\0")),
             Self::Import => (
                 w!("Import Focuser configuration"),
                 w!("Focuser configuration (*.json)\0*.json\0"),

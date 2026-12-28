@@ -324,6 +324,12 @@ impl Loader {
         Self(platform::Loader::new())
     }
 
+    /// Uncached pixels for temporary native UI caches.
+    pub fn pixels_for(&self, target: &str) -> Option<Icon> {
+        let icon = self.0.load(target)?;
+        Some(downscale(&trim_transparent(&icon)?, MAX_EDGE))
+    }
+
     pub fn icon_for(&self, target: &str) -> Option<String> {
         if let Some(hit) = cache()
             .lock()

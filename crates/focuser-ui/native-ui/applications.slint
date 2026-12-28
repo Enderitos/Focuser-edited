@@ -1,0 +1,69 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, Copy, Card, LineEdit, ComboBox, ActionButton, HoldAction } from "theme.slint";
+
+export struct ApplicationRow { id: string, target: string, mode: string, icon: image }
+export component ApplicationsPage inherits Rectangle {
+    in property <[string]> lists;
+    in property <int> selected;
+    in property <[ApplicationRow]> rows;
+    in property <[string]> discovered;
+    in-out property <string> value;
+    in-out property <int> kind;
+    in-out property <bool> confirm-clear;
+    in property <string> notice;
+    callback select(int);
+    callback search(string);
+    callback add();
+    callback remove(string);
+    callback clear();
+    callback browse();
+    callback discover();
+    callback choose(int);
+    callback schedule();
+    VerticalLayout {
+        padding: Theme.page-inset;
+        spacing: 12px;
+        HorizontalLayout {
+            Copy { text: "Applications"; font-size: Theme.page-title-size; font-weight: Theme.heading-weight; }
+            ComboBox { model: root.lists; current-index: root.selected; accessible-label: "Block list"; selected => { root.select(self.current-index); } }
+        }
+        Copy { text: "Rules use the selected list's schedule and locks. Daily allowances identify executable names."; color: Theme.muted; wrap: word-wrap; }
+        HorizontalLayout {
+            ComboBox { model: ["Executable name", "Full executable path", "Window title contains"]; current-index <=> root.kind; accessible-label: "Matching mode"; }
+            LineEdit { text <=> root.value; placeholder-text: root.kind == 0 ? "game.exe" : root.kind == 1 ? "C:/Program Files/Game/game.exe" : "Window title"; accessible-label: "Application target"; accepted => { root.add(); } }
+            ActionButton { label: "Add"; primary: true; enabled: root.selected >= 0 && root.value != ""; clicked => { root.add(); } }
+            ActionButton { label: "Browse"; outlined: true; clicked => { root.browse(); } }
+        }
+        Copy { text: root.kind == 0 ? "Names match every installation with that executable name." : root.kind == 1 ? "Paths match case-insensitive text. Moving the executable changes the match." : "Title substrings can match several apps. Browser titles are excluded."; color: Theme.muted; wrap: word-wrap; }
+        HorizontalLayout {
+            LineEdit { placeholder-text: "Search rules and discovered executables"; accessible-label: "Search applications"; edited => { root.search(self.text); } }
+            ActionButton { label: "Refresh discovery"; outlined: true; clicked => { root.discover(); } }
+            ActionButton { label: "Schedule"; outlined: true; clicked => { root.schedule(); } }
+        }
+        if root.discovered.length > 0: ComboBox {
+            model: root.discovered;
+            accessible-label: "Discovered executable paths";
+            selected => { root.choose(self.current-index); }
+        }
+        Copy { text: root.notice; color: Theme.muted; wrap: word-wrap; }
+        ListView {
+            for row in root.rows: Card {
+                height: 60px;
+                HorizontalLayout {
+                    padding: 8px; spacing: 10px;
+                    Image { source: row.icon; width: 32px; height: 32px; }
+                    VerticalLayout {
+                        Copy { text: row.target; overflow: elide; }
+                        Copy { text: row.mode; font-size: Theme.caption-size; color: Theme.muted; }
+                    }
+                    HoldAction { label: "Remove"; width: 100px; completed => { root.remove(row.id); } }
+                }
+            }
+        }
+        HorizontalLayout {
+            Rectangle { horizontal-stretch: 1; }
+            ActionButton { label: root.confirm-clear ? "Cancel" : "Clear unprotected application rules…"; outlined: true; clicked => { root.confirm-clear = !root.confirm-clear; } }
+            if root.confirm-clear: HoldAction { label: "Hold to confirm clear"; width: 200px; completed => { root.clear(); root.confirm-clear = false; } }
+        }
+    }
+}

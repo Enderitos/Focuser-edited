@@ -1,6 +1,8 @@
 //! Slint models and command callbacks for the modern settings window.
 #[path = "slint_pages/allowances.rs"]
 mod allowances;
+#[path = "slint_pages/applications.rs"]
+mod applications;
 #[path = "slint_pages/dashboard.rs"]
 mod dashboard;
 #[path = "slint_pages/override_settings.rs"]
@@ -80,6 +82,7 @@ fn bind_timed(
         dashboard: dashboard::Dashboard::default(),
         dashboard_tab: -1,
         dashboard_refreshed: None,
+        applications: applications::Applications::default(),
         starters: slint_commands::starter_lists()?,
     }));
 
@@ -96,6 +99,69 @@ fn bind_timed(
             });
         }};
     }
+    on!(on_app_refresh, |page, view| {
+        page.applications.refresh(&view, &page.state, page.selected);
+    });
+    on!(on_app_search, |page, view, query| {
+        page.applications.search(&view, &query);
+    });
+    on!(on_app_discover, |page, view| {
+        page.applications.discover(&view);
+    });
+    on!(on_app_choose, |page, view, index| {
+        page.applications.choose(&view, index);
+    });
+    on!(on_app_browse, |_page, view| {
+        match crate::platform::settings_files::Picker::Application.pick(&view) {
+            Ok(Some(path)) => {
+                let value = if view.get_app_kind() == 1 {
+                    path.to_string_lossy().into_owned()
+                } else {
+                    view.set_app_kind(0);
+                    focuser_common::process::name_for_path(&path.to_string_lossy())
+                };
+                view.set_app_value(value.into());
+            }
+            Ok(None) => {}
+            Err(error) => view.set_app_notice(error.into()),
+        }
+    });
+    on!(on_app_add, |page, view| {
+        let result = applications::rule(view.get_app_kind(), &view.get_app_value())
+            .map_err(str::to_owned)
+            .and_then(|rule| {
+                page.selected
+                    .ok_or("Choose a block list.".to_owned())
+                    .map(|list_id| Command::AddAppRule { list_id, rule })
+            })
+            .and_then(|command| execute(&page.state, command).map_err(|e| e.to_string()));
+        match result {
+            Ok(_) => {
+                view.set_app_value("".into());
+                view.set_app_notice("Rule added.".into());
+            }
+            Err(error) => view.set_app_notice(error.into()),
+        }
+        page.applications.refresh(&view, &page.state, page.selected);
+    });
+    on!(on_app_remove, |page, view, id| {
+        if let (Some(list_id), Ok(rule_id)) = (page.selected, id.parse()) {
+            let message = execute(&page.state, Command::RemoveAppRule { list_id, rule_id })
+                .map(|_| "Rule removed.".to_owned())
+                .unwrap_or_else(|e| e.to_string());
+            view.set_app_notice(message.into());
+            page.applications.refresh(&view, &page.state, page.selected);
+        }
+    });
+    on!(on_app_clear, |page, view| {
+        if view.get_app_clear_confirm() {
+            let message = execute(&page.state, Command::ClearAllApps)
+                .map(|_| "Unprotected application rules cleared.".to_owned())
+                .unwrap_or_else(|e| e.to_string());
+            view.set_app_notice(message.into());
+            page.applications.refresh(&view, &page.state, page.selected);
+        }
+    });
     page.borrow().allowances.bind_model(view);
     page.borrow().models.bind(view);
     view.set_filter_kinds(rule_kinds(false));
@@ -762,6 +828,7 @@ struct Page {
     dashboard: dashboard::Dashboard,
     dashboard_tab: i32,
     dashboard_refreshed: Option<((i32, i32), Instant)>,
+    applications: applications::Applications,
     starters: Vec<Starter>,
 }
 
@@ -918,6 +985,9 @@ impl Page {
         self.refresh_schedule(view);
         self.publish_override_settings(view);
         self.refresh_allowances(view);
+        if view.get_page() == 5 {
+            self.applications.refresh(view, &self.state, self.selected);
+        }
     }
 
     fn select(&mut self, view: &WebsitesWindow, selected: Option<EntityId>) {

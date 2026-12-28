@@ -5,7 +5,7 @@ use std::{fs, path::Path};
 pub(super) const DASHBOARD: i32 = 3;
 
 fn valid(page: i32) -> bool {
-    matches!(page, 0..=4)
+    matches!(page, 0..=5)
 }
 
 pub(super) fn saved_page(path: &Path) -> i32 {
@@ -55,11 +55,11 @@ mod tests {
     fn main_pages_survive_a_new_read() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("last-page");
-        for page in [0, 1, 2, 3, 4] {
+        for page in [0, 1, 2, 3, 4, 5] {
             save_page(&path, page).unwrap();
             assert_eq!(saved_page(&path), page);
         }
         assert!(save_page(&path, 9).is_err());
-        assert_eq!(saved_page(&path), 4);
+        assert_eq!(saved_page(&path), 5);
     }
 }

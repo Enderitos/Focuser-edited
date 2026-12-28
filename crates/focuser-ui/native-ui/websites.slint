@@ -1,3 +1,5 @@
+import { ApplicationsPage, ApplicationRow } from "applications.slint";
+export { ApplicationRow }
 import { Modal } from "modal.slint";
 import { ListView, ScrollView, TextEdit } from "std-widgets.slint";
 import "InterVariable.ttf";
@@ -310,6 +312,20 @@ export component WebsitesWindow inherits Window {
     background: Theme.desktop-acrylic ? transparent : Theme.canvas;
 
     in-out property <int> page: 0;
+    in property <[ApplicationRow]> application-rows;
+    in property <[string]> discovered-apps;
+    in-out property <string> app-value;
+    in-out property <int> app-kind;
+    in-out property <bool> app-clear-confirm;
+    in property <string> app-notice;
+    callback app-refresh();
+    callback app-search(string);
+    callback app-add();
+    callback app-remove(string);
+    callback app-clear();
+    callback app-browse();
+    callback app-discover();
+    callback app-choose(int);
     callback page-changed(int);
     changed page => { root.page-changed(root.page); }
     in-out property <int> dashboard-tab: 0;
@@ -632,7 +648,7 @@ export component WebsitesWindow inherits Window {
                 background: #ffffff0c;
             }
             SelectionPill {
-                index: root.page == 3 ? 0 : root.page == 1 ? 1 : root.page == 0 ? 2 : root.page == 2 ? 3 : 4;
+                index: root.page == 3 ? 0 : root.page == 1 ? 1 : root.page == 0 ? 2 : root.page == 5 ? 3 : root.page == 2 ? 4 : 5;
                 x: 14px;
                 y: 79px + self.position * 50px;
                 width: parent.width - 28px;
@@ -675,6 +691,12 @@ export component WebsitesWindow inherits Window {
                     navigate => { root.show-websites(); }
                 }
                 NavItem {
+                    label: "Applications";
+                    icon: @image-url("app-window.svg");
+                    selected: root.page == 5;
+                    navigate => { root.cancel-pending(); root.page = 5; root.refresh(); root.app-refresh(); }
+                }
+                NavItem {
                     label: "Schedule";
                     icon: @image-url("calendar-clock.svg");
                     selected: root.page == 2;
@@ -694,6 +716,25 @@ export component WebsitesWindow inherits Window {
             background: Theme.desktop-acrylic
                 ? @linear-gradient(135deg, #182032d8 0%, #0b0b11a6 38%, #0d1218b0 100%)
                 : @linear-gradient(135deg, #181f2c 0%, Theme.canvas 38%, #0d1218 100%);
+            if root.page == 5: ApplicationsPage {
+                lists: root.lists;
+                selected: root.selected;
+                rows: root.application-rows;
+                discovered: root.discovered-apps;
+                value <=> root.app-value;
+                kind <=> root.app-kind;
+                confirm-clear <=> root.app-clear-confirm;
+                notice: root.app-notice;
+                select(index) => { root.select-list(index); root.app-refresh(); }
+                search(query) => { root.app-search(query); }
+                add => { root.app-add(); }
+                remove(id) => { root.app-remove(id); }
+                clear => { root.app-clear(); }
+                browse => { root.app-browse(); }
+                discover => { root.app-discover(); }
+                choose(index) => { root.app-choose(index); }
+                schedule => { root.open-schedule(""); }
+            }
             if root.page == 2: SchedulePage {
                 lists: root.lists;
                 selected: root.selected;

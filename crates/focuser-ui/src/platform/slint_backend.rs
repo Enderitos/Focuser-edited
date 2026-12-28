@@ -35,6 +35,9 @@ pub(super) enum Request {
     ListRules {
         id: EntityId,
     },
+    ApplicationRules {
+        id: EntityId,
+    },
     AllowanceLists,
     Settings,
     SetStartup(bool),
@@ -405,6 +408,15 @@ pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
             drop(engine);
             reply(rules)
         }
+        Request::ApplicationRules { id } => {
+            let engine = state.engine.lock().map_err(|_| "engine lock poisoned")?;
+            let list = engine
+                .block_lists()
+                .iter()
+                .find(|l| l.id == id)
+                .ok_or("This block list no longer exists.")?;
+            reply(list.applications.clone())
+        }
         Request::AllowanceLists => {
             let engine = state.engine.lock().map_err(|_| "engine lock poisoned")?;
             let lists: Vec<(BlockList, bool)> = engine
@@ -600,6 +612,23 @@ mod tests {
         let snapshot: ListSnapshot = serde_json::from_value(snapshot).unwrap();
         assert_eq!(snapshot.selected, Some(second.id));
         assert!(snapshot.rules.is_none());
+        let app_rules: Vec<focuser_common::types::AppRule> = serde_json::from_value(
+            dispatch(&state, Request::ApplicationRules { id: second.id }).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(app_rules.len(), 1);
+        assert!(
+            matches!(&app_rules[0].match_type, focuser_common::types::AppMatchType::ExecutableName(name) if name == "second.exe")
+        );
+        assert!(
+            dispatch(
+                &state,
+                Request::ApplicationRules {
+                    id: focuser_common::types::new_id()
+                }
+            )
+            .is_err()
+        );
         let rules = dispatch(&state, Request::ListRules { id: second.id }).unwrap();
         let rules: ListRules = serde_json::from_value(rules).unwrap();
         assert_eq!(rules.websites.len(), 1_000);
