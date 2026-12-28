@@ -66,7 +66,7 @@ impl Applications {
                 })
             })
             .collect();
-        super::sync_rows(&self.rows, rows);
+        super::sync_rows(&self.rows, rows, |a, b| a.id == b.id);
         view.set_application_rows(self.rows.clone().into());
         self.visible_discovery = self
             .discovered
