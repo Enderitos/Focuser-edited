@@ -124,6 +124,7 @@ export component HoldAction inherits Rectangle {
             source: root.icon;
             width: Theme.icon-size;
             height: Theme.icon-size;
+            y: (parent.height - self.height) / 2;
             colorize: root.enabled ? Theme.error : Theme.disabled-ink;
         }
         if root.label != "": Copy {
@@ -194,6 +195,7 @@ export component EmptyState inherits VerticalLayout {
 
 export component ActionButton inherits Rectangle {
     in property <string> label;
+    in property <length> content-inset: 12px;
     in property <string> hint: label;
     in property <image> icon;
     in property <color> icon-color: enabled ? (primary ? Theme.accent-foreground : Theme.ink) : Theme.disabled-ink;
@@ -235,8 +237,8 @@ export component ActionButton inherits Rectangle {
         clicked => { keys.focus(); root.clicked(); }
     }
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
+        padding-left: root.content-inset;
+        padding-right: root.content-inset;
         spacing: 7px;
         alignment: center;
         if root.icon != @image-url(""): Image {
@@ -330,6 +332,7 @@ export component SegmentedTabs inherits GlassSurface {
         padding: 3px;
         for label[index] in root.labels: ActionButton {
             width: root.cell-width;
+            content-inset: 5px;
             control-height: root.height - 6px;
             label: label;
             hint: root.current-index == index ? label + ", selected" : label;

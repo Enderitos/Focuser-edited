@@ -851,7 +851,7 @@ export component WebsitesWindow inherits Window {
                         }
                         SegmentedTabs {
                             labels: ["Blocked (" + root.blocked-count + ")", "Exceptions (" + root.exception-count + ")", "Bulk import"];
-                            tab-width: 112px;
+                            tab-width: 120px;
                             current-index: root.tab;
                             enabled: root.selected >= 0;
                             chosen(index) => { root.switch-tab(index); }
@@ -1062,6 +1062,7 @@ export component WebsitesWindow inherits Window {
     }
     celebration := Confetti {
         x: parent.width * 0.32;
+        y: 0px;
         width: 60%;
         height: 150px;
         available: Theme.visuals-visible && !Theme.reduced-motion && !root.minimized && root.page == 1;
