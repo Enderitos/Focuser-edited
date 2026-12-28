@@ -26,10 +26,18 @@ Import catch-all confirmation and Mindful Unlock challenges are retained. Ordina
 
 ## Validation
 
-- Local Slint compilation: `cargo check --offline --manifest-path /workspace/.focuser-slint-snapshot/Cargo.toml`.
-- Local offscreen hold interaction test: pointer and keyboard completion, early release, departure, focus loss, and single execution.
-- Windows CI: `.github/workflows/windows-stage-7a.yml` runs Slint and classic native tests without packaging or installing binaries. Record the run links and results after the branch push.
-- The hosted Windows checks cannot replace live interactive tests for keyboard focus, window switching, narrow layouts or screen readers. Stage 8 retains the deferred sleep/hibernate/clock, crash recovery, and battery startup tests.
+- Local checks passed for Slint compilation, the offscreen pointer and keyboard hold regression, and 105 shared command tests. The follow-up passed locked Cargo metadata, formatting for the changed Rust file, and Git whitespace checks.
+- [Original Windows run](https://github.com/Enderitos/Focuser-edited/actions/runs/52161615353) at `e245925`: classic native passed. Slint stopped at compilation with E0433 because both navigation tests used `tempfile` without a direct test dependency. No Slint assertions ran.
+- The follow-up uses the existing locked `tempfile` version as a Windows dev dependency and gives the window lifecycle test a private saved-page file initialized to Websites. This preserves the original rule refresh and window lifecycle assertions while keeping Dashboard as the production fallback.
+- [Windows rerun](https://github.com/Enderitos/Focuser-edited/actions/runs/52221662082) at `d22a4dc` passed both jobs. The native Slint harness reported 157 passed, 6 ignored and 1 filtered out by the existing tray test exclusion. Shared command authorization passed all 106 Windows tests. Classic native passed its platform and installer guard tests.
+- Live Windows checks still cover keyboard focus, window switching, resizing, screen readers and navigation across a Windows restart. Stage 8 retains sleep, hibernate, clock changes, crash recovery and battery startup.
+
+## Changed files and runtime cost
+
+- Slint layouts and interactions: `allowances.slint`, `dashboard.slint`, `modal.slint`, `schedule.slint`, `settings.slint`, `theme.slint` and `websites.slint`.
+- Native UI and tests: `slint_pages.rs`, `slint_websites.rs` and `slint_navigation.rs`.
+- Verification: `windows-stage-7a.yml`, `crates/focuser-ui/Cargo.toml` and `Cargo.lock`.
+- Navigation reads a small local file on window creation and writes on main page changes. Hold timers run only during an active hold. The test dependency adds no runtime dependency.
 
 ## Scope
 
