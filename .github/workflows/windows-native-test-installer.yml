@@ -44,16 +44,17 @@ jobs:
           }
 
           $watchdog = $env:GITHUB_REF -cin @(
-            'refs/heads/codex/stage-6d-personal-packaging',
-            'refs/heads/codex/stage-6e-packaging-hardening'
+            'refs/heads/codex/stage-7c-personal-packaging',
+            'refs/heads/codex/stage-6e-packaging-hardening',
+            'refs/heads/codex/stage-7c-installer'
           )
           if ($watchdog) {
             if ($env:GITHUB_REPOSITORY -cne 'Enderitos/Focuser-edited' -or
                 $env:NATIVE_VARIANT -cne 'native-slint' -or
-                $env:SOURCE_SHA -cne 'c44c89024165982b3bdb7cbeee0fa587bce6d55b') {
+                $env:SOURCE_SHA -cne 'bab536ea874cea632512fa9a38f31ead39f528a7') {
               throw 'Watchdog packaging is approved only for the reviewed Slint source in Enderitos/Focuser-edited'
             }
-            $env:SOURCE_BRANCH = 'codex/stage-6d-personal-packaging'
+            $env:SOURCE_BRANCH = 'codex/stage-7c-personal-packaging'
             "SOURCE_BRANCH=$env:SOURCE_BRANCH" >> $env:GITHUB_ENV
           }
 
@@ -111,8 +112,8 @@ jobs:
               'Test safe application data deletion',
               'Test preservation of unrelated hosts entries'
             )
-            $previewRunId = 52122080237
-            $trayRunId = 52117041189
+            $previewRunId = 52266983550
+            $trayRunId = 52267126212
           }
           if ($env:PREVIEW_BUILD -eq 'true') {
             $requiredPreview = @(
@@ -123,17 +124,18 @@ jobs:
               'Check scheduled Slint runtime validation and report hosted shell limits',
               'Test payload rejection paths', 'Stage the release binaries and manifest', 'Upload the validated Slint payload'
             )
-            $preview = Find-ValidatedRun 'windows-stage-6d-payload.yml' 'preview' $requiredPreview 'c34c571d6d4ca63f54e61f6df1b1ed5529eb9678' $previewRunId
-            if (-not $preview) { throw "No successful windows-slint-preview.yml validation for $env:SOURCE_SHA on $env:SOURCE_BRANCH" }
+            $preview = Find-ValidatedRun 'windows-stage-6d-payload.yml' 'preview' $requiredPreview '0cabfda337965efa96cec8c95703a961de09505a' $previewRunId
+            if (-not $preview -or $preview.run_attempt -ne 1) { throw "Missing the pinned Stage 7C payload validation attempt." }
             $signedSteps = @('Attest immutable Slint payload', 'Verify published payload through the installer download path')
-            $signed = Find-ValidatedRun 'windows-stage-6d-payload.yml' 'provenance' $signedSteps 'c34c571d6d4ca63f54e61f6df1b1ed5529eb9678' $preview.id
-            if (-not $signed -or $signed.run_attempt -ne $preview.run_attempt) { throw 'Missing validated Slint provenance for this attempt' }
+            $signed = Find-ValidatedRun 'windows-stage-6d-payload.yml' 'provenance' $signedSteps '0cabfda337965efa96cec8c95703a961de09505a' $preview.id
+            if (-not $signed -or $signed.run_attempt -ne 1 -or $signed.run_attempt -ne $preview.run_attempt) { throw 'Missing validated Slint provenance for this attempt' }
             "PREVIEW_ATTEMPT=$($preview.run_attempt)" >> $env:GITHUB_ENV
             "PREVIEW_CI=$($preview.id)" >> $env:GITHUB_ENV
           }
 
-          if ($watchdog) { $env:SOURCE_BRANCH = 'codex/stage-6d-scheduling-startup' }
-          $tray = Find-ValidatedRun 'windows-native-tray.yml' $trayJob $traySteps $env:SOURCE_SHA $trayRunId
+          if ($watchdog) { $env:SOURCE_BRANCH = 'codex/stage-7c-native-check' }
+          $traySource = if ($watchdog) { 'c31581703d70227c33a1a339ca59fe8e017ba206' } else { $env:SOURCE_SHA }
+          $tray = Find-ValidatedRun 'windows-native-tray.yml' $trayJob $traySteps $traySource $trayRunId
           if ($tray) {
             if ($watchdog) {
               $trayCompileSteps = @(
@@ -143,13 +145,13 @@ jobs:
                 'Run native Win32 regressions',
                 'Test shared Mindful Unlock protection'
               )
-              $trayCompile = Find-ValidatedRun 'windows-native-tray.yml' 'compile' $trayCompileSteps $env:SOURCE_SHA $trayRunId
-              if (-not $trayCompile) { throw "Missing native-tray compile and protection validation for $env:SOURCE_SHA" }
-              Write-Output 'Approved for personal Windows validation only. Exact-source strict scheduled Slint runtime passed on AC power with Defender enabled (test run 52118661872, attempt 1, artifact 17980017124).'
+              $trayCompile = Find-ValidatedRun 'windows-native-tray.yml' 'compile' $trayCompileSteps 'c31581703d70227c33a1a339ca59fe8e017ba206' $trayRunId
+              if (-not $trayCompile -or $trayCompile.run_attempt -ne 1 -or $tray.run_attempt -ne 1) { throw "Missing pinned native-tray compile and protection validation attempt for $env:SOURCE_SHA" }
+              Write-Output 'Approved for personal Windows validation only. Exact-source strict scheduled Slint runtime passed on AC power with Defender enabled (test run 52227553052, attempt 1, artifact 18022468619).'
               "UNINSTALL_CI=$($tray.id)" >> $env:GITHUB_ENV
-              "SOURCE_BRANCH=codex/stage-6d-personal-packaging" >> $env:GITHUB_ENV
+              "SOURCE_BRANCH=codex/stage-7c-personal-packaging" >> $env:GITHUB_ENV
               "PAYLOAD_WORKFLOW=.github/workflows/windows-stage-6d-payload.yml" >> $env:GITHUB_ENV
-              "PAYLOAD_WORKFLOW_SHA=c34c571d6d4ca63f54e61f6df1b1ed5529eb9678" >> $env:GITHUB_ENV
+              "PAYLOAD_WORKFLOW_SHA=0cabfda337965efa96cec8c95703a961de09505a" >> $env:GITHUB_ENV
               "STRICT_PERSONAL_INVENTORY=true" >> $env:GITHUB_ENV
             } else {
               "ORDINARY_CI=$($tray.id)" >> $env:GITHUB_ENV
