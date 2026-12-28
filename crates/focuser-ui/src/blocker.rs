@@ -782,7 +782,15 @@ fn replace_section(content: &str, domains: &[String]) -> String {
         }
     }
 
-    if !domains.is_empty() {
+    let mut domains = domains.iter().filter(|domain| {
+        // Rules can come from older databases, imports and the extension API.
+        // Only write single hostname tokens to the system hosts file.
+        !domain.is_empty()
+            && domain
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+    });
+    if let Some(first) = domains.next() {
         if !result.ends_with('\n') {
             result.push('\n');
         }
@@ -790,7 +798,7 @@ fn replace_section(content: &str, domains: &[String]) -> String {
         result.push('\n');
         result.push_str(HOSTS_NOTE);
         result.push('\n');
-        for domain in domains {
+        for domain in std::iter::once(first).chain(domains) {
             result.push_str(&format!("127.0.0.1 {domain}\n"));
             result.push_str(&format!("::1 {domain}\n"));
         }
@@ -954,6 +962,27 @@ mod tests {
             "writing it again changes nothing"
         );
         assert_eq!(replace_section(&blocked, &[]), original);
+    }
+
+    #[test]
+    fn hosts_output_skips_values_that_are_not_single_hostname_tokens() {
+        let original = "127.0.0.1 localhost\n";
+        let invalid = [
+            "",
+            "two names.test",
+            "broken\nname.test",
+            "control\0.test",
+            "# comment",
+        ]
+        .map(str::to_owned);
+        assert_eq!(replace_section(original, &invalid), original);
+        let valid = "xn--bcher-kva.example".to_owned();
+        let mut mixed = invalid.to_vec();
+        mixed.push(valid.clone());
+        assert_eq!(
+            replace_section(original, &mixed),
+            replace_section(original, &[valid])
+        );
     }
 
     #[test]

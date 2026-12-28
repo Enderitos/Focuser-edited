@@ -1111,7 +1111,7 @@ mod tests {
         let body = r#"{"domain":"example.test","tracking_key":"example.test"}"#;
         write!(
             blocked,
-            "POST /api/blocked HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}",
+            "POST /api/blocked HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         )
         .unwrap();
@@ -1123,11 +1123,11 @@ mod tests {
         for (request, is_get) in [
             ("GET /api/show HTTP/1.0\r\n\r\n", true),
             (
-                "POST /api/show HTTP/1.1\r\nOrigin: chrome-extension://official\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+                "POST /api/show HTTP/1.1\r\nOrigin: chrome-extension://jpnhbpbcmagoonmaleppldmcnaibkbmj\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
                 false,
             ),
             (
-                "POST /api/show HTTP/1.1\r\nOrigin: moz-extension://official\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+                "POST /api/show HTTP/1.1\r\nOrigin: moz-extension://12345678-1234-4321-1234-123456789abc\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
                 false,
             ),
         ] {

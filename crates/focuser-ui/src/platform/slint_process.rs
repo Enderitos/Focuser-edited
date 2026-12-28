@@ -1105,6 +1105,7 @@ mod tests {
     fn assert_official_rules(address: SocketAddr) {
         assert_eq!(crate::api::API_PORT, 17549);
         for origin in [
+            "chrome-extension://jpnhbpbcmagoonmaleppldmcnaibkbmj",
             "chrome-extension://kdkmjbjegdcjdlbciifigfkifookbppg",
             "moz-extension://12345678-1234-4321-1234-123456789abc",
         ] {
@@ -1115,7 +1116,7 @@ mod tests {
             stream.read_to_string(&mut response).unwrap();
             let (headers, body) = response.split_once("\r\n\r\n").unwrap();
             assert!(headers.starts_with("HTTP/1.1 200"));
-            assert!(headers.contains("Access-Control-Allow-Origin: *"));
+            assert!(headers.contains(&format!("Access-Control-Allow-Origin: {origin}")));
             let rules: ExtensionRuleSet = serde_json::from_str(body).unwrap();
             assert!(
                 rules

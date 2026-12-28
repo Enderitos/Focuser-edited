@@ -269,9 +269,7 @@ fn response_bytes_survive_interrupted_and_partial_writes() {
         }
     }
 
-    let cors = "Access-Control-Allow-Origin: *\r\n\
-        Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
-        Access-Control-Allow-Headers: Content-Type\r\nConnection: close\r\n\r\n";
+    let connection_close = "Connection: close\r\n\r\n";
     let etag = "ETag: \"test\"\r\nCache-Control: no-cache\r\n";
     let json = "Content-Type: application/json\r\n";
     let redirect = "Location: https://example.test/\r\n";
@@ -281,26 +279,28 @@ fn response_bytes_survive_interrupted_and_partial_writes() {
             etag,
             "{\"site\":\"café.example\"}",
             format!(
-                "HTTP/1.1 200 OK\r\n{etag}{json}Content-Length: 24\r\n{cors}{{\"site\":\"café.example\"}}"
+                "HTTP/1.1 200 OK\r\n{etag}{json}Content-Length: 24\r\n{connection_close}{{\"site\":\"café.example\"}}"
             ),
         ),
         (
             "304 Not Modified",
             etag,
             "",
-            format!("HTTP/1.1 304 Not Modified\r\n{etag}{cors}"),
+            format!("HTTP/1.1 304 Not Modified\r\n{etag}{connection_close}"),
         ),
         (
             "302 Found",
             redirect,
             "",
-            format!("HTTP/1.1 302 Found\r\n{redirect}{json}Content-Length: 0\r\n{cors}"),
+            format!(
+                "HTTP/1.1 302 Found\r\n{redirect}{json}Content-Length: 0\r\n{connection_close}"
+            ),
         ),
         (
             "204 No Content",
             "",
             "",
-            format!("HTTP/1.1 204 No Content\r\n{json}Content-Length: 0\r\n{cors}"),
+            format!("HTTP/1.1 204 No Content\r\n{json}Content-Length: 0\r\n{connection_close}"),
         ),
     ] {
         let mut writer = ShortWriter::default();

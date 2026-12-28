@@ -9,7 +9,9 @@ pub(super) struct RequestHead {
     pub(super) content_length: usize,
     pub(super) focuser_browser: Option<String>,
     pub(super) if_none_match: Option<String>,
+    pub(super) host: Option<String>,
     pub(super) origin: Option<String>,
+    pub(super) fetch_mode: Option<String>,
     pub(super) json_request: bool,
 }
 
@@ -43,8 +45,10 @@ pub(super) fn read_head(reader: &mut impl BufRead) -> Option<RequestHead> {
     let mut content_length = None;
     let mut focuser_browser = None;
     let mut if_none_match = None;
+    let mut host = None;
     let mut origin = None;
-    let mut json_request = false;
+    let mut fetch_mode = None;
+    let mut json_request = None;
     let mut header = String::new();
     loop {
         header.clear();
@@ -73,10 +77,26 @@ pub(super) fn read_head(reader: &mut impl BufRead) -> Option<RequestHead> {
             focuser_browser = Some(value.to_string());
         } else if name.eq_ignore_ascii_case("if-none-match") {
             if_none_match = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case("host") {
+            if host.replace(value.to_string()).is_some() {
+                return None;
+            }
         } else if name.eq_ignore_ascii_case("origin") {
-            origin = Some(value.to_string());
+            if origin.replace(value.to_string()).is_some() {
+                return None;
+            }
+        } else if name.eq_ignore_ascii_case("sec-fetch-mode") {
+            if fetch_mode.replace(value.to_string()).is_some() {
+                return None;
+            }
         } else if name.eq_ignore_ascii_case("content-type") {
-            json_request = value.eq_ignore_ascii_case("application/json");
+            let mime = value.split(';').next()?.trim();
+            if json_request
+                .replace(mime.eq_ignore_ascii_case("application/json"))
+                .is_some()
+            {
+                return None;
+            }
         }
     }
 
@@ -85,8 +105,10 @@ pub(super) fn read_head(reader: &mut impl BufRead) -> Option<RequestHead> {
         content_length: content_length.unwrap_or(0),
         focuser_browser,
         if_none_match,
+        host,
         origin,
-        json_request,
+        fetch_mode,
+        json_request: json_request.unwrap_or(false),
     })
 }
 
@@ -122,9 +144,6 @@ pub(super) fn write_response(
         "HTTP/1.1 {status}\r\n\
          {extra}\
          {content}\
-         Access-Control-Allow-Origin: *\r\n\
-         Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
-         Access-Control-Allow-Headers: Content-Type\r\n\
          Connection: close\r\n\
          \r\n"
     );

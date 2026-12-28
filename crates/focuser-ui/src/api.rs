@@ -426,13 +426,33 @@ fn handle_request(
     let Some(head) = http_wire::read_head(&mut reader) else {
         return;
     };
-    let Ok(body) = http_wire::read_body(&mut reader, head.content_length) else {
-        return;
-    };
+    let (method, path) = head.method_and_path();
+    let origin = head.origin.as_deref();
+    let legacy_navigation =
+        method == "GET" && (path == "/api/show" || path.starts_with("/api/extension-removed?"));
     if stream.set_write_timeout(Some(REQUEST_TIMEOUT)).is_err() {
         return;
     }
-    let (method, path) = head.method_and_path();
+    if origin.is_some_and(|origin| !extension_origin(origin))
+        || head.host.as_deref().is_some_and(|host| {
+            !stream
+                .local_addr()
+                .is_ok_and(|addr| loopback_host(host, addr.port()))
+        })
+        || head.fetch_mode.as_deref() == Some("no-cors")
+        || (!legacy_navigation && head.fetch_mode.as_deref() == Some("navigate"))
+    {
+        let _ = http_wire::write_response(
+            &mut stream,
+            "403 Forbidden",
+            "",
+            r#"{"error":"request origin not permitted"}"#,
+        );
+        return;
+    }
+    let Ok(body) = http_wire::read_body(&mut reader, head.content_length) else {
+        return;
+    };
     let rules_poll = method == "GET" && path == "/api/rules";
     let browser = if rules_poll {
         head.focuser_browser.as_deref().and_then(browser_type_named)
@@ -442,11 +462,7 @@ fn handle_request(
 
     // Keep legacy show requests working. Only the extensions' JSON POST
     // can offer a suggestion. Ordinary webpages cannot trigger that offer.
-    if method == "POST"
-        && path == "/api/show"
-        && head.json_request
-        && extension_origin(head.origin.as_deref())
-    {
+    if method == "POST" && path == "/api/show" && head.json_request {
         state.request_website_override_offer();
     }
     let mut extra = String::new();
@@ -466,6 +482,8 @@ fn handle_request(
         } else {
             ("200 OK", rules.body.as_str())
         }
+    } else if method == "POST" && path != "/api/show" && !head.json_request {
+        ("415 Unsupported Media Type", r#"{"error":"expected JSON"}"#)
     } else {
         let status;
         (status, other) = route(method, path, &body, state);
@@ -476,6 +494,20 @@ fn handle_request(
             (status, other.as_str())
         }
     };
+    if let Some(origin) = origin {
+        use std::fmt::Write;
+
+        let _ = write!(
+            extra,
+            "Access-Control-Allow-Origin: {origin}\r\nVary: Origin\r\n"
+        );
+        if method == "OPTIONS" {
+            extra.push_str(
+                "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
+                 Access-Control-Allow-Headers: Content-Type, X-Focuser-Browser, If-None-Match\r\n",
+            );
+        }
+    }
     if http_wire::write_response(&mut stream, status, &extra, response_body).is_ok()
         && let Some(browser) = browser
     {
@@ -483,10 +515,22 @@ fn handle_request(
     }
 }
 
-fn extension_origin(origin: Option<&str>) -> bool {
-    origin.is_none_or(|origin| {
-        origin.starts_with("chrome-extension://") || origin.starts_with("moz-extension://")
-    })
+fn loopback_host(host: &str, port: u16) -> bool {
+    let (name, explicit_port) = host.split_once(':').unwrap_or((host, ""));
+    (name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost"))
+        && (explicit_port.parse::<u16>() == Ok(port) || name == host)
+}
+
+fn extension_origin(origin: &str) -> bool {
+    // Chromium's store ID and the existing native messaging registration ID
+    // are stable. Firefox sends a per-installation UUID as its origin.
+    matches!(
+        origin,
+        "chrome-extension://jpnhbpbcmagoonmaleppldmcnaibkbmj"
+            | "chrome-extension://kdkmjbjegdcjdlbciifigfkifookbppg"
+    ) || origin
+        .strip_prefix("moz-extension://")
+        .is_some_and(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok())
 }
 
 /// A tag for a response body. The same body always gets the same tag.
@@ -525,12 +569,12 @@ fn route(method: &str, path: &str, body: &str, state: &AppState) -> (&'static st
             request_show();
             ("200 OK", r#"{"ok":true}"#.into())
         }
-        _ if path.starts_with("/api/site-status?") => {
+        ("GET", _) if path.starts_with("/api/site-status?") => {
             api_site_status(path.split_once('?').map(|(_, q)| q).unwrap_or(""), state)
         }
-        _ if path.starts_with("/api/check?") => api_check_domain(path, state),
-        _ if path.starts_with("/api/blocked-count?") => api_blocked_count(path, state),
-        _ if path.starts_with("/api/heartbeat?") => {
+        ("GET", _) if path.starts_with("/api/check?") => api_check_domain(path, state),
+        ("GET", _) if path.starts_with("/api/blocked-count?") => api_blocked_count(path, state),
+        ("GET", _) if path.starts_with("/api/heartbeat?") => {
             // Dedicated heartbeat endpoint — browser identified via URL, not headers
             let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
             let browser = query_param(query, "browser").unwrap_or("");
@@ -541,7 +585,7 @@ fn route(method: &str, path: &str, body: &str, state: &AppState) -> (&'static st
             }
             ("200 OK", r#"{"ok":true}"#.into())
         }
-        _ if path.starts_with("/api/extension-removed?") => {
+        ("GET", _) if path.starts_with("/api/extension-removed?") => {
             let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
             let browser = query_param(query, "browser").unwrap_or("");
             forget_removed_extension(browser, query_param(query, "profile").unwrap_or(""));
@@ -1072,6 +1116,12 @@ fn api_allowance_tick(body: &str, state: &AppState) -> (&'static str, String) {
             return ("400 Bad Request", format!(r#"{{"error":"{e}"}}"#));
         }
     };
+    if tick.hostname.is_none() || tick.app_exe.is_some() {
+        return (
+            "400 Bad Request",
+            r#"{"error":"expected a website allowance tick"}"#.into(),
+        );
+    }
     let eng = match state.engine.lock() {
         Ok(e) => e,
         Err(_) => return ("500 Internal Server Error", r#"{"error":"lock"}"#.into()),
@@ -1314,6 +1364,65 @@ mod tests {
     }
 
     #[test]
+    fn browser_requests_require_a_loopback_host_and_permitted_origin() {
+        let addr = start(ctx_with_extension(|_| {}));
+        for (host, headers) in [
+            ("example.test", ""),
+            (&addr, "Origin: https://example.test\r\n"),
+            (&addr, "Sec-Fetch-Mode: no-cors\r\n"),
+        ] {
+            let response = request_wire(&addr, "GET", "/api/rules", host, headers, "");
+            assert!(response.starts_with("HTTP/1.1 403"));
+            assert_eq!(header_value(&response, "access-control-allow-origin"), None);
+        }
+
+        for origin in [
+            "chrome-extension://jpnhbpbcmagoonmaleppldmcnaibkbmj",
+            "moz-extension://12345678-1234-4321-1234-123456789abc",
+        ] {
+            let headers = format!("Origin: {origin}\r\nSec-Fetch-Mode: cors\r\n");
+            let response = request_wire(&addr, "GET", "/api/rules", &addr, &headers, "");
+            assert!(response.starts_with("HTTP/1.1 200"));
+            assert_eq!(
+                header_value(&response, "access-control-allow-origin").as_deref(),
+                Some(origin)
+            );
+            let response = request_wire(&addr, "OPTIONS", "/api/rules", &addr, &headers, "");
+            assert!(response.starts_with("HTTP/1.1 204"));
+            assert!(
+                header_value(&response, "access-control-allow-headers")
+                    .unwrap()
+                    .contains("X-Focuser-Browser")
+            );
+        }
+    }
+
+    #[test]
+    fn only_json_website_usage_is_accepted_from_the_extension() {
+        let addr = start(ctx_with_extension(|_| {}));
+        let path = "/api/allowance-tick";
+        let response = request_wire(
+            &addr,
+            "POST",
+            path,
+            &addr,
+            "Content-Type: text/plain\r\n",
+            "{}",
+        );
+        assert!(response.starts_with("HTTP/1.1 415"));
+        let response = request_wire(
+            &addr,
+            "POST",
+            path,
+            &addr,
+            "Content-Type: application/json\r\n",
+            r#"{"hostname":null,"app_exe":"fixture.exe","active":true,"source":"fixture"}"#,
+        );
+        assert!(response.starts_with("HTTP/1.1 400"));
+        assert!(response.contains("expected a website allowance tick"));
+    }
+
+    #[test]
     fn official_extension_show_offers_recent_site_and_fetches_scoped_grant() {
         use focuser_common::extension::ExtensionRuleSet;
         use focuser_common::types::IntentionalOverride;
@@ -1331,7 +1440,11 @@ mod tests {
         let addr = start(Arc::clone(&state));
         request(&addr, "GET", "/api/show", None);
         assert!(state.take_website_override_offer().unwrap().is_none());
-        for origin in ["chrome-extension://official", "moz-extension://official"] {
+        let origins = [
+            "chrome-extension://jpnhbpbcmagoonmaleppldmcnaibkbmj",
+            "moz-extension://12345678-1234-4321-1234-123456789abc",
+        ];
+        for origin in origins {
             request_from_origin(&addr, "POST", "/api/show", Some("{}"), Some(origin));
             assert_eq!(state.take_website_override_offer().unwrap(), Some(vec![]));
         }
@@ -1350,7 +1463,7 @@ mod tests {
             Some("https://example.com"),
         );
         assert!(state.take_website_override_offer().unwrap().is_none());
-        for origin in ["chrome-extension://official", "moz-extension://official"] {
+        for origin in origins {
             let reply = request_from_origin(&addr, "POST", "/api/show", Some("{}"), Some(origin));
             assert_eq!(reply, r#"{"ok":true}"#);
             assert_eq!(
@@ -2037,9 +2150,22 @@ mod tests {
 
     /// [`raw_request`] with extra header lines, each ending in `\r\n`.
     fn raw_request_with(addr: &str, path: &str, headers: &str) -> String {
+        request_wire(addr, "GET", path, addr, headers, "")
+    }
+
+    fn request_wire(
+        addr: &str,
+        method: &str,
+        path: &str,
+        host: &str,
+        headers: &str,
+        body: &str,
+    ) -> String {
         let mut stream = std::net::TcpStream::connect(addr).unwrap();
-        let request =
-            format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n{headers}Connection: close\r\n\r\n");
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
         stream.write_all(request.as_bytes()).unwrap();
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
