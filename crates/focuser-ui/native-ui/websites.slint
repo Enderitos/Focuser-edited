@@ -6,7 +6,7 @@ export { SettingsValues, SettingsBrowser }
 import { DashboardPage, DashboardStat, DashboardRank, ChartDay, ChartLine } from "dashboard.slint";
 export { DashboardStat, DashboardRank, ChartDay, ChartLine }
 
-import { Theme, Card, Copy, ActionButton, HoldAction, Toggle, TabButton, EmptyState, Button, ComboBox, LineEdit } from "theme.slint";
+import { Theme, Card, Copy, ActionButton, HoldAction, Toggle, GlassSurface, SelectionPill, SegmentedTabs, Confetti, EmptyState, ComboBox, LineEdit } from "theme.slint";
 export { Theme }
 import { MindfulUnlock } from "mindful.slint";
 import { TimedProtection } from "protection.slint";
@@ -29,9 +29,9 @@ component NavItem inherits Rectangle {
     forward-focus: navigation-keys;
     height: 47px;
     border-radius: 8px;
-    background: selected ? #28203d : nav-pointer.has-hover ? #211d2b : transparent;
+    background: nav-pointer.has-hover ? Theme.hover : transparent;
     border-width: navigation-keys.has-focus ? 1px : 0px;
-    border-color: Theme.violet;
+    border-color: Theme.accent-text;
     accessible-role: button;
     accessible-label: label;
     accessible-action-default => { root.navigate(); }
@@ -48,14 +48,6 @@ component NavItem inherits Rectangle {
         mouse-cursor: MouseCursor.pointer;
         clicked => { navigation-keys.focus(); root.navigate(); }
     }
-    if selected: Rectangle {
-        x: 0;
-        y: (parent.height - self.height) / 2;
-        width: 3px;
-        height: 20px;
-        background: Theme.violet;
-        border-radius: 2px;
-    }
     HorizontalLayout {
         padding-left: 13px;
         padding-right: 8px;
@@ -63,7 +55,7 @@ component NavItem inherits Rectangle {
         VerticalLayout {
             width: 20px;
             alignment: center;
-            Image { source: icon; width: Theme.icon-size; height: Theme.icon-size; colorize: selected ? #a78bfa : Theme.muted; }
+            Image { source: icon; width: Theme.icon-size; height: Theme.icon-size; colorize: selected ? Theme.accent-text : Theme.muted; }
         }
         Copy { text: label; color: selected ? Theme.ink : Theme.muted; vertical-alignment: center; }
     }
@@ -92,7 +84,7 @@ component RuleCard inherits Card {
             background: rule.tint;
             Copy {
                 text: rule.mark;
-                font-weight: 600;
+                font-weight: Theme.heading-weight;
                 horizontal-alignment: center;
                 vertical-alignment: center;
                 accessible-role: none;
@@ -102,7 +94,7 @@ component RuleCard inherits Card {
         VerticalLayout {
             alignment: center;
             Rectangle {
-                background: #28203d;
+                background: Theme.accent-surface;
                 border-radius: 8px;
                 HorizontalLayout {
                     padding-left: 8px;
@@ -111,7 +103,7 @@ component RuleCard inherits Card {
                     padding-bottom: 3px;
                     Copy {
                         text: rule.kind + (rule.paused ? " · Paused" : "");
-                        color: #c4b5fd;
+                        color: Theme.accent-text;
                         font-size: Theme.secondary-size;
                     }
                 }
@@ -183,7 +175,7 @@ component ListCard inherits Card {
                 }
                 if title-button.hovered || title-button.focused: Copy {
                     text: "✎";
-                    color: Theme.violet;
+                    color: Theme.accent-text;
                     vertical-alignment: center;
                 }
                 Rectangle { horizontal-stretch: 1; }
@@ -216,7 +208,7 @@ component ListCard inherits Card {
             }
             if root.editing && root.rename-notice != "": Copy {
                 text: root.rename-notice;
-                color: #fbbf24;
+                color: Theme.warning;
                 wrap: word-wrap;
             }
             Copy {
@@ -227,7 +219,7 @@ component ListCard inherits Card {
             Copy {
                 text: (root.item.active ? "Active" : root.item.enabled ? "Enabled · inactive now" : "Disabled")
                     + (root.item.protection == "" ? "" : " · " + root.item.protection);
-                color: root.item.restricted ? #fbbf24 : root.item.active ? #34d399 : Theme.muted;
+                color: root.item.restricted ? Theme.warning : root.item.active ? Theme.success : Theme.muted;
                 font-size: Theme.secondary-size;
                 overflow: elide;
             }
@@ -250,7 +242,7 @@ component ListCard inherits Card {
         }
         if !root.editing && !root.item.temporary: ListIconButton {
             icon: root.item.protected ? @image-url("lock.svg") : @image-url("lock-open.svg");
-            icon-color: root.item.protected ? Theme.violet : Theme.muted;
+            icon-color: root.item.protected ? Theme.accent-text : Theme.muted;
             hint: root.item.lock-action + " · " + root.item.title;
             enabled: root.item.can-change-lock;
             clicked => { root.protection(); }
@@ -293,7 +285,7 @@ component ListCard inherits Card {
             }
             if root.item.override_locked: Image {
                 source: @image-url("lock.svg");
-                colorize: #fbbf24;
+                colorize: Theme.warning;
                 width: Theme.icon-size; height: Theme.icon-size;
             }
             Rectangle { horizontal-stretch: 1; }
@@ -629,9 +621,16 @@ export component WebsitesWindow inherits Window {
         y: 0;
         width: root.width;
         height: root.height;
-        Rectangle {
+        GlassSurface {
             width: clamp(root.width * 0.19, 164px, 224px);
-            background: Theme.desktop-acrylic ? #181123c4 : Theme.sidebar;
+            border-radius: 0px;
+            SelectionPill {
+                index: root.page == 3 ? 0 : root.page == 1 ? 1 : root.page == 0 ? 2 : root.page == 2 ? 3 : 4;
+                x: 14px;
+                y: 79px + self.position * 50px;
+                width: parent.width - 28px;
+                height: 47px;
+            }
             VerticalLayout {
                 padding: 14px;
                 spacing: 3px;
@@ -640,7 +639,7 @@ export component WebsitesWindow inherits Window {
                     spacing: 10px;
                     height: 62px;
                     Image { source: @image-url("../frontend/public/icon.png"); width: 37px; height: 37px; }
-                    Copy { text: "Focuser"; font-size: 19px; font-weight: 600; vertical-alignment: center; }
+                    Copy { text: "Focuser"; font-size: 19px; font-weight: Theme.heading-weight; vertical-alignment: center; }
                 }
                 NavItem {
                     label: "Dashboard";
@@ -686,8 +685,8 @@ export component WebsitesWindow inherits Window {
         Rectangle {
             horizontal-stretch: 1;
             background: Theme.desktop-acrylic
-                ? @linear-gradient(135deg, #1d1431b8 0%, #0b0b11a6 38%, #0d1218b0 100%)
-                : @linear-gradient(135deg, #171326 0%, Theme.canvas 38%, #0d1218 100%);
+                ? @linear-gradient(135deg, #182032d8 0%, #0b0b11a6 38%, #0d1218b0 100%)
+                : @linear-gradient(135deg, #181f2c 0%, Theme.canvas 38%, #0d1218 100%);
             if root.page == 2: SchedulePage {
                 lists: root.lists;
                 selected: root.selected;
@@ -807,7 +806,7 @@ export component WebsitesWindow inherits Window {
                     VerticalLayout {
                         horizontal-stretch: 1;
                         spacing: 5px;
-                        Copy { text: root.page == 0 ? "Websites" : "Block Lists"; font-size: Theme.page-title-size; font-weight: 600; }
+                        Copy { text: root.page == 0 ? "Websites" : "Block Lists"; font-size: Theme.page-title-size; font-weight: Theme.heading-weight; }
                         Copy {
                             text: root.page == 0 ? "Manage website rules and exceptions." : "Group the sites and apps you want blocked together.";
                             color: Theme.muted;
@@ -823,13 +822,13 @@ export component WebsitesWindow inherits Window {
                 if root.page != 1 && root.warning != "": Card {
                     VerticalLayout {
                         padding: 10px;
-                        Copy { text: root.warning; color: #fbbf24; wrap: word-wrap; }
+                        Copy { text: root.warning; color: Theme.warning; wrap: word-wrap; }
                     }
                 }
                 if root.status != "": Copy {
                     text: root.status;
                     accessible-live-region: polite;
-                    color: root.failed ? #f87171 : #34d399;
+                    color: root.failed ? #f87171 : Theme.success;
                     wrap: word-wrap;
                 }
                 if root.page == 0: VerticalLayout {
@@ -850,9 +849,13 @@ export component WebsitesWindow inherits Window {
                             accessible-label: "Block list";
                             selected => { root.select-list(self.current-index); }
                         }
-                        TabButton { enabled: root.selected >= 0; label: "Blocked (" + root.blocked-count + ")"; selected: root.tab == 0; clicked => { root.switch-tab(0); } }
-                        TabButton { enabled: root.selected >= 0; label: "Exceptions (" + root.exception-count + ")"; selected: root.tab == 1; clicked => { root.switch-tab(1); } }
-                        TabButton { enabled: root.selected >= 0; label: "Bulk import"; selected: root.tab == 2; clicked => { root.switch-tab(2); } }
+                        SegmentedTabs {
+                            labels: ["Blocked (" + root.blocked-count + ")", "Exceptions (" + root.exception-count + ")", "Bulk import"];
+                            tab-width: 112px;
+                            current-index: root.tab;
+                            enabled: root.selected >= 0;
+                            chosen(index) => { root.switch-tab(index); }
+                        }
                         Rectangle { horizontal-stretch: 1; }
                     }
                     if root.selected < 0: EmptyState {
@@ -909,7 +912,7 @@ export component WebsitesWindow inherits Window {
                                         model: root.starters;
                                         current-index <=> root.starter;
                                     }
-                                    Button { text: "Import"; enabled: root.starters.length > 0; clicked => { root.import-starter(root.starter); } }
+                                    ActionButton { label: "Import"; outlined: true; enabled: root.starters.length > 0; clicked => { root.import-starter(root.starter); } }
                                     Rectangle { horizontal-stretch: 1; }
                                 }
                                 if root.tab == 0 && root.starter >= 0 && root.starter < root.starter-descriptions.length: Copy {
@@ -986,8 +989,11 @@ export component WebsitesWindow inherits Window {
                     HorizontalLayout {
                         height: Theme.control-height;
                         spacing: 8px;
-                        TabButton { label: "Lists"; selected: root.block-lists-tab == 0; clicked => { root.block-lists-tab = 0; } }
-                        TabButton { label: "Allowances"; selected: root.block-lists-tab == 1; clicked => { root.block-lists-tab = 1; } }
+                        SegmentedTabs {
+                            labels: ["Lists", "Allowances"];
+                            current-index: root.block-lists-tab;
+                            chosen(index) => { root.block-lists-tab = index; }
+                        }
                         Rectangle { horizontal-stretch: 1; }
                         if root.block-lists-tab == 0 && root.block-lists.length > 0: AccentButton {
                             label: "Create block list";
@@ -997,7 +1003,7 @@ export component WebsitesWindow inherits Window {
                     if root.block-lists-tab == 0: VerticalLayout {
                         vertical-stretch: 1;
                         spacing: 8px;
-                        if root.warning != "": Copy { text: root.warning; color: #fbbf24; wrap: word-wrap; }
+                        if root.warning != "": Copy { text: root.warning; color: Theme.warning; wrap: word-wrap; }
                         if root.block-lists.length == 0: EmptyState {
                             heading: "No block lists yet";
                             description: "Create a block list to group the sites and apps you want blocked together.";
@@ -1054,6 +1060,16 @@ export component WebsitesWindow inherits Window {
             }
         }
     }
+    celebration := Confetti {
+        x: parent.width * 0.32;
+        width: 60%;
+        height: 150px;
+        available: Theme.visuals-visible && !Theme.reduced-motion && !root.minimized && root.page == 1;
+    }
+    out property <bool> celebration-running: celebration.running;
+    public function celebrate-enable() { celebration.celebrate(); }
+    public function stop-celebration() { celebration.stop(); }
+
     action-modal := Modal {
         width: root.width;
         height: root.height;
@@ -1066,11 +1082,11 @@ export component WebsitesWindow inherits Window {
                 VerticalLayout {
                     alignment: center;
                     Image {
-                        width: 18px; height: 18px; colorize: root.protection-allowance ? Theme.violet : #fbbf24;
+                        width: 18px; height: 18px; colorize: root.protection-allowance ? Theme.accent-text : Theme.warning;
                         source: root.protection-dialog == 1 ? @image-url("lock.svg") : @image-url("lock-open.svg");
                     }
                 }
-                Copy { text: root.protection-title; font-size: Theme.section-title-size; font-weight: 600; wrap: word-wrap; }
+                Copy { text: root.protection-title; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; wrap: word-wrap; }
             }
             if root.protection-dialog == 1: TimedProtection {
                 list-guards: !root.protection-allowance;
@@ -1103,7 +1119,7 @@ export component WebsitesWindow inherits Window {
                 cancel => { root.close-protection(); }
             }
             if root.protection-notice != "": Copy {
-                text: root.protection-notice; color: #fbbf24; wrap: word-wrap; accessible-live-region: polite;
+                text: root.protection-notice; color: Theme.warning; wrap: word-wrap; accessible-live-region: polite;
             }
         }
         if root.confirmation != "": VerticalLayout {
@@ -1118,14 +1134,14 @@ export component WebsitesWindow inherits Window {
         }
         if root.name-open: VerticalLayout {
             spacing: 12px;
-            Copy { text: "Create block list"; font-size: Theme.section-title-size; font-weight: 600; }
+            Copy { text: "Create block list"; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; }
             LineEdit {
                 text <=> root.list-name;
                 accessible-label: "Block list name";
                 placeholder-text: "Name";
                 accepted => { if root.list-name != "" { root.create-list(root.list-name); } }
             }
-            if root.name-notice != "": Copy { text: root.name-notice; color: #fbbf24; wrap: word-wrap; }
+            if root.name-notice != "": Copy { text: root.name-notice; color: Theme.warning; wrap: word-wrap; }
             HorizontalLayout {
                 alignment: end;
                 spacing: 8px;
@@ -1281,7 +1297,7 @@ export component OverrideDialog inherits Window {
                 }
                 if root.error != "": Copy {
                     text: root.error;
-                    color: #fda4af;
+                    color: Theme.error;
                     wrap: word-wrap;
                 }
                 Rectangle { vertical-stretch: stage == OverrideStage.answer ? 0 : 1; }
@@ -1290,7 +1306,7 @@ export component OverrideDialog inherits Window {
         HorizontalLayout {
             spacing: 10px;
             Rectangle { horizontal-stretch: 1; }
-            Button { text: "Cancel"; clicked => { root.dismiss(); } }
+            ActionButton { label: "Cancel"; outlined: true; clicked => { root.dismiss(); } }
             AccentButton {
                 enabled: true;
                 label: stage == OverrideStage.site ? "Confirm website"
@@ -1300,4 +1316,17 @@ export component OverrideDialog inherits Window {
             }
         }
     }
+}
+
+// Instrument the shared controls with an offscreen, deterministic test clock.
+export component VisualTestWindow inherits Window {
+    in property <int> selected;
+    in property <bool> checked;
+    out property <float> pill-position: pill.position;
+    out property <float> thumb-position: toggle.thumb-position;
+    out property <bool> celebrating: confetti.running;
+    public function celebrate() { confetti.celebrate(); }
+    pill := SelectionPill { index: root.selected; }
+    toggle := Toggle { checked: root.checked; }
+    confetti := Confetti {}
 }

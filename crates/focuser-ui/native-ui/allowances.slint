@@ -40,7 +40,7 @@ component AllowanceWarning inherits Card {
     VerticalLayout {
         padding: 14px;
         spacing: 5px;
-        Copy { text: root.title; color: #fbbf24; font-weight: 600; wrap: word-wrap; }
+        Copy { text: root.title; color: Theme.warning; font-weight: Theme.heading-weight; wrap: word-wrap; }
         Caption { text: root.description; wrap: word-wrap; }
     }
 }
@@ -55,9 +55,9 @@ component Minutes inherits Rectangle {
     width: 98px;
     height: 32px;
     border-radius: 6px;
-    border-color: entry.has-focus ? Theme.violet : Theme.border;
+    border-color: entry.has-focus ? Theme.accent-text : Theme.border;
     border-width: 1px;
-    background: #181821;
+    background: Theme.field;
     forward-focus: entry;
 
     function commit(minutes: int) {
@@ -121,7 +121,7 @@ component Badge inherits Rectangle {
     background: warning ? #42212b : #262631;
     badge-text := Caption {
         text: root.label;
-        color: root.warning ? #fda4af : Theme.muted;
+        color: root.warning ? Theme.error : Theme.muted;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -154,7 +154,7 @@ component DailyCard inherits Card {
                 background: root.item.tint;
                 Copy {
                     text: root.item.mark;
-                    font-weight: 600;
+                    font-weight: Theme.heading-weight;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
@@ -163,7 +163,7 @@ component DailyCard inherits Card {
                 horizontal-stretch: 1;
                 HorizontalLayout {
                     spacing: 6px;
-                    Copy { text: root.item.target; font-weight: 600; overflow: elide; vertical-alignment: center; }
+                    Copy { text: root.item.target; font-weight: Theme.heading-weight; overflow: elide; vertical-alignment: center; }
                     if root.item.spent: Badge { label: "Spent"; warning: true; }
                     if !root.item.enabled: Badge { label: "Paused"; }
                     Rectangle { horizontal-stretch: 1; }
@@ -179,7 +179,7 @@ component DailyCard inherits Card {
                         clicked => { root.toggle-focused(); }
                     }
                 }
-                if root.item.shared-pause: Caption { text: "Paused while shared allowance is active."; color: #fbbf24; }
+                if root.item.shared-pause: Caption { text: "Paused while shared allowance is active."; color: Theme.warning; }
             }
             VerticalLayout {
                 alignment: center;
@@ -203,7 +203,7 @@ component DailyCard inherits Card {
             }
             lock-button := ScheduleButton {
                 icon: root.item.protected ? @image-url("lock.svg") : @image-url("lock-open.svg");
-                icon-color: root.item.protected ? Theme.violet : Theme.muted;
+                icon-color: root.item.protected ? Theme.accent-text : Theme.muted;
                 enabled: root.item.protected ? root.item.can-unlock : root.item.enabled;
                 hint: root.item.protected ? (root.item.can-unlock ? "Mindful Unlock" : root.item.protection-status)
                     : root.item.enabled ? "Lock " + root.item.target : "Enable this allowance before locking it.";
@@ -237,14 +237,14 @@ component DailyCard inherits Card {
                 width: parent.width * root.item.progress;
                 height: parent.height;
                 border-radius: parent.border-radius;
-                background: root.item.spent ? #fb7185 : root.item.progress > 0.75 ? #fbbf24 : #34d399;
+                background: root.item.spent ? #fb7185 : root.item.progress > 0.75 ? Theme.warning : Theme.success;
             }
         }
         HorizontalLayout {
             spacing: 8px;
             Caption { text: root.item.usage; }
             Rectangle { horizontal-stretch: 1; }
-            if root.item.protected: Caption { text: root.item.protection-status; color: #c4b5fd; }
+            if root.item.protected: Caption { text: root.item.protection-status; color: Theme.accent-text; }
         }
     }
 }
@@ -277,7 +277,7 @@ export component AllowancesPage inherits Rectangle {
     action-message := Copy {
         visible: root.action-error != "";
         text: root.action-error;
-        color: #fda4af;
+        color: Theme.error;
         wrap: word-wrap;
         width: parent.width;
         height: self.visible ? self.preferred-height + 8px : 0px;
@@ -306,7 +306,7 @@ export component AllowancesPage inherits Rectangle {
                 title: "Application allowances cannot be measured on this desktop";
                 description: "Those apps stay blocked while the active window cannot be measured.";
             }
-            Copy { text: "Daily allowances"; font-weight: 600; font-size: Theme.section-title-size; }
+            Copy { text: "Daily allowances"; font-weight: Theme.heading-weight; font-size: Theme.section-title-size; }
             Card {
                 VerticalLayout {
                     padding: Theme.card-inset;
@@ -378,7 +378,7 @@ export component AllowancesPage inherits Rectangle {
             }
             if root.load-error != "": HorizontalLayout {
                 spacing: 10px;
-                Copy { text: root.load-error; color: #fda4af; wrap: word-wrap; horizontal-stretch: 1; }
+                Copy { text: root.load-error; color: Theme.error; wrap: word-wrap; horizontal-stretch: 1; }
                 ScheduleButton { label: "Retry"; outlined: true; clicked => { root.refresh(); } }
             }
             if root.rows.length == 0 && root.load-error == "": Card {
@@ -386,7 +386,7 @@ export component AllowancesPage inherits Rectangle {
                     padding: 24px;
                     spacing: 8px;
                     Image { source: @image-url("hourglass.svg"); colorize: Theme.muted; width: 24px; height: 24px; }
-                    Copy { text: "No daily allowances yet"; font-weight: 600; horizontal-alignment: center; }
+                    Copy { text: "No daily allowances yet"; font-weight: Theme.heading-weight; horizontal-alignment: center; }
                     Caption {
                         text: "An allowance is a daily budget rather than a wall, thirty minutes of something and then it closes for the day.";
                         horizontal-alignment: center;
@@ -408,7 +408,7 @@ export component AllowancesPage inherits Rectangle {
                     remove => { root.remove(row.id); }
                 }
             }
-            Copy { text: "Shared allowances"; font-weight: 600; font-size: Theme.section-title-size; }
+            Copy { text: "Shared allowances"; font-weight: Theme.heading-weight; font-size: Theme.section-title-size; }
             Caption {
                 text: "Each budget covers a block list's scheduled hours. Daily allowances pause while a shared allowance is active.";
                 wrap: word-wrap;
@@ -421,10 +421,10 @@ export component AllowancesPage inherits Rectangle {
                     HorizontalLayout {
                         spacing: 8px;
                         if row.locked: Image {
-                            width: Theme.icon-size; height: Theme.icon-size; colorize: Theme.violet;
+                            width: Theme.icon-size; height: Theme.icon-size; colorize: Theme.accent-text;
                             source: @image-url("lock.svg");
                         }
-                        Copy { text: row.name; font-weight: 600; wrap: word-wrap; }
+                        Copy { text: row.name; font-weight: Theme.heading-weight; wrap: word-wrap; }
                     }
                     HorizontalLayout {
                         spacing: 10px;
@@ -448,7 +448,7 @@ export component AllowancesPage inherits Rectangle {
                             text: row.minutes > 0 ? "per scheduled block" : "Off";
                             vertical-alignment: center;
                         }
-                        Caption { text: row.status; color: #c4b5fd; vertical-alignment: center; }
+                        Caption { text: row.status; color: Theme.accent-text; vertical-alignment: center; }
                     }
                     if row.locked || !row.has-hours: Caption {
                         text: row.locked ? "Protected by this block list."

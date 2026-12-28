@@ -1,5 +1,5 @@
 import { CheckBox, ScrollView } from "std-widgets.slint";
-import { ActionButton, Copy, Theme, LineEdit } from "theme.slint";
+import { ActionButton, Copy, Theme, LineEdit, GlassSurface } from "theme.slint";
 import { ProtectionUnlock } from "protection.slint";
 
 // Keep the same single-line editing rules while laying out wrapped text.
@@ -16,7 +16,7 @@ export component OverrideAnswerEdit inherits Rectangle {
     private property <length> vertical-padding: max(4px, (Theme.control-height - root.row-height) / 2);
     out property <length> field-height: max(Theme.control-height,
         min(input.preferred-height, 2 * root.row-height) + 2 * root.vertical-padding);
-    animate field-height { duration: 140ms; easing: ease-out; }
+    animate field-height { duration: Theme.reduced-motion || !Theme.visuals-visible ? 0ms : 140ms; easing: ease-out; }
 
     height: root.field-height;
     min-width: 120px;
@@ -24,9 +24,9 @@ export component OverrideAnswerEdit inherits Rectangle {
     vertical-stretch: 0;
     forward-focus: input;
     border-radius: 6px;
-    border-width: 1px;
-    border-color: input.has-focus ? Theme.violet : Theme.border;
-    background: #1c1c27;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Theme.accent-text : Theme.border;
+    background: Theme.field;
     clip: true;
 
     sample := TextInput {
@@ -35,67 +35,118 @@ export component OverrideAnswerEdit inherits Rectangle {
         font-size: Theme.body-size;
     }
 
-    ContextMenuArea {
-        enabled: root.enabled && root.allow-paste;
-        Menu {
-            MenuItem { title: "Undo"; activated => { input.undo(); } }
-            MenuItem { title: "Redo"; activated => { input.redo(); } }
-            MenuSeparator { }
-            MenuItem { title: "Cut"; enabled: input.has-selection; activated => { input.cut(); } }
-            MenuItem { title: "Copy"; enabled: input.has-selection; activated => { input.copy(); } }
-            MenuItem { title: "Paste"; activated => { input.paste(); } }
-            MenuItem { title: "Select All"; enabled: root.text != ""; activated => { input.select-all(); } }
+    private property <length> menu-x;
+    private property <length> menu-y;
+    function open-menu(x: length, y: length) {
+        if root.enabled && root.allow-paste {
+            root.menu-x = x;
+            root.menu-y = y;
+            edit-menu.show();
         }
+    }
 
-        scroll := ScrollView {
-            x: 10px;
-            y: root.vertical-padding;
-            width: root.width - 12px;
-            height: root.height - 2 * root.vertical-padding;
-            enabled: root.enabled;
-            horizontal-scrollbar-policy: always-off;
-            content-width: self.visible-width;
-            content-height: max(self.visible-height, input.preferred-height);
-
-            Copy {
-                visible: root.text == "";
-                text: root.placeholder-text;
-                color: Theme.muted;
-                overflow: elide;
-                width: input.width;
-                height: root.row-height;
-                vertical-alignment: center;
+    // TextInput consumes left-button editing gestures above this area. Right
+    // clicks reach the popup, with the same paste gate as keyboard editing.
+    TouchArea {
+        enabled: root.enabled && root.allow-paste;
+        pointer-event(event) => {
+            if event.button == PointerEventButton.right && event.kind == PointerEventKind.up {
+                root.open-menu(self.mouse-x, self.mouse-y);
             }
-            input := TextInput {
-                // The Fluent scrollbar overlays the viewport. Reserve its gutter
-                // so toggling it cannot change the wrap threshold or hide text.
-                width: max(1px, scroll.visible-width - 14px);
-                height: max(root.row-height, self.preferred-height);
-                font-size: Theme.body-size;
-                color: root.enabled ? Theme.ink : Theme.muted;
-                enabled: root.enabled;
-                single-line: true;
-                wrap: char-wrap;
-                page-height: scroll.visible-height;
-                accessible-label: root.input-label;
-                key-pressed(event) => {
-                    if !root.allow-paste && ((event.modifiers.control && (event.text == "v" || event.text == "V"))
-                        || (event.modifiers.shift && event.text == Key.Insert)) {
-                        return accept;
+        }
+    }
+    edit-menu := PopupWindow {
+        x: root.menu-x;
+        y: root.menu-y;
+        width: 158px;
+        height: 224px;
+        close-policy: close-on-click-outside;
+        FocusScope {
+            focus-on-tab-navigation: false;
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if event.text == Key.Escape { edit-menu.close(); return accept; }
+                return reject;
+            }
+            GlassSurface {
+                VerticalLayout {
+                    padding: 4px;
+                    for label[index] in ["Undo", "Redo", "Cut", "Copy", "Paste", "Select All"]: ActionButton {
+                        label: label;
+                        control-height: Theme.compact-control-height;
+                        enabled: index == 2 || index == 3 ? input.has-selection
+                            : index == 5 ? root.text != "" : true;
+                        clicked => {
+                            edit-menu.close();
+                            if root.enabled && root.allow-paste {
+                                if index == 0 { input.undo(); }
+                                else if index == 1 { input.redo(); }
+                                else if index == 2 { input.cut(); }
+                                else if index == 3 { input.copy(); }
+                                else if index == 4 { input.paste(); }
+                                else { input.select-all(); }
+                            }
+                        }
                     }
-                    return reject;
                 }
-                edited => { root.edited(self.text); }
-                accepted => { root.accepted(); }
+            }
+        }
+    }
+    changed allow-paste => { if !root.allow-paste { edit-menu.close(); } }
+    changed enabled => { if !root.enabled { edit-menu.close(); } }
 
-                cursor-position-changed(position) => {
-                    if position.y + scroll.content-y < 0px {
-                        scroll.content-y = -position.y;
-                    } else if position.y + root.row-height + scroll.content-y > scroll.visible-height {
-                        scroll.content-y = scroll.visible-height - position.y - root.row-height;
-                    }
-                    scroll.content-y = clamp(scroll.content-y, scroll.visible-height - scroll.content-height, 0px);
+    scroll := ScrollView {
+        x: 10px;
+        y: root.vertical-padding;
+        width: root.width - 12px;
+        height: root.height - 2 * root.vertical-padding;
+        enabled: root.enabled;
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        content-height: max(self.visible-height, input.preferred-height);
+
+        Copy {
+            visible: root.text == "";
+            text: root.placeholder-text;
+            color: Theme.muted;
+            overflow: elide;
+            width: input.width;
+            height: root.row-height;
+            vertical-alignment: center;
+        }
+        input := TextInput {
+            // The Fluent scrollbar overlays the viewport. Reserve its gutter
+            // so toggling it cannot change the wrap threshold or hide text.
+            width: max(1px, scroll.visible-width - 14px);
+            height: max(root.row-height, self.preferred-height);
+            font-size: Theme.body-size;
+            color: root.enabled ? Theme.ink : Theme.muted;
+            enabled: root.enabled;
+            single-line: true;
+            wrap: char-wrap;
+            page-height: scroll.visible-height;
+            accessible-label: root.input-label;
+            key-pressed(event) => {
+                if root.allow-paste && event.modifiers.shift && event.text == Key.F10 {
+                    root.open-menu(8px, root.height);
+                    return accept;
                 }
+                if !root.allow-paste && ((event.modifiers.control && (event.text == "v" || event.text == "V"))
+                    || (event.modifiers.shift && event.text == Key.Insert)) {
+                    return accept;
+                }
+                return reject;
+            }
+            edited => { root.edited(self.text); }
+            accepted => { root.accepted(); }
+
+            cursor-position-changed(position) => {
+                if position.y + scroll.content-y < 0px {
+                    scroll.content-y = -position.y;
+                } else if position.y + root.row-height + scroll.content-y > scroll.visible-height {
+                    scroll.content-y = scroll.visible-height - position.y - root.row-height;
+                }
+                scroll.content-y = clamp(scroll.content-y, scroll.visible-height - scroll.content-height, 0px);
             }
         }
     }
@@ -122,11 +173,11 @@ export component OverrideSettings inherits VerticalLayout {
     callback close;
 
     spacing: 10px;
-    Copy { text: "Intentional Override · " + root.list-name; font-size: Theme.section-title-size; font-weight: 600; wrap: word-wrap; }
+    Copy { text: "Intentional Override · " + root.list-name; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; wrap: word-wrap; }
     Copy {
         text: root.locked || root.list-locked ? root.protection
             : "Set the question and answer required to temporarily open a blocked website on this list.";
-        color: root.locked || root.list-locked ? #fbbf24 : Theme.muted;
+        color: root.locked || root.list-locked ? Theme.warning : Theme.muted;
         wrap: word-wrap;
     }
     if !root.unlocking: VerticalLayout {
@@ -169,5 +220,5 @@ export component OverrideSettings inherits VerticalLayout {
         unlock(response) => { root.unlock(response); }
         cancel => { root.cancel-unlock(); }
     }
-    if root.notice != "": Copy { text: root.notice; color: #fbbf24; wrap: word-wrap; accessible-live-region: polite; }
+    if root.notice != "": Copy { text: root.notice; color: Theme.warning; wrap: word-wrap; accessible-live-region: polite; }
 }

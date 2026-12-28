@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Card, Theme } from "theme.slint";
+import { GlassSurface, Theme } from "theme.slint";
 
 // Slint embeds this popup in its Winit parent window. The popup owns keyboard
 // traversal and restores the parent's previous focus when it closes.
@@ -22,7 +22,7 @@ export component Modal inherits PopupWindow {
         Rectangle {
             background: #000a;
             TouchArea { scroll-event => { return accept; } }
-            Card {
+            GlassSurface {
                 width: min(root.panel-width, parent.width - 32px);
                 height: min(body.preferred-height, parent.height - 32px);
                 ScrollView {

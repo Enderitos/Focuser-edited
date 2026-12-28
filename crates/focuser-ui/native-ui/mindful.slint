@@ -3,7 +3,7 @@ import { ProtectionUnlock } from "protection.slint";
 
 component Prompt inherits Copy {
     font-size: Theme.section-title-size;
-    font-weight: 600;
+    font-weight: Theme.heading-weight;
     wrap: word-wrap;
     horizontal-alignment: center;
 }
@@ -80,18 +80,18 @@ export component BlockBoard inherits Rectangle {
         x: 2px + mod(i, 8) * 30px;
         y: 2px + floor(i / 8) * 30px;
         width: 26px; height: 26px; border-radius: 6px;
-        background: root.board[i] ? #b9a0ff : #322f44;
+        background: root.board[i] ? Theme.accent-text : #2e3440;
     }
     for n in 3: Rectangle {
         x: 270px; y: 3px + n * 80px;
         width: 108px; height: 74px; border-radius: 12px;
-        background: #272438;
+        background: #222833;
         for j in 16: Rectangle {
             x: 22px + mod(j, 4) * 16px + 1px;
             y: 4px + floor(j / 4) * 16px + 1px;
             width: 14px; height: 14px; border-radius: 5px;
             visible: root.pieces[n * 16 + j];
-            background: root.slot == n ? #5b507c : #c4b5fd;
+            background: root.slot == n ? Theme.accent-border : Theme.accent-text;
         }
     }
     if root.slot >= 0: Rectangle {
@@ -103,8 +103,8 @@ export component BlockBoard inherits Rectangle {
             y: 2px + floor(k / 4) * 30px;
             width: 26px; height: 26px; border-radius: 6px;
             visible: root.pieces[max(0, root.slot) * 16 + k];
-            background: root.on-board && !root.fits ? #fb718590 : #a78bfad0;
-            border-width: 1px; border-color: #eeeaff;
+            background: root.on-board && !root.fits ? #fb718590 : Theme.accent-text.with-alpha(0.82);
+            border-width: 1px; border-color: Theme.ink;
         }
     }
     changed enabled => { if !root.enabled { root.slot = -1; } }
@@ -160,7 +160,7 @@ export component MindfulUnlock inherits VerticalLayout {
 
     Copy {
         text: root.scheduled ? "SCHEDULED LOCK" : "MANUAL LOCK";
-        font-size: Theme.caption-size; font-weight: 600; color: #b59aff;
+        font-size: Theme.caption-size; font-weight: Theme.heading-weight; color: Theme.accent-text;
         horizontal-alignment: center;
     }
     if root.rating: VerticalLayout {
@@ -210,12 +210,12 @@ export component MindfulUnlock inherits VerticalLayout {
         Detail { text: "Keep this window active. Switching away or minimizing restarts the countdown."; }
         Copy {
             text: "\{floor(root.seconds / 60)}:" + (mod(root.seconds, 60) < 10 ? "0" : "") + "\{mod(root.seconds, 60)}";
-            font-size: 26px; font-weight: 600; color: #c4b5fd; horizontal-alignment: center;
+            font-size: 26px; font-weight: Theme.heading-weight; color: Theme.accent-text; horizontal-alignment: center;
         }
         Rectangle {
             height: 5px; border-radius: 3px; background: Theme.border;
             Rectangle {
-                height: parent.height; border-radius: 3px; background: Theme.violet;
+                height: parent.height; border-radius: 3px; background: Theme.accent-text;
                 width: parent.width * (1 - root.seconds / (root.step == "reflect" ? 20 : 180));
             }
         }

@@ -36,7 +36,7 @@ component Caption inherits Copy {
 component Section inherits VerticalLayout {
     in property <string> heading;
     spacing: 8px;
-    Copy { text: root.heading; font-size: Theme.section-title-size; font-weight: 600; }
+    Copy { text: root.heading; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; }
     Card {
         VerticalLayout {
             padding: 14px;
@@ -54,7 +54,7 @@ component SettingRow inherits HorizontalLayout {
         horizontal-stretch: 1;
         alignment: center;
         spacing: 3px;
-        Copy { text: root.label; font-weight: 500; wrap: word-wrap; }
+        Copy { text: root.label; font-weight: Theme.control-weight; wrap: word-wrap; }
         if root.description != "": Caption { text: root.description; }
     }
     VerticalLayout {
@@ -119,12 +119,12 @@ export component SettingsPage inherits VerticalLayout {
     VerticalLayout {
         vertical-stretch: 0;
         spacing: 5px;
-        Copy { text: "Settings"; font-size: Theme.page-title-size; font-weight: 600; }
+        Copy { text: "Settings"; font-size: Theme.page-title-size; font-weight: Theme.heading-weight; }
         Copy { text: "Manage startup, browser enforcement, focus sounds and backups."; color: Theme.muted; wrap: word-wrap; }
     }
     if root.notice != "": Copy {
         text: root.notice;
-        color: root.failed ? #f87171 : #34d399;
+        color: root.failed ? #f87171 : Theme.success;
         wrap: word-wrap;
         accessible-live-region: polite;
     }

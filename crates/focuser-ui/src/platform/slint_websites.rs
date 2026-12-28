@@ -33,10 +33,15 @@ use windows::Win32::{
 
 #[path = "slint_acrylic.rs"]
 mod acrylic;
+#[path = "slint_appearance.rs"]
+mod appearance;
 #[path = "slint_navigation.rs"]
 mod navigation;
 #[path = "slint_pages.rs"]
 mod pages;
+#[cfg(test)]
+#[path = "slint_visual_tests.rs"]
+mod slint_visual_tests;
 #[path = "slint_override.rs"]
 mod website_override;
 
@@ -166,6 +171,7 @@ fn show_websites(state: Arc<Backend>, page_path: Option<std::path::PathBuf>) -> 
     if let Some(view) = VIEW.with_borrow(|slot| slot.as_ref().map(ComponentHandle::clone_strong)) {
         // A plain activation preserves the current page and any unlock in progress.
         if !view.window().is_visible() {
+            view.global::<Theme>().set_visuals_visible(true);
             view.show()?;
         }
         focus(view.window());
@@ -174,6 +180,7 @@ fn show_websites(state: Arc<Backend>, page_path: Option<std::path::PathBuf>) -> 
     let timing = Timing::enabled();
     timing.mark("websites_component_create_started");
     let view = WebsitesWindow::new()?;
+    appearance::refresh(&view.global::<Theme>());
     timing.mark("websites_component_created");
     view.set_page(
         page_path
@@ -201,6 +208,8 @@ fn show_websites(state: Arc<Backend>, page_path: Option<std::path::PathBuf>) -> 
     let weak = view.as_weak();
     view.window().on_close_requested(move || {
         if let Some(view) = weak.upgrade() {
+            view.global::<Theme>().set_visuals_visible(false);
+            view.invoke_stop_celebration();
             view.invoke_close_protection();
         }
         // Destroy the window and models after Slint has processed the hide.
@@ -268,6 +277,14 @@ fn show_websites(state: Arc<Backend>, page_path: Option<std::path::PathBuf>) -> 
     timing.mark("window_show_returned");
     if let Some(hwnd) = view.window().with_winit_window(win32_hwnd).flatten() {
         listen_for_mindful_interruptions(hwnd);
+        let weak = view.as_weak();
+        appearance::listen(hwnd, move || {
+            let _ = weak.upgrade_in_event_loop(|view| {
+                if view.window().is_visible() {
+                    appearance::refresh(&view.global::<Theme>());
+                }
+            });
+        });
     }
     acrylic::refresh(&view, &backdrop_request);
     fit_initial_window(view.window());
@@ -401,20 +418,36 @@ fn show_override(state: Arc<Backend>, sites: Vec<String>, preselect: bool) -> an
         return Ok(());
     }
     let view = OverrideDialog::new()?;
+    appearance::refresh(&view.global::<Theme>());
     website_override::set_sites(&view, sites, preselect);
     website_override::bind(&view, state);
     let weak = view.as_weak();
     view.on_dismiss(move || {
         if let Some(view) = weak.upgrade() {
+            view.global::<Theme>().set_visuals_visible(false);
             let _ = view.hide();
             release_override();
         }
     });
-    view.window().on_close_requested(|| {
+    let weak = view.as_weak();
+    view.window().on_close_requested(move || {
+        if let Some(view) = weak.upgrade() {
+            view.global::<Theme>().set_visuals_visible(false);
+        }
         release_override();
         slint::CloseRequestResponse::HideWindow
     });
     view.show()?;
+    if let Some(hwnd) = view.window().with_winit_window(win32_hwnd).flatten() {
+        let weak = view.as_weak();
+        appearance::listen(hwnd, move || {
+            let _ = weak.upgrade_in_event_loop(|view| {
+                if view.window().is_visible() {
+                    appearance::refresh(&view.global::<Theme>());
+                }
+            });
+        });
+    }
     fit_initial_window(view.window());
     view.invoke_focus_entry();
     focus(view.window());

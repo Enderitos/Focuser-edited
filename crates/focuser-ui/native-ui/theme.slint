@@ -1,7 +1,26 @@
-import { Button as StandardButton, ComboBox as StandardComboBox, LineEdit as StandardLineEdit } from "std-widgets.slint";
+import { ComboBox as StandardComboBox, LineEdit as StandardLineEdit } from "std-widgets.slint";
 
 export global Theme {
     in-out property <bool> desktop-acrylic;
+    in-out property <bool> reduced-motion;
+    in-out property <bool> visuals-visible: true;
+    in-out property <color> accent: #60a5fa;
+    in-out property <color> accent-foreground: #000;
+    out property <color> accent-text: accent.mix(#fff, 0.42);
+    out property <color> accent-surface: accent.mix(#141923, 0.21);
+    out property <color> accent-border: accent.mix(#313846, 0.42);
+    out property <color> warning: #fbbf24;
+    out property <color> success: #34d399;
+    out property <color> error: #fda4af;
+    out property <color> danger-fill: #601f30;
+    out property <color> danger-hover: #79283b;
+    out property <color> hover: #ffffff14;
+    out property <color> disabled-ink: #858b99;
+    out property <int> heading-weight: 600;
+    out property <int> control-weight: 500;
+    out property <duration> slide-duration: reduced-motion || !visuals-visible ? 0ms : 240ms;
+    out property <duration> toggle-duration: reduced-motion || !visuals-visible ? 0ms : 210ms;
+    out property <brush> glass: @linear-gradient(155deg, #252d3bed, #141923f5);
     in-out property <bool> window-active: true;
     // Logical sizes. The window backend applies the operating system scale.
     out property <length> body-size: 16px;
@@ -18,13 +37,12 @@ export global Theme {
     out property <length> card-gap: 14px;
     out property <length> content-max-width: 1440px;
     out property <color> canvas: #0b0b11;
-    out property <color> sidebar: #14141c;
     out property <color> card: #14141c;
-    out property <color> card-surface: desktop-acrylic ? #21182ea6 : card;
+    out property <color> card-surface: desktop-acrylic ? #202733dc : card;
+    out property <color> field: #1c212b;
     out property <color> border: #292934;
     out property <color> ink: #f2f2f7;
     out property <color> muted: #a9a9bd;
-    out property <color> violet: #8b5cf6;
 }
 
 export component Card inherits Rectangle {
@@ -57,9 +75,10 @@ export component HoldAction inherits Rectangle {
     height: control-height;
     border-radius: 6px;
     border-width: keys.has-focus && enabled ? 2px : outlined ? 1px : 0px;
-    border-color: keys.has-focus && enabled ? Theme.violet : Theme.border;
-    background: primary ? (enabled ? Theme.violet : #4d3580)
-        : pointer.has-hover && enabled ? #252533 : outlined ? Theme.card : transparent;
+    border-color: keys.has-focus && enabled ? Theme.accent-text : Theme.border;
+    background: !enabled ? (outlined ? Theme.card : transparent)
+        : primary ? (pointer.has-hover ? Theme.danger-hover : Theme.danger-fill)
+        : pointer.has-hover ? Theme.danger-fill : outlined ? Theme.card : transparent;
     forward-focus: keys;
     accessible-role: button;
     accessible-label: hint + ". Hold for 1.5 seconds";
@@ -93,7 +112,7 @@ export component HoldAction inherits Rectangle {
         y: parent.height - 3px;
         width: parent.width * root.progress;
         height: 3px;
-        background: #c4b5fd;
+        background: Theme.error;
         border-radius: 2px;
     }
     HorizontalLayout {
@@ -105,12 +124,12 @@ export component HoldAction inherits Rectangle {
             source: root.icon;
             width: Theme.icon-size;
             height: Theme.icon-size;
-            colorize: root.enabled ? Theme.ink : Theme.muted;
+            colorize: root.enabled ? Theme.error : Theme.disabled-ink;
         }
         if root.label != "": Copy {
             text: root.label;
-            font-weight: 500;
-            color: root.enabled ? Theme.ink : Theme.muted;
+            font-weight: Theme.control-weight;
+            color: root.enabled ? Theme.error : Theme.disabled-ink;
             vertical-alignment: center;
         }
     }
@@ -154,10 +173,6 @@ export component HoldAction inherits Rectangle {
     }
 }
 
-export component Button inherits StandardButton {
-    height: Theme.control-height;
-}
-
 export component ComboBox inherits StandardComboBox {
     height: Theme.control-height;
 }
@@ -172,7 +187,7 @@ export component EmptyState inherits VerticalLayout {
     vertical-stretch: 1;
     alignment: center;
     spacing: 9px;
-    Copy { text: root.heading; font-size: Theme.section-title-size; font-weight: 600; horizontal-alignment: center; }
+    Copy { text: root.heading; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; horizontal-alignment: center; }
     if root.description != "": Copy { text: root.description; color: Theme.muted; wrap: word-wrap; horizontal-alignment: center; }
     @children
 }
@@ -181,7 +196,7 @@ export component ActionButton inherits Rectangle {
     in property <string> label;
     in property <string> hint: label;
     in property <image> icon;
-    in property <color> icon-color: enabled ? Theme.ink : Theme.muted;
+    in property <color> icon-color: enabled ? (primary ? Theme.accent-foreground : Theme.ink) : Theme.disabled-ink;
     in property <bool> selected;
     in property <bool> enabled: true;
     in property <bool> primary;
@@ -191,10 +206,12 @@ export component ActionButton inherits Rectangle {
     out property <bool> focused: keys.has-focus;
     callback clicked;
     border-radius: 6px;
-    border-color: root.enabled && keys.has-focus ? Theme.violet : Theme.border;
-    border-width: root.enabled && keys.has-focus ? 2px : root.outlined ? 1px : 0px;
-    background: root.primary ? (!root.enabled ? #4d3580 : pointer.has-hover ? #9d76ff : Theme.violet)
-        : root.selected ? #1c1c27 : pointer.has-hover ? #252533 : root.outlined ? Theme.card : transparent;
+    border-color: root.enabled && keys.has-focus ? (root.primary ? Theme.accent-foreground : Theme.accent-text)
+        : root.primary && root.enabled && pointer.has-hover ? Theme.accent-foreground.with-alpha(0.5) : Theme.border;
+    border-width: root.enabled && keys.has-focus ? 2px : root.outlined || root.primary ? 1px : 0px;
+    background: !root.enabled ? (root.outlined || root.primary ? Theme.card : transparent)
+        : root.primary ? Theme.accent : root.selected ? Theme.accent-surface
+        : pointer.has-hover ? Theme.hover : root.outlined ? Theme.card : transparent;
     in property <length> control-height: Theme.control-height;
     height: root.control-height;
     forward-focus: keys;
@@ -231,8 +248,9 @@ export component ActionButton inherits Rectangle {
         }
         if root.label != "": Copy {
             text: root.label;
-            font-weight: 500;
-            color: root.enabled ? Theme.ink : Theme.muted;
+            font-weight: Theme.control-weight;
+            color: root.enabled ? (root.primary ? Theme.accent-foreground : Theme.ink) : Theme.disabled-ink;
+            overflow: elide;
             vertical-alignment: center;
         }
     }
@@ -240,6 +258,9 @@ export component ActionButton inherits Rectangle {
 
 export component Toggle inherits ActionButton {
     in property <bool> checked;
+    private property <float> animated-thumb: checked ? 1 : 0;
+    out property <float> thumb-position: Theme.toggle-duration == 0ms ? (checked ? 1 : 0) : animated-thumb;
+    animate animated-thumb { duration: Theme.toggle-duration; easing: ease-in-out; }
     width: 44px;
     control-height: Theme.compact-control-height;
     border-radius: 8px;
@@ -251,22 +272,108 @@ export component Toggle inherits ActionButton {
         width: 38px;
         height: 24px;
         border-radius: 12px;
-        background: !root.enabled ? #282735 : root.checked ? Theme.violet : root.hovered ? #3e3652 : #2e2e3f;
+        background: !root.enabled ? (root.checked ? Theme.accent-surface : #282c35)
+            : root.checked ? Theme.accent : root.hovered ? #3a4250 : #2e3440;
         Rectangle {
-            width: Theme.icon-size;
-            height: Theme.icon-size;
-            x: root.checked ? parent.width - self.width - self.y : self.y;
+            // Derive shape and location from one animated value so reversals
+            // retrace the current trajectory without a timer or queued phases.
+            private property <float> stretch: 4 * root.thumb-position * (1 - root.thumb-position);
+            width: Theme.icon-size + 4px * stretch;
+            height: Theme.icon-size - 2px * stretch;
+            x: 3.5px + 14px * root.thumb-position - 2px * stretch;
             y: (parent.height - self.height) / 2;
-            border-radius: self.width / 2;
-            background: root.enabled ? Theme.ink : #6e6e88;
+            border-radius: self.height / 2;
+            background: !root.enabled ? Theme.disabled-ink
+                : root.checked ? Theme.accent-foreground : Theme.ink;
         }
     }
 }
 
-export component TabButton inherits ActionButton {
-    min-width: 96px;
-    outlined: true;
-    hint: self.selected ? self.label + ", selected" : self.label;
-    background: !self.enabled ? #191722 : self.selected ? (self.hovered ? #754bcc : #633cb3)
-        : self.hovered ? #30263f : #211d2b;
+export component GlassSurface inherits Rectangle {
+    background: Theme.glass;
+    border-width: 1px;
+    border-color: #ffffff26;
+    border-radius: 10px;
+}
+
+export component SelectionPill inherits Rectangle {
+    in property <int> index;
+    private property <float> animated-position: index;
+    out property <float> position: Theme.slide-duration == 0ms ? index : animated-position;
+    animate animated-position { duration: Theme.slide-duration; easing: ease-in-out; }
+    background: @linear-gradient(180deg, Theme.accent-surface, Theme.accent-surface.mix(#10141c, 0.65));
+    border-width: 1px;
+    border-color: Theme.accent-border;
+    border-radius: 8px;
+}
+
+export component SegmentedTabs inherits GlassSurface {
+    in property <[string]> labels;
+    in property <int> current-index;
+    in property <bool> enabled: true;
+    in property <length> tab-width: 112px;
+    callback chosen(int);
+    height: Theme.control-height;
+    min-width: labels.length * tab-width + 6px;
+    private property <length> cell-width: (root.width - 6px) / max(1, labels.length);
+    SelectionPill {
+        index: clamp(root.current-index, 0, max(0, root.labels.length - 1));
+        x: 3px + self.position * root.cell-width;
+        y: 3px;
+        width: root.cell-width;
+        height: parent.height - 6px;
+        opacity: root.enabled ? 1 : 0.45;
+    }
+    HorizontalLayout {
+        x: 0px; y: 0px;
+        width: parent.width; height: parent.height;
+        padding: 3px;
+        for label[index] in root.labels: ActionButton {
+            width: root.cell-width;
+            control-height: root.height - 6px;
+            label: label;
+            hint: root.current-index == index ? label + ", selected" : label;
+            enabled: root.enabled;
+            background: self.hovered && self.enabled ? Theme.hover : transparent;
+            clicked => { root.chosen(index); }
+        }
+    }
+}
+
+export component Confetti inherits Rectangle {
+    in property <bool> available: Theme.visuals-visible && !Theme.reduced-motion;
+    out property <bool> running;
+    private property <duration> started;
+    private property <float> progress;
+    public function celebrate() {
+        if available && !running {
+            started = animation-tick();
+            progress = 0;
+            running = true;
+        }
+    }
+    public function stop() { running = false; }
+    changed available => { if !available { stop(); } }
+    Timer {
+        interval: 25ms;
+        running: root.running && root.available;
+        triggered => {
+            root.progress = (animation-tick() - root.started) / 1.25s;
+            if root.progress >= 1 { root.running = false; }
+        }
+    }
+    if root.running && root.available: Rectangle {
+        clip: true;
+        for i in 24: Rectangle {
+            private property <float> p: root.progress;
+            private property <float> lane: mod(i * 13, 24) / 24;
+            x: parent.width * (0.35 + lane * 0.3) + (lane - 0.5) * 190px * p;
+            y: 6px + mod(i * 17, 31) * 1px + 110px * p * p;
+            width: 3px + mod(i, 4) * 1px;
+            height: 4px + mod(i, 3) * 2px;
+            border-radius: 1px;
+            opacity: 0.72 * (1 - p);
+            background: mod(i, 3) == 0 ? Theme.accent-text : mod(i, 3) == 1 ? Theme.success : Theme.warning;
+        }
+    }
 }

@@ -10,8 +10,8 @@ component MethodChoice inherits Rectangle {
     min-height: 38px;
     border-radius: 8px;
     border-width: 1px;
-    border-color: keys.has-focus || selected ? Theme.violet : Theme.border;
-    background: selected ? #28203d : pointer.has-hover ? #20202a : transparent;
+    border-color: keys.has-focus || selected ? Theme.accent-text : Theme.border;
+    background: selected ? Theme.accent-surface : pointer.has-hover ? #20202a : transparent;
     accessible-role: radio-button;
     accessible-label: label;
     accessible-checkable: true;
@@ -38,8 +38,8 @@ component MethodChoice inherits Rectangle {
                 height: 12px;
                 border-radius: 6px;
                 border-width: 1px;
-                border-color: root.selected ? Theme.violet : Theme.muted;
-                background: root.selected ? Theme.violet : transparent;
+                border-color: root.selected ? Theme.accent-text : Theme.muted;
+                background: root.selected ? Theme.accent-text : transparent;
             }
         }
         Copy { text: root.label; vertical-alignment: center; horizontal-stretch: 1; }

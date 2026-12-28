@@ -680,7 +680,7 @@ fn bind_timed(
             && let Some(list) = page.list(id)
         {
             let enabled = !list.enabled;
-            page.apply(
+            let accepted = page.apply(
                 &view,
                 Command::ToggleBlockList { id, enabled },
                 if enabled {
@@ -689,6 +689,9 @@ fn bind_timed(
                     "List disabled."
                 },
             );
+            if enabled && accepted {
+                view.invoke_celebrate_enable();
+            }
         }
     });
     on!(on_delete_list, |page, view, id| {
@@ -978,13 +981,16 @@ impl Page {
     ) {
         match prepared {
             Ok((command, true)) => self.confirm(view, command, prompt, message),
-            Ok((command, false)) => self.apply(view, command, message),
+            Ok((command, false)) => {
+                self.apply(view, command, message);
+            }
             Err(error) => feedback(view, error, true),
         }
     }
 
-    fn apply(&mut self, view: &WebsitesWindow, command: Command, message: &str) {
+    fn apply(&mut self, view: &WebsitesWindow, command: Command, message: &str) -> bool {
         let result = execute(&self.state, command);
+        let accepted = result.is_ok();
         match result {
             Ok(result) => {
                 let status = match result {
@@ -1008,6 +1014,7 @@ impl Page {
             Err(error) => feedback(view, &error.to_string(), true),
         }
         self.refresh(view);
+        accepted
     }
 
     fn update_rules(&mut self, rules: ListRules) {
@@ -1291,6 +1298,60 @@ mod tests {
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
             Ok(MinimalSoftwareWindow::new(Default::default()))
         }
+    }
+
+    #[test]
+    fn celebration_requires_a_successful_user_enable() {
+        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let list = BlockList::new("Focus");
+        db.create_block_list(&list).unwrap();
+        let state = Arc::new(AppState::new_headless(BlockEngine::new(db).unwrap()));
+        let view = WebsitesWindow::new().unwrap();
+        view.set_page(1);
+        bind(&view, Backend::local(state.clone())).unwrap();
+        let id = slint::SharedString::from(list.id.to_string());
+        assert!(!view.get_celebration_running());
+        view.invoke_toggle_list(id.clone());
+        assert!(!view.get_failed());
+        assert!(
+            !view.get_celebration_running(),
+            "disabling is not a celebration"
+        );
+        execute(
+            &state,
+            Command::ToggleBlockList {
+                id: list.id,
+                enabled: true,
+            },
+        )
+        .unwrap();
+        view.invoke_refresh();
+        assert!(
+            !view.get_celebration_running(),
+            "background changes are not celebrations"
+        );
+        view.invoke_toggle_list(id.clone());
+        view.invoke_toggle_list(id.clone());
+        assert!(!view.get_failed());
+        assert!(view.get_celebration_running());
+        view.invoke_stop_celebration();
+        execute(
+            &state,
+            Command::EnableProtection {
+                list_id: list.id,
+                duration_minutes: Some(10),
+                prevent_modification: true,
+                prevent_service_stop: false,
+                prevent_uninstall: false,
+                lock: None,
+            },
+        )
+        .unwrap();
+        view.invoke_refresh();
+        view.invoke_toggle_list(id);
+        assert!(view.get_failed());
+        assert!(!view.get_celebration_running());
     }
 
     #[test]

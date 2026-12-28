@@ -7,10 +7,10 @@ export component ChallengeEntry inherits Rectangle {
     callback type-key(string);
     callback accepted;
     height: Theme.control-height;
-    background: #1c1c27;
+    background: Theme.field;
     border-radius: 6px;
     border-width: 1px;
-    border-color: typing.has-focus ? Theme.violet : Theme.border;
+    border-color: typing.has-focus ? Theme.accent-text : Theme.border;
     forward-focus: typing;
     accessible-role: text-input;
     accessible-label: "Type the challenge exactly as shown";
