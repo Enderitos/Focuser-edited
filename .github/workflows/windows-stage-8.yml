@@ -28,6 +28,7 @@ jobs:
           toolchain: 1.100.1
           targets: x86_64-pc-windows-msvc
       - name: Verify Defender is active
+        id: defender
         shell: powershell
         run: ./.github/scripts/require_test_defender.ps1
       - name: Check native runtime dependencies
@@ -40,6 +41,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo check --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --tests
       - name: Test the native preview and backend
+        id: preview
         run: cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --bin focuser-ui -- --skip platform::tray::tests::native_tray_dispatches_shell_and_http_events
       - name: Test isolated Win32 tray dispatch
         run: cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --bin focuser-ui -- platform::tray::tests::native_tray_dispatches_shell_and_http_events --exact
@@ -54,11 +56,16 @@ jobs:
         run: cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-common -p focuser-core -p focuser-app -p focuser-cli -p focuser-native
       - name: Test startup settings, maintenance guards, and exit recovery
         shell: powershell
-        run: ./crates/focuser-ui/nsis/machine-startup.test.ps1 -ExerciseRecovery
+        run: |
+          cargo build --locked --release --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --bin focuser-ui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./crates/focuser-ui/nsis/machine-startup.test.ps1 -ExerciseRecovery
       - name: Test installer shortcuts and completion
+        if: ${{ !cancelled() && steps.defender.outcome == 'success' && steps.preview.outcome == 'success' }}
         shell: powershell
         run: ./crates/focuser-ui/nsis/native-setup-experience.test.ps1
       - name: Verify protected scheduled Slint runtime on the exact source
+        if: ${{ !cancelled() && steps.defender.outcome == 'success' && steps.preview.outcome == 'success' }}
         shell: powershell
         run: |
           $messages = cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --bin focuser-ui --no-run --message-format=json
@@ -74,6 +81,15 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           Write-Output "Testing source $source with Slint test executable SHA-256 $hash"
           ./crates/focuser-ui/nsis/slint-scheduled.test.ps1 -ExecutablePath $exe -ExpectedSha256 $hash
+      - name: Confirm Defender stayed active
+        if: ${{ !cancelled() && steps.defender.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $status = Get-MpComputerStatus
+          $status | Format-List AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, AMRunningMode
+          if (!$status.AMServiceEnabled -or !$status.AntivirusEnabled -or !$status.RealTimeProtectionEnabled) {
+            throw 'Microsoft Defender and real-time protection must remain enabled.'
+          }
 
   classic:
     runs-on: windows-2025
