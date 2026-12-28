@@ -1,35 +1,55 @@
-use super::{Theme, VisualTestWindow};
+use super::{HoldActionTestWindow, Theme, VisualTestWindow};
 use slint::{
-    ComponentHandle, PlatformError,
+    ComponentHandle, LogicalPosition, PhysicalSize, PlatformError, Rgb8Pixel,
     platform::{
-        Platform, WindowAdapter, software_renderer::MinimalSoftwareWindow,
-        update_timers_and_animations,
+        Platform, PointerEventButton, WindowAdapter, WindowEvent,
+        software_renderer::MinimalSoftwareWindow, update_timers_and_animations,
     },
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
 
-struct Clock(Rc<Cell<Duration>>);
+struct Clock {
+    now: Rc<Cell<Duration>>,
+    surface: Rc<MinimalSoftwareWindow>,
+}
 
 impl Platform for Clock {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
-        Ok(MinimalSoftwareWindow::new(Default::default()))
+        Ok(self.surface.clone())
     }
 
     fn duration_since_start(&self) -> Duration {
-        self.0.get()
+        self.now.get()
     }
+}
+
+fn setup() -> (Rc<MinimalSoftwareWindow>, impl Fn(u64)) {
+    let now = Rc::new(Cell::new(Duration::ZERO));
+    let surface = MinimalSoftwareWindow::new(Default::default());
+    slint::platform::set_platform(Box::new(Clock {
+        now: now.clone(),
+        surface: surface.clone(),
+    }))
+    .unwrap();
+    (surface, move |ms| {
+        now.set(Duration::from_millis(ms));
+        update_timers_and_animations();
+    })
+}
+
+fn draw(surface: &MinimalSoftwareWindow, width: usize, height: usize) -> Vec<Rgb8Pixel> {
+    let mut pixels = vec![Rgb8Pixel::default(); width * height];
+    assert!(surface.draw_if_needed(|renderer| {
+        renderer.render(&mut pixels, width);
+    }));
+    pixels
 }
 
 #[test]
 fn visuals_retarget_and_stop_without_idle_timers() {
-    let now = Rc::new(Cell::new(Duration::ZERO));
-    slint::platform::set_platform(Box::new(Clock(now.clone()))).unwrap();
+    let (_, tick) = setup();
     let view = VisualTestWindow::new().unwrap();
     view.show().unwrap();
-    let tick = |ms| {
-        now.set(Duration::from_millis(ms));
-        update_timers_and_animations();
-    };
     tick(0);
     tick(0);
     assert_eq!(view.get_pill_position(), 0.0);
@@ -40,24 +60,38 @@ fn visuals_retarget_and_stop_without_idle_timers() {
     view.set_checked(true);
     tick(0);
     let _ = (view.get_pill_position(), view.get_thumb_position());
-    tick(100);
-    assert!((0.0..2.0).contains(&view.get_pill_position()));
+    tick(75);
+    let halfway = view.get_pill_position();
+    assert!(
+        (1.15..2.0).contains(&halfway),
+        "ease-out advances past halfway"
+    );
+    tick(150);
+    assert_eq!(view.get_pill_position(), 2.0);
     assert!((0.0..1.0).contains(&view.get_thumb_position()));
     assert!(view.get_thumb_position() > 0.0);
-    assert!(view.get_pill_position() > 0.0);
-    view.set_selected(1);
+
+    view.set_selected(0);
     view.set_checked(false);
     let _ = (view.get_pill_position(), view.get_thumb_position());
-    tick(350);
+    tick(225);
+    let in_flight = view.get_pill_position();
+    assert!((0.0..1.0).contains(&in_flight));
+    view.set_selected(1);
+    assert!((view.get_pill_position() - in_flight).abs() < 0.01);
+    tick(275);
+    assert!((in_flight..1.0).contains(&view.get_pill_position()));
+    tick(375);
     assert_eq!(view.get_pill_position(), 1.0);
+    tick(376);
     assert_eq!(view.get_thumb_position(), 0.0);
 
     view.invoke_celebrate();
-    tick(375);
+    tick(380);
     assert!(view.get_celebrating());
     tick(1000);
     view.invoke_celebrate();
-    tick(1625);
+    tick(1655);
     assert!(
         !view.get_celebrating(),
         "a second request cannot extend the burst"
@@ -65,11 +99,11 @@ fn visuals_retarget_and_stop_without_idle_timers() {
     assert!(slint::platform::duration_until_next_timer_update().is_none());
 
     view.invoke_celebrate();
-    tick(1650);
+    tick(1655);
     view.global::<Theme>().set_reduced_motion(true);
     view.set_selected(2);
     view.set_checked(true);
-    tick(1651);
+    tick(1656);
     assert_eq!(view.get_pill_position(), 2.0);
     assert_eq!(view.get_thumb_position(), 1.0);
     assert!(!view.get_celebrating());
@@ -86,4 +120,87 @@ fn visuals_retarget_and_stop_without_idle_timers() {
     drop(view);
     tick(3000);
     assert!(slint::platform::duration_until_next_timer_update().is_none());
+}
+
+#[test]
+fn hold_fill_is_full_height_clipped_and_clears_on_release() {
+    let (surface, tick) = setup();
+    let view = HoldActionTestWindow::new().unwrap();
+    view.show().unwrap();
+    surface.set_size(PhysicalSize::new(200, 100));
+    let position = LogicalPosition::new(50.0, 30.0);
+    tick(0);
+    view.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    tick(0);
+    let pressed = draw(&surface, 200, 100);
+
+    for ms in (50..=750).step_by(50) {
+        tick(ms);
+    }
+    let holding = draw(&surface, 200, 100);
+    let pixel = |x: usize, y: usize| y * 200 + x;
+    let fill = Rgb8Pixel {
+        r: 0x96,
+        g: 0x3b,
+        b: 0x50,
+    };
+    for y in [13, 30, 48] {
+        assert_eq!(holding[pixel(25, y)], fill);
+        assert_eq!(holding[pixel(150, y)], pressed[pixel(150, y)]);
+    }
+    assert_eq!(holding[pixel(10, 10)], pressed[pixel(10, 10)]);
+    assert_eq!(view.get_completions(), 0);
+
+    view.window().dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+    tick(750);
+    let released = draw(&surface, 200, 100);
+    assert_ne!(released[pixel(25, 30)], fill);
+    assert!(slint::platform::duration_until_next_timer_update().is_none());
+}
+
+#[test]
+fn confetti_spreads_across_the_content_then_leaves_no_redraw() {
+    let (surface, tick) = setup();
+    let view = VisualTestWindow::new().unwrap();
+    view.show().unwrap();
+    surface.set_size(PhysicalSize::new(600, 300));
+    tick(0);
+    let idle = draw(&surface, 600, 300);
+    view.invoke_celebrate();
+    tick(0);
+    tick(800);
+    let burst = draw(&surface, 600, 300);
+    let changed: Vec<_> = idle
+        .iter()
+        .zip(&burst)
+        .enumerate()
+        .filter_map(|(i, (a, b))| (a != b).then_some((i % 600, i / 600)))
+        .collect();
+    let (min_x, max_x) = (
+        changed.iter().map(|&(x, _)| x).min().unwrap(),
+        changed.iter().map(|&(x, _)| x).max().unwrap(),
+    );
+    let (min_y, max_y) = (
+        changed.iter().map(|&(_, y)| y).min().unwrap(),
+        changed.iter().map(|&(_, y)| y).max().unwrap(),
+    );
+    assert!(
+        max_x - min_x >= 360 && max_y - min_y >= 75,
+        "burst bounds x={min_x}..{max_x}, y={min_y}..{max_y}"
+    );
+    assert!(
+        changed.len() > 1000,
+        "particles must visibly cover the content"
+    );
+
+    tick(1250);
+    assert_eq!(draw(&surface, 600, 300), idle);
+    tick(2000);
+    assert!(!surface.draw_if_needed(|_| panic!("idle confetti requested a redraw")));
 }

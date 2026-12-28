@@ -616,14 +616,17 @@ export component WebsitesWindow inherits Window {
         root.change-tab(next);
     }
 
+    private property <length> sidebar-width: clamp(root.width * 0.19, 164px, 224px);
+
     HorizontalLayout {
         x: 0;
         y: 0;
         width: root.width;
         height: root.height;
         GlassSurface {
-            width: clamp(root.width * 0.19, 164px, 224px);
+            width: root.sidebar-width;
             border-radius: 0px;
+            background: Theme.sidebar-glass;
             SelectionPill {
                 index: root.page == 3 ? 0 : root.page == 1 ? 1 : root.page == 0 ? 2 : root.page == 2 ? 3 : 4;
                 x: 14px;
@@ -1061,10 +1064,10 @@ export component WebsitesWindow inherits Window {
         }
     }
     celebration := Confetti {
-        x: parent.width * 0.32;
+        x: root.sidebar-width;
         y: 0px;
-        width: 60%;
-        height: 150px;
+        width: max(0px, root.width - root.sidebar-width);
+        height: root.height;
         available: Theme.visuals-visible && !Theme.reduced-motion && !root.minimized && root.page == 1;
     }
     out property <bool> celebration-running: celebration.running;
@@ -1329,5 +1332,5 @@ export component VisualTestWindow inherits Window {
     public function celebrate() { confetti.celebrate(); }
     pill := SelectionPill { index: root.selected; }
     toggle := Toggle { checked: root.checked; }
-    confetti := Confetti {}
+    confetti := Confetti { x: 0px; y: 0px; width: parent.width; height: parent.height; }
 }

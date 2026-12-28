@@ -14,13 +14,20 @@ export global Theme {
     out property <color> error: #fda4af;
     out property <color> danger-fill: #601f30;
     out property <color> danger-hover: #79283b;
+    out property <color> danger-progress: #963b50;
+    out property <color> danger-progress-ink: #fff2f5;
     out property <color> hover: #ffffff14;
     out property <color> disabled-ink: #858b99;
     out property <int> heading-weight: 600;
     out property <int> control-weight: 500;
-    out property <duration> slide-duration: reduced-motion || !visuals-visible ? 0ms : 240ms;
+    out property <duration> slide-duration: reduced-motion || !visuals-visible ? 0ms : 150ms;
     out property <duration> toggle-duration: reduced-motion || !visuals-visible ? 0ms : 210ms;
     out property <brush> glass: @linear-gradient(155deg, #252d3bed, #141923f5);
+    // Keep a dark scrim for contrast over both light and dark desktop backdrops.
+    out property <brush> sidebar-glass: @linear-gradient(155deg,
+        accent.mix(#263142, 0.16).with-alpha(desktop-acrylic ? 0.88 : 1) 0%,
+        #263040.with-alpha(desktop-acrylic ? 0.93 : 1) 28%,
+        #151b27.with-alpha(desktop-acrylic ? 0.96 : 1) 100%);
     in-out property <bool> window-active: true;
     // Logical sizes. The window backend applies the operating system scale.
     out property <length> body-size: 16px;
@@ -79,6 +86,7 @@ export component HoldAction inherits Rectangle {
     background: !enabled ? (outlined ? Theme.card : transparent)
         : primary ? (pointer.has-hover ? Theme.danger-hover : Theme.danger-fill)
         : pointer.has-hover ? Theme.danger-fill : outlined ? Theme.card : transparent;
+    clip: progress > 0;
     forward-focus: keys;
     accessible-role: button;
     accessible-label: hint + ". Hold for 1.5 seconds";
@@ -108,12 +116,12 @@ export component HoldAction inherits Rectangle {
         running: root.armed && root.enabled && root.active;
         triggered => { root.progress = min(0.98, root.progress + 1.0 / 30.0); }
     }
-    Rectangle {
-        y: parent.height - 3px;
+    if root.progress > 0: Rectangle {
+        x: 0px;
+        y: 0px;
         width: parent.width * root.progress;
-        height: 3px;
-        background: Theme.error;
-        border-radius: 2px;
+        height: parent.height;
+        background: Theme.danger-progress;
     }
     HorizontalLayout {
         padding-left: 12px;
@@ -125,12 +133,12 @@ export component HoldAction inherits Rectangle {
             width: Theme.icon-size;
             height: Theme.icon-size;
             y: (parent.height - self.height) / 2;
-            colorize: root.enabled ? Theme.error : Theme.disabled-ink;
+            colorize: !root.enabled ? Theme.disabled-ink : root.progress > 0 ? Theme.danger-progress-ink : Theme.error;
         }
         if root.label != "": Copy {
             text: root.label;
             font-weight: Theme.control-weight;
-            color: root.enabled ? Theme.error : Theme.disabled-ink;
+            color: !root.enabled ? Theme.disabled-ink : root.progress > 0 ? Theme.danger-progress-ink : Theme.error;
             vertical-alignment: center;
         }
     }
@@ -302,7 +310,7 @@ export component SelectionPill inherits Rectangle {
     in property <int> index;
     private property <float> animated-position: index;
     out property <float> position: Theme.slide-duration == 0ms ? index : animated-position;
-    animate animated-position { duration: Theme.slide-duration; easing: ease-in-out; }
+    animate animated-position { duration: Theme.slide-duration; easing: ease-out; }
     background: @linear-gradient(180deg, Theme.accent-surface, Theme.accent-surface.mix(#10141c, 0.65));
     border-width: 1px;
     border-color: Theme.accent-border;
@@ -369,14 +377,24 @@ export component Confetti inherits Rectangle {
         clip: true;
         for i in 24: Rectangle {
             private property <float> p: root.progress;
-            private property <float> lane: mod(i * 13, 24) / 24;
-            x: parent.width * (0.35 + lane * 0.3) + (lane - 0.5) * 190px * p;
-            y: 6px + mod(i * 17, 31) * 1px + 110px * p * p;
-            width: 3px + mod(i, 4) * 1px;
-            height: 4px + mod(i, 3) * 2px;
-            border-radius: 1px;
-            opacity: 0.72 * (1 - p);
-            background: mod(i, 3) == 0 ? Theme.accent-text : mod(i, 3) == 1 ? Theme.success : Theme.warning;
+            private property <float> lane: mod(i * 13, 24) / 23;
+            private property <float> fall: mod(i * 7, 11) / 10;
+            private property <int> shape: mod(i, 3);
+            private property <int> hue: mod(i, 5);
+            // Fan out, drift sideways, then accelerate downward. Scaled bounds
+            // keep the effect visible after resizing without layout work.
+            x: parent.width * (0.5 + (lane - 0.5) * (0.34 + 0.54 * p))
+                + sin(180deg * p) * (fall - 0.5) * 36px - self.width / 2;
+            y: parent.height * (0.04 + fall * 0.22 - sin(180deg * p) * 0.06
+                + (0.43 + fall * 0.28) * p * p);
+            width: shape == 1 ? 7px + 7px * abs(cos(360deg * (p + lane))) : 9px + mod(i, 4) * 2px;
+            height: shape == 1 ? 15px : self.width;
+            border-radius: shape == 0 ? self.height / 2 : 2px;
+            border-width: 1px;
+            border-color: #10141cbd;
+            opacity: min(1, 4 * (1 - p));
+            background: hue == 0 ? Theme.accent-text : hue == 1 ? Theme.success
+                : hue == 2 ? Theme.warning : hue == 3 ? #fda4cf : #9ee9ff;
         }
     }
 }
