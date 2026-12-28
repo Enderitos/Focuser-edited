@@ -23,16 +23,18 @@ jobs:
         with:
           toolchain: 1.100.1
           targets: x86_64-pc-windows-msvc
+      - name: Verify Defender is active
+        shell: powershell
+        run: ./.github/scripts/require_test_defender.ps1
       - name: Check native runtime dependencies
+        if: ${{ !cancelled() }}
         run: |
           $deps = cargo tree --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --edges normal --prefix none
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($deps -match '^(tauri(?:-| )|wry |webview2|wgpu |femtovg |skia-safe )') { throw 'Unexpected browser or GPU renderer dependency' }
       - name: Check the Windows Slint target
+        if: ${{ !cancelled() }}
         run: cargo check --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --tests
-      - name: Verify Defender is active
-        shell: powershell
-        run: ./.github/scripts/require_test_defender.ps1
       - name: Test the native preview and backend
         run: cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --bin focuser-ui -- --skip platform::tray::tests::native_tray_dispatches_shell_and_http_events
       - name: Test isolated Win32 tray dispatch
@@ -67,16 +69,18 @@ jobs:
         with:
           toolchain: 1.100.1
           targets: x86_64-pc-windows-msvc
+      - name: Verify Defender is active
+        shell: powershell
+        run: ./.github/scripts/require_test_defender.ps1
       - name: Check classic native dependencies
+        if: ${{ !cancelled() }}
         run: |
           $deps = cargo tree --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-tray --edges normal --prefix none
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($deps -match '^(slint |i-slint-|tauri(?:-| )|wry |webview2)') { throw 'Unexpected Slint or webview dependency' }
       - name: Check the Windows classic target
+        if: ${{ !cancelled() }}
         run: cargo check --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-tray --tests
-      - name: Verify Defender is active
-        shell: powershell
-        run: ./.github/scripts/require_test_defender.ps1
       - name: Test classic native platform and backend
         run: |
           cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-tray --bin focuser-ui -- --skip platform::tray::tests::native_tray_dispatches_shell_and_http_events

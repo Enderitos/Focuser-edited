@@ -372,6 +372,7 @@ impl Read for RequestReader<'_> {
 }
 
 pub fn serve(listener: TcpListener, state: Arc<AppState>) -> io::Result<()> {
+    let port = listener.local_addr()?.port();
     let cache = Arc::new(RulesCache::default());
     let active = Arc::new(AtomicUsize::new(0));
     accept_connections(
@@ -385,7 +386,7 @@ pub fn serve(listener: TcpListener, state: Arc<AppState>) -> io::Result<()> {
             let deadline = Instant::now() + REQUEST_TIMEOUT;
             std::thread::Builder::new().spawn(move || {
                 let _slot = slot;
-                handle_request(stream, &state, &cache, deadline);
+                handle_request(stream, &state, &cache, deadline, port);
             })?;
             Ok(())
         },
@@ -418,6 +419,7 @@ fn handle_request(
     state: &AppState,
     cache: &RulesCache,
     deadline: Instant,
+    port: u16,
 ) {
     let mut reader = BufReader::new(RequestReader {
         stream: &stream,
@@ -433,14 +435,11 @@ fn handle_request(
     if stream.set_write_timeout(Some(REQUEST_TIMEOUT)).is_err() {
         return;
     }
+    use http_wire::FetchMode;
     if origin.is_some_and(|origin| !extension_origin(origin))
-        || head.host.as_deref().is_some_and(|host| {
-            !stream
-                .local_addr()
-                .is_ok_and(|addr| loopback_host(host, addr.port()))
-        })
-        || head.fetch_mode.as_deref() == Some("no-cors")
-        || (!legacy_navigation && head.fetch_mode.as_deref() == Some("navigate"))
+        || !head.accepts_port(port)
+        || head.fetch_mode == Some(FetchMode::NoCors)
+        || (!legacy_navigation && head.fetch_mode == Some(FetchMode::Navigate))
     {
         let _ = http_wire::write_response(
             &mut stream,
@@ -513,12 +512,6 @@ fn handle_request(
     {
         record_extension_heartbeat(browser, None);
     }
-}
-
-fn loopback_host(host: &str, port: u16) -> bool {
-    let (name, explicit_port) = host.split_once(':').unwrap_or((host, ""));
-    (name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost"))
-        && (explicit_port.parse::<u16>() == Ok(port) || name == host)
 }
 
 fn extension_origin(origin: &str) -> bool {
@@ -2402,6 +2395,7 @@ mod tests {
         let server = std::thread::spawn(move || {
             // Keep the fixture port reserved across the simulated outage, and
             // give the replacement a fresh rules cache and authoritative state.
+            let port = listener.local_addr().unwrap().port();
             for resident in [Some(before), None, Some(after.clone()), Some(after)] {
                 let (stream, _) = listener.accept().unwrap();
                 if let Some(state) = resident {
@@ -2410,6 +2404,7 @@ mod tests {
                         &state,
                         &super::RulesCache::default(),
                         Instant::now() + Duration::from_secs(5),
+                        port,
                     );
                 }
             }

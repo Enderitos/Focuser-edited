@@ -77,7 +77,7 @@ fn allocation_benchmark() {
     for (label, input, max_calls, max_bytes) in [
         (
             "parse_rules",
-            "GET /api/rules HTTP/1.1\r\nHost: 127.0.0.1:17549\r\nX-Focuser-Browser: Chrome\r\nIf-None-Match: \"test\"\r\nConnection: close\r\n\r\n",
+            "GET /api/rules HTTP/1.1\r\nHost: 127.0.0.1:17549\r\nX-Focuser-Browser: Chrome\r\nIf-None-Match: \"test\"\r\nSec-Fetch-Mode: cors\r\nConnection: close\r\n\r\n",
             6,
             8340,
         ),
@@ -93,6 +93,8 @@ fn allocation_benchmark() {
             let head = http_wire::read_head(&mut reader).unwrap();
             let body = http_wire::read_body(&mut reader, head.content_length).unwrap();
             black_box(head.method_and_path());
+            black_box(head.accepts_port(17549));
+            black_box(&head.fetch_mode);
             black_box((
                 &head.origin,
                 &head.focuser_browser,

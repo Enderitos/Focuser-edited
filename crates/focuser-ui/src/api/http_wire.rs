@@ -9,9 +9,9 @@ pub(super) struct RequestHead {
     pub(super) content_length: usize,
     pub(super) focuser_browser: Option<String>,
     pub(super) if_none_match: Option<String>,
-    pub(super) host: Option<String>,
+    host: Option<Host>,
     pub(super) origin: Option<String>,
-    pub(super) fetch_mode: Option<String>,
+    pub(super) fetch_mode: Option<FetchMode>,
     pub(super) json_request: bool,
 }
 
@@ -20,6 +20,43 @@ impl RequestHead {
         let mut parts = self.request_line.split_whitespace();
         (parts.next().unwrap_or(""), parts.next().unwrap_or(""))
     }
+
+    pub(super) fn accepts_port(&self, port: u16) -> bool {
+        match self.host {
+            None | Some(Host::Loopback(None)) => true,
+            Some(Host::Loopback(Some(requested))) => requested == port,
+            Some(Host::Other) => false,
+        }
+    }
+}
+
+enum Host {
+    Loopback(Option<u16>),
+    Other,
+}
+
+impl Host {
+    fn parse(value: &str) -> Self {
+        let (name, port) = value
+            .split_once(':')
+            .map_or((value, None), |(name, port)| (name, Some(port)));
+        if name != "127.0.0.1" && !name.eq_ignore_ascii_case("localhost") {
+            return Self::Other;
+        }
+        match port {
+            None => Self::Loopback(None),
+            Some(port) => port
+                .parse()
+                .map_or(Self::Other, |port| Self::Loopback(Some(port))),
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum FetchMode {
+    NoCors,
+    Navigate,
+    Other,
 }
 
 pub(super) fn read_head(reader: &mut impl BufRead) -> Option<RequestHead> {
@@ -78,7 +115,7 @@ pub(super) fn read_head(reader: &mut impl BufRead) -> Option<RequestHead> {
         } else if name.eq_ignore_ascii_case("if-none-match") {
             if_none_match = Some(value.to_string());
         } else if name.eq_ignore_ascii_case("host") {
-            if host.replace(value.to_string()).is_some() {
+            if host.replace(Host::parse(value)).is_some() {
                 return None;
             }
         } else if name.eq_ignore_ascii_case("origin") {
@@ -86,7 +123,12 @@ pub(super) fn read_head(reader: &mut impl BufRead) -> Option<RequestHead> {
                 return None;
             }
         } else if name.eq_ignore_ascii_case("sec-fetch-mode") {
-            if fetch_mode.replace(value.to_string()).is_some() {
+            let mode = match value {
+                "no-cors" => FetchMode::NoCors,
+                "navigate" => FetchMode::Navigate,
+                _ => FetchMode::Other,
+            };
+            if fetch_mode.replace(mode).is_some() {
                 return None;
             }
         } else if name.eq_ignore_ascii_case("content-type") {
