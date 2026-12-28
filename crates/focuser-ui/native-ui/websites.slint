@@ -623,10 +623,14 @@ export component WebsitesWindow inherits Window {
         y: 0;
         width: root.width;
         height: root.height;
-        GlassSurface {
+        Rectangle {
             width: root.sidebar-width;
-            border-radius: 24px;
-            surface: Theme.sidebar-glass;
+            background: Theme.sidebar-glass;
+            Rectangle {
+                x: parent.width - 1px;
+                width: 1px;
+                background: #ffffff0c;
+            }
             SelectionPill {
                 index: root.page == 3 ? 0 : root.page == 1 ? 1 : root.page == 0 ? 2 : root.page == 2 ? 3 : 4;
                 x: 14px;
