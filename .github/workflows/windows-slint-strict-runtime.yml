@@ -2,13 +2,13 @@ name: Build strict Slint runtime test
 
 on:
   push:
-    branches: [codex/slint-strict-runtime]
+    branches: [codex/stage-8-strict-artifact]
 
 permissions:
   contents: read
 
 env:
-  SOURCE_SHA: 89370d21577e45e9b1831f1d78dc289066dbb959
+  SOURCE_SHA: da18d7f5996021a9590e7654faf060d7e4e38652
   RUST_VERSION: 1.100.1
   TARGET: x86_64-pc-windows-msvc
   CARGO_INCREMENTAL: '0'
