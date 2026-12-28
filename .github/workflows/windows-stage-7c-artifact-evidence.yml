@@ -1,0 +1,34 @@
+name: Verify Stage 7C strict archive evidence
+on:
+  push:
+    branches: [codex/stage-7c-artifact-evidence]
+permissions:
+  contents: read
+  actions: read
+  attestations: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify exact published archive without executing it
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ZIP_SHA: c68efd224616c9b7532434b8883a52f0f3fc004b6fbaedf840c4a0b0c76c673e
+          SIGNER: 4ddc03ccfd1d3e4ff8d01cbf9a1da08da3aff876
+        run: |
+          archive="$RUNNER_TEMP/strict-test.zip"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18022468619/zip" > "$archive"
+          printf '%s\n' "$ZIP_SHA" > "$RUNNER_TEMP/zip.sha256"
+          printf '%s  %s\n' "$ZIP_SHA" "$archive" | sha256sum --check
+          gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/windows-slint-strict-runtime.yml" \
+            --signer-digest "$SIGNER" --source-digest "$SIGNER" \
+            --source-ref refs/heads/codex/slint-stage-7c-strict-runtime --deny-self-hosted-runners \
+            --predicate-type https://slsa.dev/provenance/v1 --format json > "$RUNNER_TEMP/proof.json"
+          jq -e --arg run "https://github.com/$GITHUB_REPOSITORY/actions/runs/52227553052/attempts/1" --arg sha "$ZIP_SHA" \
+            'any(.[].verificationResult; .signature.certificate.runInvocationURI == $run and any(.statement.subject[]; .name == "focuser-slint-strict-52227553052-1-18022468619.zip" and .digest.sha256 == $sha))' "$RUNNER_TEMP/proof.json"
+          python3 .github/scripts/verify_stage7c_archive.py "$archive" "$RUNNER_TEMP/zip.sha256" Cargo.lock
