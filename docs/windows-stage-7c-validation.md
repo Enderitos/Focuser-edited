@@ -26,7 +26,7 @@ Stage 5D reference observations were **6.12 MB** resident working set and **4.65
 
 ## Packaging gate
 
-Stage 6E's paired signer/workflow pins, exact ZIP and NSIS inventories, authenticated payload and executable hashes, and staged-file verification are unchanged. Local payload and inventory verifier suites passed 9 and 6 tests respectively. Production payload attestation and installer generation are separate from the strict test ZIP. Packaging requires a successful exact-source strict transcript and the user's explicit approval. The existing distribution hold remains. Sleep, hibernation, clock changes, crash recovery and battery startup remain pending for Stage 8. [Stage 6E gates](windows-stage-6e-packaging.md)
+Stage 6E's paired signer/workflow pins, exact ZIP and NSIS inventories, authenticated payload and executable hashes, and staged-file verification are unchanged. Local payload and inventory verifier suites passed 9 and 6 tests respectively. Production payload attestation and installer generation are separate from the strict test ZIP. Packaging requires a successful exact-source strict transcript and the user's explicit approval. Personal testing was subsequently approved. Public release remains outside that approval. Sleep, hibernation, clock changes, crash recovery and battery startup remain pending for Stage 8. [Stage 6E gates](windows-stage-6e-packaging.md)
 
 ## Strict runtime handoff
 
@@ -40,4 +40,4 @@ Stage 6E's paired signer/workflow pins, exact ZIP and NSIS inventories, authenti
 
 The operator reported **PASS** on December 28, 2026 for candidate `bab536ea874cea632512fa9a38f31ead39f528a7`, strict run `52227553052`, artifact `18022468619`. The report confirms protected staging and executable integrity, task owner, group and effective DACL, harmless Task Scheduler AI flag normalization, fresh execution, an elevated owner and authenticated unelevated child, normal window closure, successful IPC and child termination, task result zero with no running instances, temporary task and staging cleanup, and Defender enabled with no new or updated detections. This records the operator's report. An independently reviewed transcript was not supplied.
 
-The operator approved one personal Stage 7C test installer for this exact source. The existing Stage 6E distribution and installation hold remains in effect while the Firefox malware warning remains unresolved.
+The operator approved one personal Stage 7C test installer for this exact source. The operator subsequently confirmed successful Firefox download, clean Defender scans of the Stage 6E ZIP and installer, and installation without warnings. The original warning’s cause remains undetermined.

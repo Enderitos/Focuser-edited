@@ -1,6 +1,6 @@
 # Stage 6E packaging security
 
-The Firefox investigation verified the retained Stage 6D artifacts and left the malware warning unresolved. The distribution, installation and live validation hold remains in effect. These checks make future personal packaging reject a wider range of discrepancies. The Stage 6D strict runtime record and application source `c44c89024165982b3bdb7cbeee0fa587bce6d55b` are unchanged. [Stage 6D evidence](windows-stage-6d.md)
+The operator subsequently confirmed that the hardened Stage 6E ZIP downloaded in Firefox, both the ZIP and extracted installer passed Defender scans, and installation completed without warnings. This resolves the download blocker for personal testing. The original warning’s root cause was not conclusively identified. Public release is outside this approval. These checks make future personal packaging reject a wider range of discrepancies. The Stage 6D strict runtime record and application source `c44c89024165982b3bdb7cbeee0fa587bce6d55b` are unchanged. [Stage 6D evidence](windows-stage-6d.md)
 
 ## Verification gates
 

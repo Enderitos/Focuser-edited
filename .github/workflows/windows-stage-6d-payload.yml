@@ -2,7 +2,7 @@ name: Stage 6D attested Slint payload
 
 on:
   push:
-    branches: [codex/stage-6d-personal-packaging]
+    branches: [codex/stage-7c-personal-packaging]
   workflow_dispatch:
 
 concurrency:
@@ -13,8 +13,8 @@ permissions:
   contents: read
 
 env:
-  SOURCE_SHA: c44c89024165982b3bdb7cbeee0fa587bce6d55b
-  SOURCE_BRANCH: codex/stage-6d-personal-packaging
+  SOURCE_SHA: bab536ea874cea632512fa9a38f31ead39f528a7
+  SOURCE_BRANCH: codex/stage-7c-personal-packaging
   PAYLOAD_WORKFLOW: .github/workflows/windows-stage-6d-payload.yml
   PAYLOAD_WORKFLOW_SHA: ${{ github.sha }}
   PREVIEW_CI: ${{ github.run_id }}
@@ -117,12 +117,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $run = gh api repos/Enderitos/Focuser-edited/actions/runs/52117041259 | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $run.head_sha -cne $env:SOURCE_SHA -or $run.conclusion -cne 'success' -or $run.run_attempt -ne 1) { throw 'Exact-source Slint CI evidence is missing.' }
-          $jobs = gh api repos/Enderitos/Focuser-edited/actions/runs/52117041259/attempts/1/jobs | ConvertFrom-Json
-          $preview = @($jobs.jobs | Where-Object { $_.name -ceq 'preview' -and $_.conclusion -ceq 'success' })
-          if ($preview.Count -ne 1 -or @($preview[0].steps | Where-Object { $_.name -ceq 'Check scheduled Slint runtime validation and report hosted shell limits' -and $_.conclusion -ceq 'success' }).Count -ne 1) { throw 'Exact-source hosted Slint check is missing.' }
-          Write-Output 'Personal strict runtime was separately reported passed for this exact application source.'
+          $run = gh api repos/Enderitos/Focuser-edited/actions/runs/52225507042 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.head_sha -cne 'c563a954dd7f8e7ddaf2154e768b428f6d9f8481' -or $run.conclusion -cne 'success' -or $run.run_attempt -ne 1) { throw 'Stage 7B CI evidence is missing.' }
+          $jobs = gh api repos/Enderitos/Focuser-edited/actions/runs/52225507042/attempts/1/jobs | ConvertFrom-Json
+          foreach ($name in @('slint', 'classic')) {
+            $job = @($jobs.jobs | Where-Object { $_.name -ceq $name -and $_.conclusion -ceq 'success' })
+            if ($job.Count -ne 1) { throw "Missing verified $name job." }
+          }
+          git diff --quiet c563a954dd7f8e7ddaf2154e768b428f6d9f8481 $env:SOURCE_SHA -- . ':!docs/windows-stage-7b-visual-design-motion.md'
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate differs from verified Stage 7B code.' }
+          Write-Output 'Exact-source personal strict runtime was reported passed on AC with Defender enabled, run 52227553052, artifact 18022468619.'
+
       - name: Test payload rejection paths
         run: python -B -m unittest discover -s validation-tools/.github/scripts -v
       - name: Upload the validated Slint payload
