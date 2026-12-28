@@ -126,8 +126,10 @@ mod imp {
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
     };
+    use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows::Win32::System::Threading::{
-        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
+        OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+        TerminateProcess,
     };
 
     pub fn list() -> Vec<Process> {
@@ -296,17 +298,45 @@ mod imp {
         (!line.is_empty()).then_some(line)
     }
 
-    pub fn terminate(pid: u32) -> bool {
-        // SAFETY: the handle is only used when OpenProcess succeeded, and is
-        // closed before returning.
-        unsafe {
-            let Ok(handle) = OpenProcess(PROCESS_TERMINATE, false, pid) else {
-                return false;
-            };
-            let killed = TerminateProcess(handle, 1).is_ok();
-            let _ = CloseHandle(handle);
-            killed
+    struct LocalProcess(HANDLE);
+
+    impl Drop for LocalProcess {
+        fn drop(&mut self) {
+            // SAFETY: the handle was opened by this module and is still owned here.
+            let _ = unsafe { CloseHandle(self.0) };
         }
+    }
+
+    fn local_process(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> Option<LocalProcess> {
+        let current_pid = std::process::id();
+        if pid <= super::LOWEST_USER_PID || pid == current_pid {
+            return None;
+        }
+        // SAFETY: the returned handle is checked and held through the action.
+        let process = LocalProcess(unsafe {
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | access, false, pid).ok()?
+        });
+        let mut current_session = 0;
+        let mut target_session = 0;
+        // SAFETY: the process IDs have live handles and both outputs are valid.
+        unsafe {
+            ProcessIdToSessionId(current_pid, &mut current_session).ok()?;
+            ProcessIdToSessionId(pid, &mut target_session).ok()?;
+        }
+        if current_session != target_session
+            || !crate::windows_shell::is_current_process_user(process.0).ok()?
+        {
+            return None;
+        }
+        Some(process)
+    }
+
+    pub fn terminate(pid: u32) -> bool {
+        let Some(process) = local_process(pid, PROCESS_TERMINATE) else {
+            return false;
+        };
+        // SAFETY: this is the same open process checked for account and session.
+        unsafe { TerminateProcess(process.0, 1).is_ok() }
     }
 
     pub fn ask_to_close(pid: u32) -> bool {
@@ -339,6 +369,9 @@ mod imp {
             true.into()
         }
 
+        let Some(_process) = local_process(pid, PROCESS_ACCESS_RIGHTS(0)) else {
+            return false;
+        };
         let mut state = Ask { pid, asked: false };
         // SAFETY: the callback only touches `state`, which outlives the call.
         let _ = unsafe { EnumWindows(Some(ask), LPARAM(&mut state as *mut Ask as isize)) };
