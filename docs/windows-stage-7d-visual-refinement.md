@@ -14,3 +14,15 @@ All changes are in the temporary Slint UI. The existing software renderer, hold 
 The offscreen software-renderer checks cover sidebar label contrast, hold fill geometry and cancellation, pill timing and retargeting, confetti coverage and cleanup, reduced motion and idle redraw. The Windows workflow also runs the native Slint, shared authorization, and classic native checks.
 
 Live Windows checks pending include acrylic appearance under light and dark desktop themes, accent changes, keyboard and pointer holds at multiple DPI settings, and subjective animation smoothness during rapid switching and resizing. The official Chrome and Firefox extensions were not exercised live for Stage 7D.
+
+## Glass surface follow-up
+
+The follow-up replaces accent-filled selection backgrounds with nested neutral translucent gradients, a 13% accent overlay, and asymmetric upper and lower reflective rims. Sidebar corners use a 24 px radius, segmented containers use 22 px, and selection pills use half-height radii. Application-owned editing menus inherit the shared surface. Built-in Slint menus retain the previously documented styling limitation.
+
+The implementation adds static geometry to visible controls. It adds no timers, threads, renderer changes or resident processing. The 150 ms ease-out selection binding and reduced-motion paths are preserved. Hold controls, confetti, authorization and browser communication retain their prior implementations.
+
+Software-rendered previews were inspected for Lists / Allowances and Overview / Statistics with blue, green and rose accents over light and dark desktop backdrops. A separate preview exercises the actual editing menu with paste permitted. Override answer entry continues to prohibit paste. The current application palette is dark. Light-backdrop renders exercise translucency and are not a full light application theme. Preview files are delivered in the Cloud workspace.
+
+The reference image was absent from the available attachments, which contained only the earlier pasted text. Direct reference matching and final visual acceptance remain pending. The previews show directional reflections and neutral depth with modest accent tint. Live Windows DWM appearance, DPI behavior and subjective motion remain to be reviewed alongside Stage 7E before the next personal installer.
+
+Windows run 52313249039 passed on application commit d085291864e5e656de8982916f122926ebbf2150. Slint/backend reported 164 passing tests, 6 ignored and 1 filtered, with the isolated tray subprocess passing separately. Shared authorization reported 106 passing tests. Classic native and installer guard jobs passed. The four focused offscreen tests also passed locally. These checks cover motion retargeting, reduced motion, hold fill clipping and cancellation, confetti cleanup, and sidebar label contrast. They supplement the inspected screenshots.
