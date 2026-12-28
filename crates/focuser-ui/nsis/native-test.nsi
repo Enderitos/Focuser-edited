@@ -2,6 +2,11 @@ Unicode True
 RequestExecutionLevel admin
 Name "Focuser"
 BrandingText "Focuser"
+VIProductVersion "${APP_VERSION}.0"
+VIAddVersionKey "ProductName" "Focuser"
+VIAddVersionKey "ProductVersion" "${APP_VERSION}"
+VIAddVersionKey "FileDescription" "Focuser Setup"
+VIAddVersionKey "FileVersion" "${APP_VERSION}"
 OutFile "${OUTPUT}"
 InstallDir "$PROGRAMFILES64\Focuser Machine"
 ShowInstDetails show

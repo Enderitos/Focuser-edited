@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, Utc};
@@ -7,7 +7,7 @@ use focuser_common::extension::ExtensionRuleSet;
 use focuser_common::host::{
     any_host_matches, canonical_host, host_matches, website_wildcard_matches_url, wildcard_matches,
 };
-use focuser_common::types::{EntityId, IntentionalOverride, new_id};
+use focuser_common::types::{BlockList, EntityId, IntentionalOverride, new_id};
 use serde::{Deserialize, Serialize};
 
 use crate::BlockEngine;
@@ -114,7 +114,18 @@ pub(crate) struct Challenge {
 impl BlockEngine {
     /// List the unexpired grants on currently active lists with IOV enabled.
     pub fn active_website_overrides(&self, now: DateTime<Local>) -> Result<Vec<SiteGrant>> {
-        let active_lists: HashSet<_> = self
+        Ok(self
+            .active_website_overrides_by_list(now)?
+            .into_iter()
+            .map(|(_, grant)| grant)
+            .collect())
+    }
+
+    pub fn active_website_overrides_by_list(
+        &self,
+        now: DateTime<Local>,
+    ) -> Result<Vec<(&BlockList, SiteGrant)>> {
+        let active_lists: HashMap<_, _> = self
             .block_lists()
             .iter()
             .filter(|list| {
@@ -123,7 +134,7 @@ impl BlockEngine {
                     .is_some_and(|config| config.enabled)
                     && list.is_effectively_active_at(now)
             })
-            .map(|list| list.id.to_string())
+            .map(|list| (list.id.to_string(), list))
             .collect();
         if active_lists.is_empty() {
             return Ok(Vec::new());
@@ -132,8 +143,19 @@ impl BlockEngine {
             .db()
             .unexpired_site_grants(now.timestamp_millis())?
             .into_iter()
-            .filter_map(|(list, grant)| active_lists.contains(&list).then_some(grant))
+            .filter_map(|(list, grant)| active_lists.get(&list).map(|&list| (list, grant)))
             .collect())
+    }
+
+    /// Revoke only the grants represented by the selected tray menu entries.
+    /// Expiry is part of the match so a stale menu cannot delete a replacement.
+    #[tracing::instrument(skip_all)]
+    pub fn cancel_website_overrides<'a>(
+        &self,
+        grants: impl IntoIterator<Item = (EntityId, &'a SiteGrant)>,
+        now: DateTime<Local>,
+    ) -> Result<()> {
+        self.db().cancel_site_grants(grants, now.timestamp_millis())
     }
 
     #[tracing::instrument(skip_all)]
@@ -680,13 +702,62 @@ mod tests {
                 .count(),
             2
         );
+        let grants = engine.active_website_overrides_by_list(now).unwrap();
         engine
-            .db()
-            .conn_lock()
-            .unwrap()
-            .execute("DELETE FROM intentional_overrides", [])
+            .cancel_website_overrides(grants.iter().map(|(list, grant)| (list.id, grant)), now)
             .unwrap();
         assert!(poll(now) == before);
+    }
+
+    #[test]
+    fn cancelling_overlapping_grants_preserves_other_lists_and_newly_issued_grants() {
+        let db = Database::open_in_memory().unwrap();
+        let first = configured_list(&db);
+        let mut second = configured_list(&db);
+        second.websites.push(WebsiteRule::domain("other.test"));
+        db.update_block_list(&second).unwrap();
+        let engine = BlockEngine::new(db).unwrap();
+        let now = Local::now();
+        let save = |list: &BlockList, hostname, minutes| {
+            assert!(
+                engine
+                    .db()
+                    .save_site_grant(
+                        list.id,
+                        list.intentional_override.as_ref().unwrap(),
+                        hostname,
+                        (now + chrono::Duration::minutes(minutes)).timestamp_millis(),
+                        now.timestamp_millis(),
+                    )
+                    .unwrap()
+            );
+        };
+        save(&first, "example.com", 1);
+        save(&second, "example.com", 1);
+        save(&second, "other.test", 1);
+        let read = || engine.active_website_overrides_by_list(now).unwrap();
+        let snapshot = read();
+        assert_eq!(snapshot.len(), 3);
+        let cancel = |grants: &[(&BlockList, SiteGrant)]| {
+            engine
+                .cancel_website_overrides(grants.iter().map(|(list, grant)| (list.id, grant)), now)
+                .unwrap();
+        };
+        let first_grant = snapshot
+            .iter()
+            .find(|(list, _)| list.id == first.id)
+            .unwrap();
+        cancel(std::slice::from_ref(first_grant));
+        assert!(read().iter().all(|(list, _)| list.id == second.id));
+        assert_eq!(read().len(), 2);
+        save(&first, "example.com", 2);
+        cancel(&snapshot);
+        let remaining = read();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].0.id, first.id);
+        cancel(&remaining);
+        assert!(read().is_empty());
+        assert_eq!(engine.block_lists().len(), 2);
     }
 
     #[test]

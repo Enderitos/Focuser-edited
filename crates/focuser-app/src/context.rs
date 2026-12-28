@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use focuser_common::error::{FocuserError, Result};
-use focuser_core::intentional_override::{OverrideReply, OverrideRequest};
+use focuser_common::types::EntityId;
+use focuser_core::intentional_override::{OverrideReply, OverrideRequest, SiteGrant};
 
 const RECENT_BLOCK_WINDOW: Duration = Duration::from_secs(60);
 const MAX_RECENT_BLOCKS: usize = 8;
@@ -267,6 +268,17 @@ impl AppContext {
         engine.refresh()?;
         let allowances = self.allowance_exempt_domains(&engine);
         engine.intentional_override(request, &allowances)
+    }
+
+    pub fn cancel_website_overrides<'a>(
+        &self,
+        grants: impl IntoIterator<Item = (EntityId, &'a SiteGrant)>,
+    ) -> Result<()> {
+        let engine = self
+            .engine
+            .lock()
+            .map_err(|err| FocuserError::Ipc(err.to_string()))?;
+        engine.cancel_website_overrides(grants, focuser_common::blocking_time::local_now())
     }
 
     pub fn push_pomodoro_event(&self, event: PomodoroEvent) {

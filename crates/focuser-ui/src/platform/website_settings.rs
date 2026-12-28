@@ -7,7 +7,9 @@ use windows::{
         Graphics::Gdi::{COLOR_WINDOW, HBRUSH},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Controls::{EM_FMTLINES, EM_SETLIMITTEXT}, Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*,
+            Controls::{EM_FMTLINES, EM_SETLIMITTEXT},
+            Input::KeyboardAndMouse::SetFocus,
+            WindowsAndMessaging::*,
         },
     },
     core::{PCWSTR, w},
@@ -196,7 +198,8 @@ impl WebsiteWindow {
                         (16, 435, 610, 18),
                     )?;
                     let answer = child(
-                        w!("EDIT"), w!(""),
+                        w!("EDIT"),
+                        w!(""),
                         WS_TABSTOP
                             | WS_BORDER
                             | WS_VSCROLL

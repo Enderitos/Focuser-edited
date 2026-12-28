@@ -35,7 +35,14 @@ pub(super) fn refresh(view: &WebsitesWindow, state: &Backend) -> Result<(), Stri
     let sound_file = setting(state, sound::FILE, "")?;
     view.set_settings_values(SettingsValues {
         ready: true,
-        version: format!("Focuser {version}").into(),
+        version: format!(
+            "Focuser {}",
+            version
+                .strip_suffix(".0")
+                .filter(|_| !version.contains(['-', '+']))
+                .unwrap_or(&version)
+        )
+        .into(),
         startup_available: startup.is_some(),
         startup: startup.unwrap_or_default(),
         startup_locked,

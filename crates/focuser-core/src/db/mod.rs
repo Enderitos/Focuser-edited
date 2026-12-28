@@ -26,6 +26,8 @@ struct BlockListSnapshot {
     lists: Arc<[BlockList]>,
 }
 
+type StatsRevision = (i64, u64);
+
 fn data_version(conn: &Connection) -> rusqlite::Result<i64> {
     conn.prepare_cached("PRAGMA main.data_version")?
         .query_row([], |row| row.get(0))
@@ -440,8 +442,8 @@ impl Database {
         &self,
         from: chrono::NaiveDate,
         to: chrono::NaiveDate,
-        known: Option<(i64, u64)>,
-    ) -> Result<((i64, u64), Option<Vec<UsageStat>>)> {
+        known: Option<StatsRevision>,
+    ) -> Result<(StatsRevision, Option<Vec<UsageStat>>)> {
         let conn = self.conn_lock()?;
         // Read this before SELECT so a concurrent external commit cannot
         // label an older snapshot with the newer revision.

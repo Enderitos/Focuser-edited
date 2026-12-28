@@ -443,7 +443,7 @@ unsafe fn message_loop(
                 }
                 TRAY_ACTION if message.hwnd == window => {
                     let action = if message.wParam.0 == TRAY_MENU {
-                        let selection = menu::track(window);
+                        let selection = track_menu(window, state, icon);
                         // The menu's modal loop may consume timer or change messages.
                         countdown.refresh(icon, state, false);
                         selection
@@ -539,6 +539,61 @@ unsafe fn message_loop(
             }
         }
     }
+}
+
+fn track_menu(window: HWND, state: &AppState, icon: &NOTIFYICONDATAW) -> usize {
+    let now = focuser_common::blocking_time::local_now();
+    let mut grants = match (|| -> anyhow::Result<Vec<_>> {
+        let mut engine = state
+            .engine
+            .lock()
+            .map_err(|err| anyhow::anyhow!("{err}"))?;
+        engine.refresh()?;
+        Ok(engine
+            .active_website_overrides_by_list(now)?
+            .into_iter()
+            .map(|(list, grant)| menu::GrantEntry {
+                list_id: list.id,
+                list_name: list.name.clone(),
+                grant,
+            })
+            .collect())
+    })() {
+        Ok(grants) => grants,
+        Err(error) => {
+            tracing::warn!(%error, "Could not load override cancellation menu entries");
+            Vec::new()
+        }
+    };
+    grants.sort_unstable_by(|a, b| {
+        (&a.grant.hostname, &a.list_name, a.list_id).cmp(&(
+            &b.grant.hostname,
+            &b.list_name,
+            b.list_id,
+        ))
+    });
+    let selection = menu::track(window, &grants, now.timestamp_millis());
+    let selected = match selection {
+        menu::CANCEL_ALL if grants.len() > 1 => grants.as_slice(),
+        index if index >= menu::FIRST_GRANT => {
+            let Some(entry) = grants.get(index - menu::FIRST_GRANT) else {
+                return 0;
+            };
+            std::slice::from_ref(entry)
+        }
+        _ => return selection,
+    };
+    if let Err(error) =
+        state.cancel_website_overrides(selected.iter().map(|entry| (entry.list_id, &entry.grant)))
+    {
+        tracing::warn!(%error, "Could not cancel Intentional Overrides");
+        balloon(
+            icon,
+            "Could not cancel Intentional Overrides",
+            &error.to_string(),
+        );
+    }
+    0
 }
 
 enum WindowRequest {

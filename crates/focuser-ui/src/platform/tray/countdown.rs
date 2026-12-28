@@ -33,6 +33,10 @@ struct Remaining {
     unit: i64,
 }
 
+pub(super) fn remaining_label(expires_at_ms: i64, now_ms: i64) -> String {
+    Remaining::new(expires_at_ms.saturating_sub(now_ms)).label(true)
+}
+
 impl Remaining {
     fn new(ms: i64) -> Self {
         let (value, unit) = match ms {

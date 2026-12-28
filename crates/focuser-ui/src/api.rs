@@ -1514,6 +1514,20 @@ mod tests {
                 .iter()
                 .all(|scope| scope.rules.allowed_wildcards.is_empty())
         );
+        let grants = state
+            .engine
+            .lock()
+            .unwrap()
+            .active_website_overrides(now)
+            .unwrap();
+        state
+            .cancel_website_overrides([(list.id, &grants[0])])
+            .unwrap();
+        // The actual listener's input-based cache must reject the old grant even
+        // at the same timestamp and before a blocker or tray notification runs.
+        let cancelled = super::api_rules(&state, &cache, false, || now);
+        assert!(!Arc::ptr_eq(&cancelled, &before_sleep));
+        assert_eq!(cancelled.tag, after_resume.tag);
         assert_eq!(
             request(&addr, "POST", "/api/intentional-override", Some("{}")),
             r#"{"error":"not found"}"#

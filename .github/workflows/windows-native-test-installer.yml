@@ -47,6 +47,20 @@ jobs:
             'refs/heads/codex/stage-6d-personal-packaging',
             'refs/heads/codex/stage-6e-packaging-hardening'
           )
+          $final = $env:GITHUB_REF -ceq 'refs/heads/codex/focuser-1.0-final'
+          if ($final) {
+            if ('${{ github.event.repository.visibility }}' -ne 'private') {
+              throw 'The 1.0 installer requires private artifact delivery. Public Actions artifacts are disabled for this candidate.'
+            }
+            if ($env:GITHUB_REPOSITORY -cne 'Enderitos/Focuser-edited' -or
+                $env:NATIVE_VARIANT -cne 'native-slint' -or
+                $env:SOURCE_SHA -cne $env:GITHUB_SHA -or
+                $env:SOURCE_SHA -cne $env:PACKAGING_WORKFLOW_SHA) {
+              throw 'Personal 1.0 setup requires the exact upstream Slint source and workflow revision.'
+            }
+            $env:SOURCE_BRANCH = 'codex/focuser-1.0-final'
+            "SOURCE_BRANCH=$env:SOURCE_BRANCH" >> $env:GITHUB_ENV
+          }
           if ($watchdog) {
             if ($env:GITHUB_REPOSITORY -cne 'Enderitos/Focuser-edited' -or
                 $env:NATIVE_VARIANT -cne 'native-slint' -or
@@ -103,6 +117,11 @@ jobs:
           $previewRunId = $null
           $trayRunId = $null
           $trayJob = 'compile'
+          if ($final) {
+            $traySteps += @('Verify Defender is active', 'Inspect and compile the native desktop and messaging host',
+              'Test native NSIS upgrade safety', 'Test shared Mindful Unlock protection',
+              'Test classic Win32 browser synchronization')
+          }
           if ($watchdog) {
             $trayJob = 'uninstall'
             $traySteps = @(
@@ -123,10 +142,19 @@ jobs:
               'Check scheduled Slint runtime validation and report hosted shell limits',
               'Test payload rejection paths', 'Stage the release binaries and manifest', 'Upload the validated Slint payload'
             )
-            $preview = Find-ValidatedRun 'windows-stage-6d-payload.yml' 'preview' $requiredPreview 'c34c571d6d4ca63f54e61f6df1b1ed5529eb9678' $previewRunId
-            if (-not $preview) { throw "No successful windows-slint-preview.yml validation for $env:SOURCE_SHA on $env:SOURCE_BRANCH" }
+            if ($final) {
+              $previewWorkflow = 'windows-slint-preview.yml'
+              $previewSha = $env:SOURCE_SHA
+              $requiredPreview += @('Verify Defender is active', 'Test HTTP wire bytes and allocation limits',
+                'Test shared rules, policy and CLI', 'Confirm Defender stayed active')
+            } else {
+              $previewWorkflow = 'windows-stage-6d-payload.yml'
+              $previewSha = 'c34c571d6d4ca63f54e61f6df1b1ed5529eb9678'
+            }
+            $preview = Find-ValidatedRun $previewWorkflow 'preview' $requiredPreview $previewSha $previewRunId
+            if (-not $preview) { throw "No successful $previewWorkflow validation and authenticated payload for $env:SOURCE_SHA on $env:SOURCE_BRANCH" }
             $signedSteps = @('Attest immutable Slint payload', 'Verify published payload through the installer download path')
-            $signed = Find-ValidatedRun 'windows-stage-6d-payload.yml' 'provenance' $signedSteps 'c34c571d6d4ca63f54e61f6df1b1ed5529eb9678' $preview.id
+            $signed = Find-ValidatedRun $previewWorkflow 'provenance' $signedSteps $previewSha $preview.id
             if (-not $signed -or $signed.run_attempt -ne $preview.run_attempt) { throw 'Missing validated Slint provenance for this attempt' }
             "PREVIEW_ATTEMPT=$($preview.run_attempt)" >> $env:GITHUB_ENV
             "PREVIEW_CI=$($preview.id)" >> $env:GITHUB_ENV
@@ -135,7 +163,18 @@ jobs:
           if ($watchdog) { $env:SOURCE_BRANCH = 'codex/stage-6d-scheduling-startup' }
           $tray = Find-ValidatedRun 'windows-native-tray.yml' $trayJob $traySteps $env:SOURCE_SHA $trayRunId
           if ($tray) {
-            if ($watchdog) {
+            if ($final) {
+              $removalSteps = @('Verify Defender is active', 'Test native removal and account cleanup decisions',
+                'Test native NSIS journal replacement and Installed apps registration',
+                'Test safe application data deletion', 'Test preservation of unrelated hosts entries')
+              $removal = Find-ValidatedRun 'windows-native-tray.yml' 'uninstall' $removalSteps $env:SOURCE_SHA $tray.id
+              if (-not $removal -or $removal.run_attempt -ne $tray.run_attempt) {
+                throw 'Missing validated native uninstall evidence from the same run and attempt.'
+              }
+              "ORDINARY_CI=$($tray.id)" >> $env:GITHUB_ENV
+              "UNINSTALL_CI=$($removal.id)" >> $env:GITHUB_ENV
+              "STRICT_PERSONAL_INVENTORY=true" >> $env:GITHUB_ENV
+            } elseif ($watchdog) {
               $trayCompileSteps = @(
                 'Inspect and compile the native desktop and messaging host',
                 'Test Windows startup task settings',
@@ -169,6 +208,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ inputs.source_sha }}
+          fetch-depth: ${{ github.ref_name == 'codex/focuser-1.0-final' && '0' || '1' }}
           persist-credentials: false
       - name: Verify packaged source
         shell: pwsh
@@ -181,6 +221,13 @@ jobs:
         with:
           toolchain: 1.100.1
           targets: x86_64-pc-windows-msvc
+      - name: Verify Stage 8 source changes and Windows protection
+        if: github.ref_name == 'codex/focuser-1.0-final'
+        shell: powershell
+        run: |
+          python .github/scripts/verify_final_source.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./.github/scripts/require_test_defender.ps1
       - name: Test maintenance process detection
         shell: powershell
         run: ./crates/focuser-ui/nsis/machine-startup.test.ps1
@@ -377,8 +424,28 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
+      - name: Check Defender and scan final setup before attestation
+        if: github.ref_name == 'codex/focuser-1.0-final'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = @(Get-ChildItem -LiteralPath native-test-output -Filter '*.exe' -File)
+          if ($installer.Count -ne 1) { throw 'Expected one installer to scan.' }
+          $expected = (Get-Content -LiteralPath native-test-output/build-evidence.json -Raw | ConvertFrom-Json).installer_sha256
+          Start-MpScan -ScanType CustomScan -ScanPath $installer[0].FullName
+          $status = Get-MpComputerStatus
+          if (!$status.AMServiceEnabled -or !$status.AntivirusEnabled -or !$status.RealTimeProtectionEnabled) {
+            throw 'Defender and real-time protection must remain enabled.'
+          }
+          if ((Get-MpThreatDetection | ForEach-Object Resources) -match [regex]::Escape($installer[0].FullName)) {
+            throw 'Defender reported the installer. Hold the binary for investigation.'
+          }
+          if ((Get-FileHash -LiteralPath $installer[0].FullName -Algorithm SHA256).Hash -ine $expected) {
+            throw 'The installer changed after inventory verification.'
+          }
+
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
-        if: ${{ github.event.repository.visibility == 'public' }}
+        if: ${{ github.event.repository.visibility == 'public' || github.ref_name == 'codex/focuser-1.0-final' }}
         with:
           subject-path: |
             native-test-output/*.exe

@@ -484,10 +484,11 @@ mod tests {
                     String::from_utf8_lossy(&output.stderr)
                 );
             }
-            if process::window_titles()
-                .get(&pid)
-                .is_some_and(|titles| titles.iter().any(|title| title == "focuser-stubborn-marker"))
-            {
+            if process::window_titles().get(&pid).is_some_and(|titles| {
+                titles
+                    .iter()
+                    .any(|title| title == "focuser-stubborn-marker")
+            }) {
                 break;
             }
             if waited.elapsed() >= Duration::from_secs(30) {
@@ -510,11 +511,16 @@ mod tests {
             process::terminate(pid)
         };
         let asked = std::cell::Cell::new(false);
-        closer.close(&blocked, t, |pid| {
-            let sent = process::ask_to_close(pid);
-            asked.set(sent);
-            sent
-        }, force);
+        closer.close(
+            &blocked,
+            t,
+            |pid| {
+                let sent = process::ask_to_close(pid);
+                asked.set(sent);
+                sent
+            },
+            force,
+        );
         std::thread::sleep(Duration::from_secs(2));
         let alive_after_asking = form.try_wait().unwrap().is_none();
         closer.close(&blocked, t + 10 * SEC, process::ask_to_close, force);

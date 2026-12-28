@@ -330,15 +330,22 @@ fn native_protection_restarts_on_wrong_character_and_keeps_override_editing() {
     // SAFETY: Use this module's instance to register and create test controls.
     let instance = unsafe { HINSTANCE(GetModuleHandleW(None).unwrap().0) };
     super::super::register_for_test(instance);
-    let panel = PolicyWindow::open(HWND::default(), &state, Some(id), PolicyKind::Protection)
-        .unwrap();
+    let panel =
+        PolicyWindow::open(HWND::default(), &state, Some(id), PolicyKind::Protection).unwrap();
     let Form::Protection(form) = &panel.form else {
         panic!("expected the protection form");
     };
     set_text(form.challenge, "aB1");
     let type_char = |character: char| {
         // SAFETY: Send a single typed character to this thread's live edit control.
-        unsafe { SendMessageW(form.response, WM_CHAR, WPARAM(character as usize), LPARAM(1)) };
+        unsafe {
+            SendMessageW(
+                form.response,
+                WM_CHAR,
+                WPARAM(character as usize),
+                LPARAM(1),
+            )
+        };
     };
     type_char('a');
     type_char('B');

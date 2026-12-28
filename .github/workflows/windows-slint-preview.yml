@@ -2,7 +2,7 @@ name: Windows Slint preview
 
 on:
   push:
-    branches: [native-win32-website-management, codex/slint-websites-ci, native-win32-watchdog, codex/stage-6a-windows-reliability, codex/stage-6b-native-recovery, codex/stage-6c-extension-reliability, codex/stage-6d-scheduling-startup]
+    branches: [native-win32-website-management, codex/slint-websites-ci, native-win32-watchdog, codex/stage-6a-windows-reliability, codex/stage-6b-native-recovery, codex/stage-6c-extension-reliability, codex/stage-6d-scheduling-startup, codex/focuser-1.0-final]
   workflow_dispatch:
 
 concurrency:
@@ -18,6 +18,7 @@ env:
   PREVIEW_CI: ${{ github.run_id }}
   PREVIEW_ATTEMPT: ${{ github.run_attempt }}
   CARGO_INCREMENTAL: '0'
+  PUBLISH_PAYLOAD: ${{ github.ref_name != 'codex/stage-6a-windows-reliability' && github.ref_name != 'codex/stage-6b-native-recovery' && github.ref_name != 'codex/stage-6c-extension-reliability' && github.ref_name != 'codex/stage-6d-scheduling-startup' && (github.ref_name != 'codex/focuser-1.0-final' || github.event.repository.visibility == 'private') }}
 
 jobs:
   preview:
@@ -35,6 +36,10 @@ jobs:
         with:
           toolchain: 1.100.1
           targets: x86_64-pc-windows-msvc
+      - name: Verify Defender is active
+        if: github.ref_name == 'codex/focuser-1.0-final'
+        shell: powershell
+        run: ./.github/scripts/require_test_defender.ps1
       # Cache dependencies only on upstream pushes. Manual validation is cache-free.
       - name: Cache Slint preview dependencies
         if: github.repository == 'Enderitos/Focuser-edited' && github.event_name == 'push'
@@ -52,8 +57,17 @@ jobs:
           if ($deps -match '^(tauri(?:-| )|wry |webview2|wgpu |femtovg |skia-safe )') { throw 'Unexpected browser or GPU renderer dependency' }
       - name: Build release Slint UI, native messaging host and CLI
         run: python .github/scripts/slint_payload.py build
+      - name: Apply the 1.0 artifact distribution hold
+        if: env.PUBLISH_PAYLOAD == 'true' && github.event.repository.visibility != 'private'
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ui = @($metadata.packages | Where-Object name -ceq 'focuser-ui')
+          if ($ui.Count -ne 1) { throw 'Expected one desktop package version.' }
+          if ($ui[0].version -match '^1\.') { 'PUBLISH_PAYLOAD=false' >> $env:GITHUB_ENV }
       - name: Stage the release binaries and manifest
-        if: github.ref_name != 'codex/stage-6a-windows-reliability' && github.ref_name != 'codex/stage-6b-native-recovery' && github.ref_name != 'codex/stage-6c-extension-reliability' && github.ref_name != 'codex/stage-6d-scheduling-startup'
+        if: env.PUBLISH_PAYLOAD == 'true'
         id: stage
         run: |
           python .github/scripts/slint_payload.py stage "$env:RUNNER_TEMP/slint-payload"
@@ -93,6 +107,9 @@ jobs:
         if: ${{ !cancelled() }}
         # Match the host and CLI build's features while running only host tests.
         run: cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-native -p focuser-cli --bin focuser-native --test native_messaging
+      - name: Test shared rules, policy and CLI
+        if: github.ref_name == 'codex/focuser-1.0-final'
+        run: cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-common -p focuser-core -p focuser-app -p focuser-cli
       - name: Test startup settings, maintenance guards, and exit recovery
         if: ${{ !cancelled() }}
         shell: powershell
@@ -108,8 +125,16 @@ jobs:
         run: ./crates/focuser-ui/nsis/slint-scheduled.test.ps1 -ReportHostedShellLimitation
       - name: Test payload rejection paths
         run: python .github/scripts/test_slint_payload.py
+      - name: Confirm Defender stayed active
+        if: ${{ !cancelled() && github.ref_name == 'codex/focuser-1.0-final' }}
+        shell: powershell
+        run: |
+          $status = Get-MpComputerStatus
+          if (!$status.AMServiceEnabled -or !$status.AntivirusEnabled -or !$status.RealTimeProtectionEnabled) {
+            throw 'Microsoft Defender and real-time protection must remain enabled.'
+          }
       - name: Upload the validated Slint payload
-        if: github.ref_name != 'codex/stage-6a-windows-reliability' && github.ref_name != 'codex/stage-6b-native-recovery' && github.ref_name != 'codex/stage-6c-extension-reliability' && github.ref_name != 'codex/stage-6d-scheduling-startup'
+        if: env.PUBLISH_PAYLOAD == 'true'
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -119,7 +144,7 @@ jobs:
           retention-days: 14
 
   provenance:
-    if: github.ref_name != 'codex/stage-6a-windows-reliability' && github.ref_name != 'codex/stage-6b-native-recovery' && github.ref_name != 'codex/stage-6c-extension-reliability' && github.ref_name != 'codex/stage-6d-scheduling-startup'
+    if: needs.preview.outputs.artifact_id != ''
     needs: preview
     runs-on: windows-2025
     timeout-minutes: 10

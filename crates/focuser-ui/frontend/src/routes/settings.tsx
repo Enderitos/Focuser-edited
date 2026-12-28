@@ -374,7 +374,7 @@ function SoundFile() {
 function Version({ value }: { value?: string }) {
   return (
     <span className="text-muted-foreground text-sm tabular-nums">
-      {value ? `Focuser ${value}` : "—"}
+      {value ? `Focuser ${value.replace(/^(\d+\.\d+)\.0$/, "$1")}` : "—"}
     </span>
   );
 }

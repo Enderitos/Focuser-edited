@@ -1,6 +1,8 @@
-//! Use Win32's popup tracking and paint the two menu rows in Focuser's colors.
+//! Track short-lived Win32 menus on the tray thread.
 use std::cell::Cell;
 
+use focuser_common::types::EntityId;
+use focuser_core::intentional_override::SiteGrant;
 use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, POINT, SIZE, WPARAM},
@@ -18,22 +20,91 @@ use windows::{
     core::{PCWSTR, Result, w},
 };
 
-use super::{OPEN, QUIT};
+use super::{OPEN, QUIT, countdown};
 
 const ITEMS: [(usize, PCWSTR); 2] = [(OPEN, w!("Open Focuser")), (QUIT, w!("Quit"))];
+pub(super) const CANCEL_ALL: usize = 3;
+pub(super) const FIRST_GRANT: usize = 4;
+
+pub(super) struct GrantEntry {
+    pub list_id: EntityId,
+    pub list_name: String,
+    pub grant: SiteGrant,
+}
 
 struct Popup(HMENU);
 
 impl Popup {
-    fn new() -> Result<Self> {
-        // SAFETY: The menu is private to this thread and owns copied labels.
+    fn empty() -> Result<Self> {
+        // SAFETY: The menu is private to this thread.
+        Ok(Self(unsafe { CreatePopupMenu()? }))
+    }
+
+    fn new(grants: &[GrantEntry], now_ms: i64) -> Result<Self> {
+        let menu = Self::empty()?;
+        // SAFETY: Win32 copies the labels before returning.
         unsafe {
-            let menu = Self(CreatePopupMenu()?);
             for (command, label) in ITEMS {
                 AppendMenuW(menu.0, MF_STRING, command, label)?;
             }
-            Ok(menu)
         }
+        match grants {
+            [] => {}
+            [entry] => menu.append(
+                MF_STRING,
+                FIRST_GRANT,
+                &format!("Cancel override for {}", grant_label(&entry.grant, now_ms)),
+            )?,
+            _ => {
+                let overrides = Self::empty()?;
+                let mut command = FIRST_GRANT;
+                for group in grants.chunk_by(|a, b| a.grant.hostname == b.grant.hostname) {
+                    if let [entry] = group {
+                        overrides.append(MF_STRING, command, &grant_label(&entry.grant, now_ms))?;
+                        command += 1;
+                        continue;
+                    }
+                    let host = Self::empty()?;
+                    for entry in group {
+                        let time = countdown::remaining_label(entry.grant.expires_at_ms, now_ms);
+                        let mut name = entry.list_name.clone();
+                        if group.iter().filter(|other| other.list_name == name).count() > 1 {
+                            name.push_str(&format!(" [{}]", entry.list_id));
+                        }
+                        host.append(MF_STRING, command, &format!("{name} ({time} left)"))?;
+                        command += 1;
+                    }
+                    overrides.submenu(host, &group[0].grant.hostname)?;
+                }
+                overrides.append(MF_SEPARATOR, 0, "")?;
+                overrides.append(MF_STRING, CANCEL_ALL, "Cancel all overrides")?;
+                menu.submenu(overrides, "Cancel Intentional Overrides")?;
+            }
+        }
+        Ok(menu)
+    }
+
+    fn append(&self, flags: MENU_ITEM_FLAGS, id: usize, label: &str) -> Result<()> {
+        // Escape native access-key markup and prevent user list names from
+        // inserting an accelerator, line break, or embedded terminator.
+        let mut text = Vec::new();
+        for ch in label.chars() {
+            let ch = if ch.is_control() { ' ' } else { ch };
+            if ch == '&' {
+                text.push(b'&' as u16);
+            }
+            text.extend_from_slice(ch.encode_utf16(&mut [0; 2]));
+        }
+        text.push(0);
+        // SAFETY: The UTF-16 buffer is terminated and lives through the call.
+        unsafe { AppendMenuW(self.0, flags, id, PCWSTR(text.as_ptr())) }
+    }
+
+    fn submenu(&self, child: Self, label: &str) -> Result<()> {
+        self.append(MF_POPUP, child.0.0 as usize, label)?;
+        // Win32 recursively destroys attached submenus with the parent.
+        std::mem::forget(child);
+        Ok(())
     }
 
     fn style(&self, style: &Style) -> Result<()> {
@@ -59,6 +130,11 @@ impl Popup {
         }
         Ok(())
     }
+}
+
+fn grant_label(grant: &SiteGrant, now_ms: i64) -> String {
+    let time = countdown::remaining_label(grant.expires_at_ms, now_ms);
+    format!("{} ({time} left)", grant.hostname)
 }
 
 impl Drop for Popup {
@@ -155,12 +231,12 @@ impl Drop for Style {
     }
 }
 
-pub(super) fn track(window: HWND) -> usize {
+pub(super) fn track(window: HWND, grants: &[GrantEntry], now_ms: i64) -> usize {
     // SAFETY: This runs on the tray thread. The temporary thread context uses
     // physical cursor coordinates and is restored after tracking.
     unsafe {
         let old_context = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let result = track_popup(window);
+        let result = track_popup(window, grants, now_ms);
         if !old_context.0.is_null() {
             SetThreadDpiAwarenessContext(old_context);
         }
@@ -171,23 +247,28 @@ pub(super) fn track(window: HWND) -> usize {
     }
 }
 
-unsafe fn track_popup(window: HWND) -> Result<usize> {
+unsafe fn track_popup(window: HWND, grants: &[GrantEntry], now_ms: i64) -> Result<usize> {
     // SAFETY: The menu and all of its drawing resources stay alive through the
     // synchronous tracking call.
     unsafe {
         let mut point = POINT::default();
         GetCursorPos(&mut point)?;
-        let style = Style::new(window, point).unwrap_or_else(|error| {
-            tracing::debug!(%error, "Using the system tray menu appearance");
+        // Use standard Win32 layout and keyboard navigation for dynamic rows and submenus.
+        let style = if grants.is_empty() {
+            Style::new(window, point).unwrap_or_else(|error| {
+                tracing::debug!(%error, "Using the system tray menu appearance");
+                None
+            })
+        } else {
             None
-        });
-        let mut menu = Popup::new()?;
+        };
+        let mut menu = Popup::new(grants, now_ms)?;
         let style = match style {
             Some(style) if menu.style(&style).is_ok() => Some(style),
             Some(style) => {
                 drop(menu);
                 drop(style);
-                menu = Popup::new()?;
+                menu = Popup::new(grants, now_ms)?;
                 None
             }
             None => None,
@@ -269,7 +350,7 @@ mod tests {
 
     #[test]
     fn popup_contains_only_open_focuser_and_quit() {
-        let menu = Popup::new().unwrap();
+        let menu = Popup::new(&[], 0).unwrap();
         // SAFETY: The popup is alive and Win32 copies its strings into the provided buffer.
         unsafe {
             assert_eq!(GetMenuItemCount(menu.0), 2);
@@ -282,6 +363,47 @@ mod tests {
                 let length = GetMenuStringW(menu.0, index as u32, Some(&mut buffer), MF_BYPOSITION);
                 assert_eq!(String::from_utf16_lossy(&buffer[..length as usize]), label);
             }
+        }
+    }
+
+    #[test]
+    fn popup_groups_overrides_and_keeps_list_commands_distinct() {
+        let entry = |host: &str, name: &str, expires_at_ms| GrantEntry {
+            list_id: focuser_common::types::new_id(),
+            list_name: name.into(),
+            grant: SiteGrant {
+                hostname: host.into(),
+                expires_at_ms,
+            },
+        };
+        let grants = [
+            entry("example.com", "Focus & study", 120_000),
+            entry("example.com", "Work", 1_000),
+            entry("other.test", "Work", 60_000),
+        ];
+        let single = Popup::new(&grants[..1], 0).unwrap();
+        let multiple = Popup::new(&grants, 0).unwrap();
+        // SAFETY: Menus and submenus remain owned by the live Popup values.
+        unsafe {
+            assert_eq!(GetMenuItemID(single.0, 2), FIRST_GRANT as u32);
+            let mut buffer = [0; 64];
+            let len = GetMenuStringW(single.0, 2, Some(&mut buffer), MF_BYPOSITION);
+            assert_eq!(
+                String::from_utf16_lossy(&buffer[..len as usize]),
+                "Cancel override for example.com (2m left)"
+            );
+            let overrides = GetSubMenu(multiple.0, 2);
+            let same_host = GetSubMenu(overrides, 0);
+            assert_eq!(GetMenuItemCount(same_host), 2);
+            assert_eq!(GetMenuItemID(same_host, 0), FIRST_GRANT as u32);
+            assert_eq!(GetMenuItemID(same_host, 1), FIRST_GRANT as u32 + 1);
+            let len = GetMenuStringW(same_host, 0, Some(&mut buffer), MF_BYPOSITION);
+            assert_eq!(
+                String::from_utf16_lossy(&buffer[..len as usize]),
+                "Focus && study (2m left)"
+            );
+            assert_eq!(GetMenuItemID(overrides, 1), FIRST_GRANT as u32 + 2);
+            assert_eq!(GetMenuItemID(overrides, 3), CANCEL_ALL as u32);
         }
     }
 }

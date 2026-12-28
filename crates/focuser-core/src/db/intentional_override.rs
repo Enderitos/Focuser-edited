@@ -82,6 +82,37 @@ impl Database {
         tx.commit().map_err(db_error)?;
         Ok(true)
     }
+
+    pub(crate) fn cancel_site_grants<'a>(
+        &self,
+        grants: impl IntoIterator<Item = (EntityId, &'a SiteGrant)>,
+        now: i64,
+    ) -> Result<()> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|err| FocuserError::Database(err.to_string()))?;
+        let tx = conn.transaction().map_err(db_error)?;
+        {
+            let mut delete = tx
+                .prepare_cached(
+                    "DELETE FROM intentional_overrides
+                     WHERE list_id = ?1 AND hostname = ?2 AND expires_at = ?3 AND expires_at > ?4",
+                )
+                .map_err(db_error)?;
+            for (list, grant) in grants {
+                delete
+                    .execute(params![
+                        list.to_string(),
+                        grant.hostname,
+                        grant.expires_at_ms,
+                        now
+                    ])
+                    .map_err(db_error)?;
+            }
+        }
+        tx.commit().map_err(db_error)
+    }
 }
 
 fn db_error(error: rusqlite::Error) -> FocuserError {
