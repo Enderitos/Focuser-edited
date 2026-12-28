@@ -204,3 +204,45 @@ fn confetti_spreads_across_the_content_then_leaves_no_redraw() {
     tick(2000);
     assert!(!surface.draw_if_needed(|_| panic!("idle confetti requested a redraw")));
 }
+
+#[test]
+fn sidebar_labels_have_contrast_over_bright_acrylic() {
+    use slint::{Brush, Color};
+
+    let _ = setup();
+    let view = VisualTestWindow::new().unwrap();
+    let theme = view.global::<Theme>();
+    // White accent and backdrop maximize each background channel.
+    theme.set_accent(Color::from_rgb_u8(255, 255, 255));
+    theme.set_desktop_acrylic(true);
+    let Brush::LinearGradient(gradient) = theme.get_sidebar_glass() else {
+        panic!("expected a sidebar gradient");
+    };
+    let rgb =
+        |color: Color| [color.red(), color.green(), color.blue()].map(|v| f64::from(v) / 255.0);
+    let luminance = |rgb: [f64; 3]| {
+        let [r, g, b] = rgb.map(|v| {
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    };
+    let hover = theme.get_hover();
+    let hover_alpha = f64::from(hover.alpha()) / 255.0;
+    let [hover_r, hover_g, hover_b] = rgb(hover);
+    for stop in gradient.stops() {
+        let alpha = f64::from(stop.color.alpha()) / 255.0;
+        let [r, g, b] = rgb(stop.color).map(|v| v * alpha + 1.0 - alpha);
+        let background = [
+            r * (1.0 - hover_alpha) + hover_r * hover_alpha,
+            g * (1.0 - hover_alpha) + hover_g * hover_alpha,
+            b * (1.0 - hover_alpha) + hover_b * hover_alpha,
+        ];
+        let contrast =
+            (luminance(rgb(theme.get_sidebar_ink())) + 0.05) / (luminance(background) + 0.05);
+        assert!(contrast >= 4.5, "sidebar label contrast: {contrast:.2}");
+    }
+}

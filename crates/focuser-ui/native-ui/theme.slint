@@ -25,7 +25,7 @@ export global Theme {
     out property <brush> glass: @linear-gradient(155deg, #252d3bed, #141923f5);
     // Keep a dark scrim for contrast over both light and dark desktop backdrops.
     out property <brush> sidebar-glass: @linear-gradient(155deg,
-        accent.mix(#263142, 0.16).with-alpha(desktop-acrylic ? 0.88 : 1) 0%,
+        accent.mix(#1b222f, 0.13).with-alpha(desktop-acrylic ? 0.90 : 1) 0%,
         #263040.with-alpha(desktop-acrylic ? 0.93 : 1) 28%,
         #151b27.with-alpha(desktop-acrylic ? 0.96 : 1) 100%);
     in-out property <bool> window-active: true;
@@ -50,6 +50,7 @@ export global Theme {
     out property <color> border: #292934;
     out property <color> ink: #f2f2f7;
     out property <color> muted: #a9a9bd;
+    out property <color> sidebar-ink: ink.mix(muted, 0.76);
 }
 
 export component Card inherits Rectangle {

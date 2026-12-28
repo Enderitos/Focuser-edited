@@ -55,9 +55,9 @@ component NavItem inherits Rectangle {
         VerticalLayout {
             width: 20px;
             alignment: center;
-            Image { source: icon; width: Theme.icon-size; height: Theme.icon-size; colorize: selected ? Theme.accent-text : Theme.muted; }
+            Image { source: icon; width: Theme.icon-size; height: Theme.icon-size; colorize: selected ? Theme.accent-text : Theme.sidebar-ink; }
         }
-        Copy { text: label; color: selected ? Theme.ink : Theme.muted; vertical-alignment: center; }
+        Copy { text: label; color: selected ? Theme.ink : Theme.sidebar-ink; vertical-alignment: center; }
     }
 }
 

@@ -11,6 +11,6 @@ All changes are in the temporary Slint UI. The existing software renderer, hold 
 
 ## Verification
 
-The offscreen software-renderer checks cover hold fill geometry and cancellation, pill timing and retargeting, confetti coverage and cleanup, reduced motion and idle redraw. The Windows workflow also runs the native Slint, shared authorization, and classic native checks.
+The offscreen software-renderer checks cover sidebar label contrast, hold fill geometry and cancellation, pill timing and retargeting, confetti coverage and cleanup, reduced motion and idle redraw. The Windows workflow also runs the native Slint, shared authorization, and classic native checks.
 
 Live Windows checks pending include acrylic appearance under light and dark desktop themes, accent changes, keyboard and pointer holds at multiple DPI settings, and subjective animation smoothness during rapid switching and resizing. The official Chrome and Firefox extensions were not exercised live for Stage 7D.
