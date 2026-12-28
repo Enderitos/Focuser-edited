@@ -119,3 +119,6 @@ x11rb = { version = "0.14", features = ["screensaver"] }
 # directly rather than pinning a second copy.
 [target.'cfg(unix)'.dependencies]
 signal-hook = "0.3"
+
+[target.'cfg(windows)'.dev-dependencies]
+tempfile = "3"

@@ -49,7 +49,7 @@ thread_local! {
 }
 
 pub(super) fn open(state: Arc<Backend>, request: ViewRequest) {
-    if let Err(error) = show(state.clone(), request) {
+    if let Err(error) = show(state.clone(), request, navigation::path()) {
         tracing::warn!(%error, "Could not open the Focuser window");
         let _ = state.call::<()>(Request::WindowOpenFailed);
         quit_if_no_windows();
@@ -129,9 +129,13 @@ fn fit_initial_window(window: &slint::Window) {
     });
 }
 
-fn show(state: Arc<Backend>, request: ViewRequest) -> anyhow::Result<()> {
+fn show(
+    state: Arc<Backend>,
+    request: ViewRequest,
+    page_path: Option<std::path::PathBuf>,
+) -> anyhow::Result<()> {
     match request {
-        ViewRequest::Websites => show_websites(state),
+        ViewRequest::Websites => show_websites(state, page_path),
         ViewRequest::Override { from_extension } => {
             let sites: Vec<String> = state
                 .call(Request::OverrideSites { from_extension })
@@ -140,7 +144,7 @@ fn show(state: Arc<Backend>, request: ViewRequest) -> anyhow::Result<()> {
                     Vec::new()
                 });
             if from_extension && sites.is_empty() {
-                show_websites(state)
+                show_websites(state, page_path)
             } else {
                 show_override(state, sites, from_extension)
             }
@@ -158,7 +162,7 @@ fn is_foreground(window: &slint::Window) -> bool {
         })
 }
 
-fn show_websites(state: Arc<Backend>) -> anyhow::Result<()> {
+fn show_websites(state: Arc<Backend>, page_path: Option<std::path::PathBuf>) -> anyhow::Result<()> {
     if let Some(view) = VIEW.with_borrow(|slot| slot.as_ref().map(ComponentHandle::clone_strong)) {
         // A plain activation preserves the current page and any unlock in progress.
         if !view.window().is_visible() {
@@ -171,7 +175,6 @@ fn show_websites(state: Arc<Backend>) -> anyhow::Result<()> {
     timing.mark("websites_component_create_started");
     let view = WebsitesWindow::new()?;
     timing.mark("websites_component_created");
-    let page_path = navigation::path();
     view.set_page(
         page_path
             .as_deref()
@@ -602,6 +605,10 @@ mod tests {
         let extension = ViewRequest::Override {
             from_extension: true,
         };
+        let dir = tempfile::tempdir().unwrap();
+        let page_path = dir.path().join("last-page");
+        navigation::save_page(&page_path, 0).unwrap();
+        let show = |state, request| super::show(state, request, Some(page_path.clone()));
         state.note_website_block("unrelated.test");
         state.request_website_override_offer();
         show(backend.clone(), extension).unwrap();
@@ -711,7 +718,7 @@ mod tests {
         let Event::Run(release) = loop_events.try_recv().unwrap() else {
             panic!("expected to release the Websites window");
         };
-        show_websites(backend.clone()).unwrap();
+        show(backend.clone(), ViewRequest::Websites).unwrap();
         release();
         assert!(websites.window().is_visible());
         assert!(
