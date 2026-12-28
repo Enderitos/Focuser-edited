@@ -22,7 +22,8 @@ export global Theme {
     out property <int> control-weight: 500;
     out property <duration> slide-duration: reduced-motion || !visuals-visible ? 0ms : 150ms;
     out property <duration> toggle-duration: reduced-motion || !visuals-visible ? 0ms : 210ms;
-    out property <brush> glass: @linear-gradient(155deg, #252d3bed, #141923f5);
+    out property <brush> glass: @linear-gradient(155deg, #343d49e8 0%, #171d28ef 45%, #242c39ed 100%);
+    out property <color> glass-tint: accent.with-alpha(0.13);
     // Keep a dark scrim for contrast over both light and dark desktop backdrops.
     out property <brush> sidebar-glass: @linear-gradient(155deg,
         accent.mix(#1b222f, 0.13).with-alpha(desktop-acrylic ? 0.90 : 1) 0%,
@@ -300,11 +301,24 @@ export component Toggle inherits ActionButton {
     }
 }
 
+// Static nested rims provide directional reflections without blur or shadow buffers.
 export component GlassSurface inherits Rectangle {
-    background: Theme.glass;
-    border-width: 1px;
-    border-color: #ffffff26;
-    border-radius: 10px;
+    in property <brush> surface: Theme.glass;
+    background: @linear-gradient(150deg, #ffffff70 0%, #ffffff12 24%, #00000070 65%, #ffffff45 100%);
+    border-radius: 22px;
+    Rectangle {
+        x: 1px; y: 1px;
+        width: parent.width - 2px; height: parent.height - 2px;
+        border-radius: max(0px, root.border-radius - 1px);
+        background: root.surface;
+        Rectangle {
+            x: 1px; y: 1px;
+            width: parent.width - 2px; height: parent.height - 2px;
+            border-radius: max(0px, root.border-radius - 2px);
+            background: @linear-gradient(170deg, #ffffff12 0%, #ffffff00 26%, #ffffff00 78%, #ffffff09 100%);
+        }
+    }
+    @children
 }
 
 export component SelectionPill inherits Rectangle {
@@ -312,10 +326,24 @@ export component SelectionPill inherits Rectangle {
     private property <float> animated-position: index;
     out property <float> position: Theme.slide-duration == 0ms ? index : animated-position;
     animate animated-position { duration: Theme.slide-duration; easing: ease-out; }
-    background: @linear-gradient(180deg, Theme.accent-surface, Theme.accent-surface.mix(#10141c, 0.65));
-    border-width: 1px;
-    border-color: Theme.accent-border;
-    border-radius: 8px;
+    border-radius: self.height / 2;
+    background: @linear-gradient(150deg, #ffffffa0 0%, #ffffff28 23%, #00000050 64%, #ffffff75 100%);
+    Rectangle {
+        x: 1px; y: 1px;
+        width: parent.width - 2px; height: parent.height - 2px;
+        border-radius: self.height / 2;
+        background: @linear-gradient(175deg, #66717e8c 0%, #39435080 47%, #25303c8c 54%, #58657585 100%);
+        Rectangle {
+            x: 1px; y: 1px;
+            width: parent.width - 2px; height: parent.height - 2px;
+            border-radius: self.height / 2;
+            background: Theme.glass-tint;
+            Rectangle {
+                border-radius: self.height / 2;
+                background: @linear-gradient(165deg, #ffffff20 0%, #ffffff00 35%, #ffffff00 70%, #ffffff16 100%);
+            }
+        }
+    }
 }
 
 export component SegmentedTabs inherits GlassSurface {

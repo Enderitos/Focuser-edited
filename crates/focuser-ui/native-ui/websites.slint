@@ -625,8 +625,8 @@ export component WebsitesWindow inherits Window {
         height: root.height;
         GlassSurface {
             width: root.sidebar-width;
-            border-radius: 0px;
-            background: Theme.sidebar-glass;
+            border-radius: 24px;
+            surface: Theme.sidebar-glass;
             SelectionPill {
                 index: root.page == 3 ? 0 : root.page == 1 ? 1 : root.page == 0 ? 2 : root.page == 2 ? 3 : 4;
                 x: 14px;
