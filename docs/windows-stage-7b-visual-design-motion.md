@@ -17,5 +17,7 @@ Base `a6ee49d` on `codex/stage-7a-layout-functional-ux`. Work is on `codex/stage
 
 ## Verification
 
-- `.github/workflows/windows-stage-7b.yml` runs the Windows Slint and classic native checks.
+- The local offscreen Slint regression passed for the motion endpoints, rapid retargeting, reduced motion, bounded confetti and timer cleanup. The Stage 7A hold regression also passed.
+- A 760 × 460 software render exposed an abbreviated tab label and a misaligned remove icon. The follow-up render shows the complete tab labels and centered icon. A separate offscreen render confirmed that right-click opens the answer editing menu and Escape restores the dialog.
+- [Windows CI](https://github.com/Enderitos/Focuser-edited/actions/runs/52225507042) passed both jobs at `c563a95`. The native Slint suite reported 161 passed, 6 ignored and 1 filtered by the existing tray exclusion. All 106 shared command tests passed. The classic native dependency, platform and installer guard checks passed.
 - Live checks still include Windows Settings accent and animation changes while both windows are open, keyboard and pointer use in the answer menu, narrow layouts and DPI, and visual contrast on light and dark accents. Stage 7A live checks and Stage 8 reliability checks retain their prior status.
