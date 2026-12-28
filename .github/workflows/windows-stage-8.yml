@@ -5,6 +5,10 @@ on:
     branches: [codex/stage-8-validation]
   workflow_dispatch:
 
+concurrency:
+  group: windows-stage-8-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -54,9 +58,22 @@ jobs:
       - name: Test installer shortcuts and completion
         shell: powershell
         run: ./crates/focuser-ui/nsis/native-setup-experience.test.ps1
-      - name: Probe scheduled Slint runtime on the hosted desktop
+      - name: Verify protected scheduled Slint runtime on the exact source
         shell: powershell
-        run: ./crates/focuser-ui/nsis/slint-scheduled.test.ps1 -ReportHostedShellLimitation
+        run: |
+          $messages = cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --bin focuser-ui --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) { throw 'Could not locate the Slint runtime test executable.' }
+          $executables = @($messages | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
+            $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'focuser-ui' -and $_.profile.test -and $_.executable
+          })
+          $source = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $source -cne $env:GITHUB_SHA -or $executables.Count -ne 1) {
+            throw 'Expected one protected-runtime test executable from the workflow source.'
+          }
+          $exe = $executables[0].executable
+          $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Output "Testing source $source with Slint test executable SHA-256 $hash"
+          ./crates/focuser-ui/nsis/slint-scheduled.test.ps1 -ExecutablePath $exe -ExpectedSha256 $hash
 
   classic:
     runs-on: windows-2025

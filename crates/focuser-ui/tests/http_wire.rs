@@ -118,7 +118,9 @@ fn allocation_benchmark() {
         "\"a.example\",".repeat(5000)
     );
     let mut output = vec![0; large.len() + 1024];
-    let extra = "ETag: \"test\"\r\nCache-Control: no-cache\r\n";
+    let extra = "ETag: \"test\"\r\nCache-Control: no-cache\r\n\
+                 Access-Control-Allow-Origin: chrome-extension://jpnhbpbcmagoonmaleppldmcnaibkbmj\r\n\
+                 Vary: Origin\r\n";
     for (label, status, body, max_calls) in [
         ("rules_200_small", "200 OK", "{}", 2),
         ("rules_200_large", "200 OK", large.as_str(), 2),

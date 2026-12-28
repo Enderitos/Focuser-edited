@@ -1,4 +1,5 @@
 //! HTTP framing for the resident loopback API.
+use std::fmt::Write as _;
 use std::io::{self, BufRead, IoSlice, Read, Write};
 
 const MAX_HEAD_BYTES: u64 = 32 * 1024;
@@ -172,23 +173,20 @@ pub(super) fn write_response(
     extra: &str,
     response_body: &str,
 ) -> io::Result<()> {
+    let mut headers = String::with_capacity(status.len() + extra.len() + 128);
+    headers.push_str("HTTP/1.1 ");
+    headers.push_str(status);
+    headers.push_str("\r\n");
+    headers.push_str(extra);
     // A 304 has no body, and must not claim a length the full answer lacks.
-    let content = if status.starts_with("304") {
-        String::new()
-    } else {
-        format!(
+    if !status.starts_with("304") {
+        let _ = write!(
+            headers,
             "Content-Type: application/json\r\nContent-Length: {}\r\n",
             response_body.len()
-        )
-    };
-
-    let headers = format!(
-        "HTTP/1.1 {status}\r\n\
-         {extra}\
-         {content}\
-         Connection: close\r\n\
-         \r\n"
-    );
+        );
+    }
+    headers.push_str("Connection: close\r\n\r\n");
 
     if response_body.is_empty() {
         writer.write_all(headers.as_bytes())?;

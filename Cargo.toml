@@ -27,7 +27,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 thiserror = "2"
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
-rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "serde_json"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "fallible_uint", "serde_json"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 directories = "6"
 clap = { version = "4", features = ["derive"] }
