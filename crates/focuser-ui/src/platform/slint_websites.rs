@@ -35,6 +35,8 @@ use windows::Win32::{
 mod acrylic;
 #[path = "slint_appearance.rs"]
 mod appearance;
+#[path = "slint_first_frame.rs"]
+mod first_frame;
 #[path = "slint_navigation.rs"]
 mod navigation;
 #[path = "slint_pages.rs"]
@@ -55,10 +57,14 @@ thread_local! {
 
 pub(super) fn open(state: Arc<Backend>, request: ViewRequest) {
     if let Err(error) = show(state.clone(), request, navigation::path()) {
-        tracing::warn!(%error, "Could not open the Focuser window");
-        let _ = state.call::<()>(Request::WindowOpenFailed);
-        quit_if_no_windows();
+        open_failed(&state, error);
     }
+}
+
+fn open_failed(state: &Backend, error: anyhow::Error) {
+    tracing::warn!(%error, "Could not open the Focuser window");
+    let _ = state.call::<()>(Request::WindowOpenFailed);
+    quit_if_no_windows();
 }
 
 fn win32_hwnd(window: &WinitWindow) -> Option<HWND> {
@@ -170,8 +176,35 @@ fn is_foreground(window: &slint::Window) -> bool {
 fn show_websites(state: Arc<Backend>, page_path: Option<std::path::PathBuf>) -> anyhow::Result<()> {
     if let Some(view) = VIEW.with_borrow(|slot| slot.as_ref().map(ComponentHandle::clone_strong)) {
         // A plain activation preserves the current page and any unlock in progress.
+        if view.get_startup_pending() {
+            return Ok(());
+        }
         if !view.window().is_visible() {
-            view.global::<Theme>().set_visuals_visible(true);
+            let theme = view.global::<Theme>();
+            theme.set_visuals_visible(true);
+            if first_frame::native(&state) {
+                theme.set_desktop_acrylic(false);
+                view.set_startup_pending(true);
+                return first_frame::show(
+                    &view,
+                    theme.get_canvas(),
+                    true,
+                    |view| {
+                        view.show()?;
+                        view.window().request_redraw();
+                        Ok(())
+                    },
+                    move |error| {
+                        VIEW.with_borrow_mut(|slot| {
+                            slot.take();
+                        });
+                        open_failed(&state, error);
+                    },
+                )
+                .inspect_err(|_| {
+                    view.set_startup_pending(false);
+                });
+            }
             view.show()?;
         }
         focus(view.window());
@@ -218,9 +251,10 @@ fn show_websites(state: Arc<Backend>, page_path: Option<std::path::PathBuf>) -> 
     view.on_page_changed(move |_| save());
     let save = save_navigation.clone();
     view.on_dashboard_tab_changed(move || save());
+    let override_state = state.clone();
     view.on_open_intentional_override(move || {
         open(
-            state.clone(),
+            override_state.clone(),
             ViewRequest::Override {
                 from_extension: false,
             },
@@ -240,7 +274,7 @@ fn show_websites(state: Arc<Backend>, page_path: Option<std::path::PathBuf>) -> 
                 // Another open may already have presented the window again.
                 if slot
                     .as_ref()
-                    .is_some_and(|view| !view.window().is_visible())
+                    .is_some_and(|view| !view.get_startup_pending() && !view.window().is_visible())
                 {
                     slot.take();
                 }
@@ -261,17 +295,35 @@ fn show_websites(state: Arc<Backend>, page_path: Option<std::path::PathBuf>) -> 
     let mut first_key = timing;
     view.window().on_winit_window_event(move |_, event| {
         if matches!(event, WindowEvent::RedrawRequested)
-            && let Some(published) = first_redraw.as_ref().and_then(|published| published.get())
+            && let Some(view) = weak.upgrade()
+            && view.get_startup_pending()
+            && view.window().is_visible()
         {
-            first_redraw = None;
+            view.set_startup_pending(false);
+            let published = first_redraw.take().and_then(|published| published.get());
             let redraw = timing.stamp();
-            // Winit draws after this filter returns. Emit only after taking the
-            // queued-turn sample so DebugView cannot stall this measured interval.
-            let _ = slint::invoke_from_event_loop(move || {
+            let backdrop = event_backdrop_request.clone();
+            let refreshed = event_focus.clone();
+            // Slint presents after the filter returns. Reveal and enable Acrylic
+            // on the next event-loop turn, after one opaque mapped frame.
+            let weak = view.as_weak();
+            let _ = slint::spawn_local(async move {
                 let after_redraw = timing.stamp();
-                published.mark("initial_ui_state_published");
-                redraw.mark("first_redraw_dispatched");
-                after_redraw.mark("event_loop_after_first_redraw");
+                if let Some(view) = weak.upgrade() {
+                    first_frame::reveal(view.window());
+                    if view.window().is_visible() {
+                        acrylic::refresh(&view, &backdrop);
+                        focus(view.window());
+                        let foreground = is_foreground(view.window());
+                        set_mindful_window_focus(&view, foreground);
+                        refreshed.set(Some(foreground && !view.get_failed()));
+                    }
+                }
+                if let Some(published) = published {
+                    published.mark("initial_ui_state_published");
+                    redraw.mark("first_redraw_dispatched");
+                    after_redraw.mark("event_loop_after_first_redraw");
+                }
             });
         }
         if first_key.is_enabled()
@@ -283,49 +335,67 @@ fn show_websites(state: Arc<Backend>, page_path: Option<std::path::PathBuf>) -> 
         if matches!(
             event,
             WindowEvent::Focused(true) | WindowEvent::ThemeChanged(_)
-        ) && let Some(view) = weak.upgrade()
+        ) && event_focus.get().is_some()
+            && let Some(view) = weak.upgrade()
+            && !view.get_startup_pending()
         {
             acrylic::refresh(&view, &event_backdrop_request);
         }
         if let WindowEvent::Focused(active) = event
             && let Some(view) = weak.upgrade()
+            && !view.get_startup_pending()
         {
             refresh_on_focus(&view, &event_focus, *active);
         }
         EventResult::Propagate
     });
-    timing.mark("window_show_started");
-    view.show()?;
-    timing.mark("window_show_returned");
-    if let Some(hwnd) = view.window().with_winit_window(win32_hwnd).flatten() {
-        listen_for_mindful_interruptions(hwnd);
-        let weak = view.as_weak();
-        appearance::listen(hwnd, move || {
-            let _ = weak.upgrade_in_event_loop(|view| {
-                if view.window().is_visible() {
-                    appearance::refresh(&view.global::<Theme>());
-                }
-            });
-        });
-    }
-    acrylic::refresh(&view, &backdrop_request);
-    fit_initial_window(view.window());
-    if !is_foreground(view.window()) {
-        focus(view.window());
-    }
-    // The initial snapshot covers the foreground activation just requested.
-    // If Windows left the window in the background, refresh when it gains focus.
-    let foreground = is_foreground(view.window());
-    set_mindful_window_focus(&view, foreground);
-    refreshed_focus.set(Some(foreground && !view.get_failed()));
+    let native = first_frame::native(&state);
+    view.set_startup_pending(native);
+    let canvas = view.global::<Theme>().get_canvas();
     VIEW.with_borrow_mut(|slot| *slot = Some(view.clone_strong()));
-    if let Some(published) = published {
-        published.set(Some(timing.stamp()));
-    }
-    // Winit may have drawn before mapping the window. Request the visible
-    // redraw after final sizing and backdrop changes; pending redraws coalesce.
-    view.window().request_redraw();
-    Ok(())
+    first_frame::show(
+        &view,
+        canvas,
+        native,
+        move |view| {
+            timing.mark("window_show_started");
+            view.show()?;
+            timing.mark("window_show_returned");
+            fit_initial_window(view.window());
+            if let Some(hwnd) = view.window().with_winit_window(win32_hwnd).flatten() {
+                listen_for_mindful_interruptions(hwnd);
+                let weak = view.as_weak();
+                appearance::listen(hwnd, move || {
+                    let _ = weak.upgrade_in_event_loop(|view| {
+                        if view.window().is_visible() {
+                            appearance::refresh(&view.global::<Theme>());
+                        }
+                    });
+                });
+            }
+            if !native {
+                let foreground = is_foreground(view.window());
+                set_mindful_window_focus(&view, foreground);
+                refreshed_focus.set(Some(foreground && !view.get_failed()));
+            }
+            if let Some(published) = published {
+                published.set(Some(timing.stamp()));
+            }
+            view.window().request_redraw();
+            Ok(())
+        },
+        move |error| {
+            VIEW.with_borrow_mut(|slot| {
+                slot.take();
+            });
+            open_failed(&state, error);
+        },
+    )
+    .inspect_err(|_| {
+        VIEW.with_borrow_mut(|slot| {
+            slot.take();
+        });
+    })
 }
 
 fn mindful_window_focused(view: &WebsitesWindow) -> bool {
@@ -429,20 +499,22 @@ fn refresh_on_focus(view: &WebsitesWindow, refreshed: &Cell<Option<bool>>, activ
 fn show_override(state: Arc<Backend>, sites: Vec<String>, preselect: bool) -> anyhow::Result<()> {
     let existing = OVERRIDE.with_borrow(|slot| {
         slot.as_ref()
-            .filter(|view| view.window().is_visible())
+            .filter(|view| view.get_startup_pending() || view.window().is_visible())
             .map(ComponentHandle::clone_strong)
     });
     if let Some(view) = existing {
         if view.get_stage() == OverrideStage::Site {
             website_override::set_sites(&view, sites, preselect);
         }
-        focus(view.window());
+        if !view.get_startup_pending() {
+            focus(view.window());
+        }
         return Ok(());
     }
     let view = OverrideDialog::new()?;
     appearance::refresh(&view.global::<Theme>());
     website_override::set_sites(&view, sites, preselect);
-    website_override::bind(&view, state);
+    website_override::bind(&view, state.clone());
     let weak = view.as_weak();
     view.on_dismiss(move || {
         if let Some(view) = weak.upgrade() {
@@ -459,22 +531,64 @@ fn show_override(state: Arc<Backend>, sites: Vec<String>, preselect: bool) -> an
         release_override();
         slint::CloseRequestResponse::HideWindow
     });
-    view.show()?;
-    if let Some(hwnd) = view.window().with_winit_window(win32_hwnd).flatten() {
-        let weak = view.as_weak();
-        appearance::listen(hwnd, move || {
+    let native = first_frame::native(&state);
+    view.set_startup_pending(native);
+    let weak = view.as_weak();
+    view.window().on_winit_window_event(move |_, event| {
+        if matches!(event, WindowEvent::RedrawRequested)
+            && let Some(view) = weak.upgrade()
+            && view.get_startup_pending()
+            && view.window().is_visible()
+        {
+            view.set_startup_pending(false);
             let _ = weak.upgrade_in_event_loop(|view| {
+                first_frame::reveal(view.window());
                 if view.window().is_visible() {
-                    appearance::refresh(&view.global::<Theme>());
+                    focus(view.window());
                 }
             });
+        }
+        EventResult::Propagate
+    });
+    let canvas = view.global::<Theme>().get_canvas();
+    OVERRIDE.with_borrow_mut(|slot| *slot = Some(view.clone_strong()));
+    first_frame::show(
+        &view,
+        canvas,
+        native,
+        move |view| {
+            view.show()?;
+            fit_initial_window(view.window());
+            if let Some(hwnd) = view.window().with_winit_window(win32_hwnd).flatten() {
+                let weak = view.as_weak();
+                appearance::listen(hwnd, move || {
+                    let _ = weak.upgrade_in_event_loop(|view| {
+                        if view.window().is_visible() {
+                            appearance::refresh(&view.global::<Theme>());
+                        }
+                    });
+                });
+            }
+            view.invoke_focus_entry();
+            if native {
+                view.window().request_redraw();
+            } else {
+                focus(view.window());
+            }
+            Ok(())
+        },
+        move |error| {
+            OVERRIDE.with_borrow_mut(|slot| {
+                slot.take();
+            });
+            open_failed(&state, error);
+        },
+    )
+    .inspect_err(|_| {
+        OVERRIDE.with_borrow_mut(|slot| {
+            slot.take();
         });
-    }
-    fit_initial_window(view.window());
-    view.invoke_focus_entry();
-    focus(view.window());
-    OVERRIDE.with_borrow_mut(|slot| *slot = Some(view));
-    Ok(())
+    })
 }
 
 fn release_override() {

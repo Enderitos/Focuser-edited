@@ -246,3 +246,80 @@ fn sidebar_labels_have_contrast_over_bright_acrylic() {
         assert!(contrast >= 4.5, "sidebar label contrast: {contrast:.2}");
     }
 }
+
+#[test]
+fn dropdown_animates_and_accepts_keys_before_opening_finishes() {
+    use super::DropdownTestWindow;
+    use slint::platform::Key;
+
+    let (surface, tick) = setup();
+    let view = DropdownTestWindow::new().unwrap();
+    view.show().unwrap();
+    surface.set_size(PhysicalSize::new(360, 260));
+    tick(0);
+    let pixels = draw(&surface, 360, 260);
+    assert_eq!(
+        pixels[0],
+        Rgb8Pixel {
+            r: 11,
+            g: 11,
+            b: 17
+        }
+    );
+    assert_eq!(view.get_current_index(), 1);
+
+    view.invoke_open_picker();
+    assert!(view.get_popup_open());
+    assert_eq!(view.get_popup_progress(), 0.0);
+    tick(80);
+    let in_flight = view.get_popup_progress();
+    assert!((0.0..1.0).contains(&in_flight));
+    view.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::DownArrow.into(),
+    });
+    assert_eq!(view.get_current_index(), 2);
+    assert_eq!(view.get_selections(), 1);
+    view.invoke_close_picker();
+    tick(110);
+    let fading = view.get_popup_progress();
+    assert!((0.0..in_flight).contains(&fading));
+    view.invoke_open_picker();
+    assert_eq!(view.get_popup_progress(), fading);
+    tick(300);
+    assert_eq!(view.get_popup_progress(), 1.0);
+    assert!(slint::platform::duration_until_next_timer_update().is_none());
+    view.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Escape.into(),
+    });
+    assert!(view.get_popup_open(), "the closing popup is still drawing");
+    tick(465);
+    assert!(!view.get_popup_open());
+    assert!(slint::platform::duration_until_next_timer_update().is_none());
+    view.invoke_open_picker();
+
+    // Dismiss with a click outside and make sure the shared picker can reopen
+    // with an external selection without emitting another user selection.
+    let outside = LogicalPosition::new(320.0, 220.0);
+    view.window().dispatch_event(WindowEvent::PointerPressed {
+        position: outside,
+        button: PointerEventButton::Left,
+    });
+    view.window().dispatch_event(WindowEvent::PointerReleased {
+        position: outside,
+        button: PointerEventButton::Left,
+    });
+    tick(466);
+    assert!(!view.get_popup_open());
+    view.set_list_index(0);
+    tick(467);
+    view.global::<Theme>().set_reduced_motion(true);
+    view.invoke_open_picker();
+    assert_eq!(view.get_popup_progress(), 1.0);
+    assert_eq!(view.get_current_index(), 0);
+    assert_eq!(view.get_selections(), 1);
+    view.invoke_close_picker();
+    tick(468);
+    assert!(!view.get_popup_open());
+    assert_eq!(view.get_popup_progress(), 0.0);
+    assert!(slint::platform::duration_until_next_timer_update().is_none());
+}

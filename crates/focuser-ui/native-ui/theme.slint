@@ -1,4 +1,4 @@
-import { ComboBox as StandardComboBox, LineEdit as StandardLineEdit } from "std-widgets.slint";
+import { LineEdit as StandardLineEdit, ScrollView } from "std-widgets.slint";
 
 export global Theme {
     in-out property <bool> desktop-acrylic;
@@ -184,14 +184,238 @@ export component HoldAction inherits Rectangle {
     }
 }
 
-export component ComboBox inherits StandardComboBox {
+export component ComboBox inherits Rectangle {
+    in property <[string]> model;
+    in property <bool> enabled: true;
+    in-out property <int> current-index: 0;
+    out property <string> current-value: root.model[root.current-index];
+    out property <bool> has-focus: keys.has-focus || menu.is-open;
+    out property <bool> popup-open: menu.is-open;
+    callback selected(string);
+
+    private property <length> row-height: Theme.compact-control-height;
+    private property <bool> surface-visible: Theme.visuals-visible;
+    private property <bool> motion: !Theme.reduced-motion && root.surface-visible;
+    private property <bool> expanded;
+    private property <bool> closing;
+    private property <bool> pressed-while-open;
+    private property <duration> close-duration: 120ms;
+    private property <float> animated-progress: root.expanded ? 1 : 0;
+    out property <float> popup-progress: root.motion ? root.animated-progress : root.expanded ? 1 : 0;
+    animate animated-progress {
+        duration: !root.motion ? 0ms : root.expanded ? 175ms : root.close-duration;
+        easing: ease-out;
+    }
+
+    min-width: 112px;
+    preferred-width: 160px;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
     height: Theme.control-height;
+    border-radius: 8px;
+    border-width: root.has-focus && root.enabled ? 2px : 1px;
+    border-color: root.has-focus && root.enabled ? Theme.accent-text : Theme.border;
+    background: pointer.has-hover && root.enabled ? Theme.accent-surface : Theme.field;
+    forward-focus: keys;
+    accessible-role: combobox;
+    accessible-enabled: root.enabled;
+    accessible-expandable: true;
+    accessible-expanded: root.expanded;
+    accessible-value: root.current-value;
+    accessible-action-expand => { root.open-menu(); }
+
+    public function open-menu() {
+        if !root.enabled || !Theme.visuals-visible || root.model.length == 0 || (root.expanded && menu.is-open) {
+            return;
+        }
+        if !menu.is-open { root.expanded = false; }
+        // Read the animated value before changing the target so a new popup
+        // starts at zero and reopening can retarget an in-flight close.
+        if root.popup-progress < 1 || !root.expanded {
+            root.closing = false;
+            if !menu.is-open {
+                keys.focus();
+                menu.show();
+            }
+            root.expanded = true;
+        }
+    }
+
+    public function close-menu() {
+        if root.expanded && menu.is-open {
+            root.expanded = false;
+            if root.motion { root.closing = true; }
+            else { menu.close(); }
+        }
+    }
+
+    function select(index: int) {
+        if root.enabled && !root.closing && index >= 0 && index < root.model.length {
+            root.current-index = index;
+            root.selected(root.model[index]);
+        }
+    }
+
+    function move-selection(offset: int) {
+        if root.model.length > 0 {
+            root.select(clamp(root.current-index + offset, 0, root.model.length - 1));
+        }
+    }
+
+    changed popup-open => {
+        if !root.popup-open {
+            root.expanded = false;
+            root.closing = false;
+        }
+    }
+    changed model => {
+        if root.current-index >= root.model.length {
+            root.current-index = root.model.length - 1;
+        }
+        if root.model.length == 0 && menu.is-open { menu.close(); }
+    }
+    changed motion => { if !root.motion && root.closing && menu.is-open { menu.close(); } }
+    changed enabled => { if !root.enabled && menu.is-open { menu.close(); } }
+    changed surface-visible => { if !root.surface-visible && menu.is-open { menu.close(); } }
+    Timer {
+        interval: root.close-duration;
+        running: root.closing && menu.is-open;
+        triggered => { root.closing = false; menu.close(); }
+    }
+
+    // The popup selects on Up/Down, matching the prior Fluent control.
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.UpArrow { root.move-selection(-1); return accept; }
+            if event.text == Key.DownArrow { root.move-selection(1); return accept; }
+            if event.text == Key.Return || event.text == Key.Space { root.open-menu(); return accept; }
+            return reject;
+        }
+    }
+    pointer := TouchArea {
+        enabled: root.enabled;
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                root.pressed-while-open = root.expanded && menu.is-open;
+            }
+        }
+        clicked => {
+            // Slint may already have dismissed the popup on pointer down.
+            if root.pressed-while-open { root.close-menu(); }
+            else { root.open-menu(); }
+        }
+        scroll-event(event) => {
+            if !keys.has-focus { return reject; }
+            if event.delta-y < -2px { root.move-selection(1); return accept; }
+            if event.delta-y > 2px { root.move-selection(-1); return accept; }
+            return reject;
+        }
+    }
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        spacing: 8px;
+        Copy {
+            text: root.current-value;
+            color: root.enabled ? Theme.ink : Theme.disabled-ink;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            accessible-role: none;
+        }
+        Image {
+            width: 14px;
+            height: 14px;
+            source: @image-url("chevron-down.svg");
+            colorize: root.enabled ? Theme.muted : Theme.disabled-ink;
+            cross-axis-self-alignment: center;
+            transform-rotation: root.popup-progress * 180deg;
+            accessible-role: none;
+        }
+    }
+
+    menu := PopupWindow {
+        x: 0;
+        y: root.height + 4px;
+        width: root.width;
+        height: min(6, root.model.length) * root.row-height + 14px;
+        close-policy: close-on-click-outside;
+        forward-focus: menu-keys;
+        menu-keys := FocusScope {
+            focus-on-tab-navigation: false;
+            key-pressed(event) => {
+                if event.text == Key.Escape { root.close-menu(); return accept; }
+                if event.text == Key.Return || event.text == Key.Space {
+                    if root.closing { root.open-menu(); }
+                    else { root.close-menu(); }
+                    return accept;
+                }
+                if event.text == Key.UpArrow { root.move-selection(-1); return accept; }
+                if event.text == Key.DownArrow { root.move-selection(1); return accept; }
+                return reject;
+            }
+            init => { self.focus(); }
+            Rectangle {
+                x: 0px;
+                y: root.motion ? root.popup-progress * 6px : 6px;
+                width: parent.width;
+                height: parent.height - 6px;
+                opacity: root.popup-progress;
+                background: Theme.card;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Theme.accent-border;
+                clip: true;
+                scroll := ScrollView {
+                    x: 4px; y: 4px;
+                    width: parent.width - 8px; height: parent.height - 8px;
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: self.visible-width;
+                    content-height: root.model.length * root.row-height;
+                    content-y: -max(0, root.current-index - 5) * root.row-height;
+                    function reveal() {
+                        let top = max(0, root.current-index) * root.row-height;
+                        if top < -self.content-y { self.content-y = -top; }
+                        else if top + root.row-height > -self.content-y + self.visible-height {
+                            self.content-y = self.visible-height - top - root.row-height;
+                        }
+                    }
+                    private property <int> selected-index: root.current-index;
+                    changed selected-index => { self.reveal(); }
+                    for label[index] in root.model: Rectangle {
+                        y: index * root.row-height;
+                        width: scroll.visible-width;
+                        height: root.row-height;
+                        border-radius: 6px;
+                        background: index == root.current-index ? Theme.accent-surface
+                            : row.has-hover ? Theme.hover : transparent;
+                        accessible-role: list-item;
+                        accessible-label: label;
+                        accessible-item-selectable: true;
+                        accessible-item-selected: index == root.current-index;
+                        accessible-action-default => { root.select(index); root.close-menu(); }
+                        Copy {
+                            x: 8px; width: parent.width - 22px;
+                            text: label;
+                            overflow: elide;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                        row := TouchArea {
+                            enabled: !root.closing;
+                            clicked => { root.select(index); root.close-menu(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 export component BlockListPicker inherits ComboBox {
     in property <int> list-index: -1;
     current-index: root.list-index;
-    // The standard control writes current-index when the user picks a row.
     // Keep the displayed index in sync with later stable-ID resolutions.
     changed list-index => { root.current-index = root.list-index; }
 }

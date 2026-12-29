@@ -293,6 +293,8 @@ export component WebsitesWindow inherits Window {
     default-font-size: Theme.body-size;
     background: Theme.desktop-acrylic ? transparent : Theme.canvas;
 
+    in-out property <bool> startup-pending;
+
     // Leaf IDs retain the existing command routing. Allowances has its own leaf.
     in-out property <int> page: 0;
     in-out property <int> remembered-dashboard-page: 3;
@@ -1239,6 +1241,7 @@ export component OverrideDialog inherits Window {
     min-height: 370px;
     forward-focus: entry;
 
+    in-out property <bool> startup-pending;
     in property <OverrideStage> stage;
     in property <[string]> sites;
     in-out property <string> suggested-site;
@@ -1352,6 +1355,23 @@ export component OverrideDialog inherits Window {
 }
 
 // Instrument the shared controls with an offscreen, deterministic test clock.
+export component DropdownTestWindow inherits Window {
+    background: Theme.canvas;
+    in property <int> list-index: 1;
+    out property <bool> popup-open: picker.popup-open;
+    out property <float> popup-progress: picker.popup-progress;
+    out property <int> current-index: picker.current-index;
+    out property <int> selections;
+    public function open-picker() { picker.open-menu(); }
+    public function close-picker() { picker.close-menu(); }
+    picker := BlockListPicker {
+        x: 12px; y: 12px; width: 170px;
+        model: ["Work", "Reading", "Paused"];
+        list-index: root.list-index;
+        selected => { root.selections += 1; }
+    }
+}
+
 export component VisualTestWindow inherits Window {
     in property <int> selected;
     in property <bool> checked;
