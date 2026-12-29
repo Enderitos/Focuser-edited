@@ -321,7 +321,7 @@ fn bind_timed(
             view.set_page(destination);
             view.set_remembered_rules_page(destination);
             if destination == navigation::WEBSITES {
-                view.set_tab(tab.clamp(0, 1));
+                view.invoke_set_website_tab(tab.clamp(0, 1));
                 page.tab = view.get_tab();
                 page.filter = 0;
                 page.rules_dirty = true;
@@ -2896,9 +2896,11 @@ mod tests {
         assert!(view.get_app_failed());
         assert_eq!(view.get_application_rows().row_count(), 1);
         view.invoke_navigate_page(navigation::BLOCK_LISTS);
+        view.set_draft("stale draft".into());
         view.invoke_open_list_rules(disabled.id.to_string().into(), navigation::WEBSITES, 1);
         assert_eq!(view.get_page(), navigation::WEBSITES);
         assert_eq!(view.get_tab(), 1);
+        assert!(view.get_draft().is_empty());
         assert_eq!(view.get_allowance_rows().row_count(), 0);
         view.invoke_navigate_page(navigation::ALLOWANCES);
         assert_eq!(

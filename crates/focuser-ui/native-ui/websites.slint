@@ -395,7 +395,7 @@ export component WebsitesWindow inherits Window {
         running: root.visible-dashboard-tab == 0;
         triggered => { root.dashboard-live(); }
     }
-    in-out property <int> tab: 0;
+    out property <int> tab: 0;
     property <int> rule-kind: 0;
     private property <bool> rule-kind-manual;
     callback detect-rule-kind(string, bool) -> int;
@@ -626,10 +626,14 @@ export component WebsitesWindow inherits Window {
         root.draft = "";
     }
 
-    function switch-tab(next: int) {
+    public function set-website-tab(next: int) {
         root.tab = next;
         root.rule-kind = 0;
         root.clear-rule-draft();
+    }
+
+    function switch-tab(next: int) {
+        root.set-website-tab(next);
         root.change-tab(next);
     }
 
