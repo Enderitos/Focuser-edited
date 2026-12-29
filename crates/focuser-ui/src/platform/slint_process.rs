@@ -964,7 +964,10 @@ mod tests {
             true.into()
         }
 
-        let mut search = WindowSearch { pid, found: None };
+        let mut search = WindowSearch {
+            pid,
+            found: Ok(None),
+        };
         // SAFETY: the callback uses the search only during this synchronous call.
         unsafe {
             EnumWindows(
