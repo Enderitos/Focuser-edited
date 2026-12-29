@@ -26,7 +26,7 @@ use windows::{
     core::{Error, PCWSTR, Result, w},
 };
 
-use super::{Action, OPEN, QUIT, Row};
+use super::{Action, OPEN, PhysicalDpi, QUIT, Row};
 
 const CLASS: PCWSTR = w!("FocuserTrayAcrylic");
 const BUTTON_ID: usize = 100;
@@ -349,6 +349,7 @@ impl Session {
         accent: u32,
         composition: impl FnOnce(HWND) -> Result<()>,
     ) -> Result<Self> {
+        let _dpi = PhysicalDpi::enter();
         // SAFETY: Creation and synchronous notifications stay on the tray thread.
         // The Box stays stable for the lifetime of the window and its controls.
         unsafe {
@@ -424,6 +425,7 @@ impl Session {
     }
 
     fn show_page(&mut self, index: usize, focus: Option<usize>) -> Result<()> {
+        let _dpi = PhysicalDpi::enter();
         let window = self.window.handle;
         let metrics = &self.data.metrics;
         let page = &self.data.pages[index];

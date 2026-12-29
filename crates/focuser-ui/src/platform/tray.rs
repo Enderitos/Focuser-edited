@@ -357,7 +357,9 @@ fn tray_notification(wparam: WPARAM, lparam: LPARAM) -> Option<usize> {
         WM_CONTEXTMENU if version_four => Some(TRAY_MENU),
         WM_RBUTTONUP if !version_four => Some(TRAY_MENU),
         WM_LBUTTONUP => Some(OPEN),
-        event if version_four && event == (NIN_SELECT | NINF_KEY) => Some(OPEN),
+        event if version_four && (event == NIN_SELECT || event == (NIN_SELECT | NINF_KEY)) => {
+            Some(OPEN)
+        }
         _ => None,
     }
 }
@@ -974,6 +976,7 @@ mod tests {
         assert_eq!(legacy(WM_LBUTTONUP), Some(OPEN));
         assert_eq!(current(WM_CONTEXTMENU), Some(TRAY_MENU));
         assert_eq!(current(WM_RBUTTONUP), None);
+        assert_eq!(current(NIN_SELECT), Some(OPEN));
         assert_eq!(current(NIN_SELECT | NINF_KEY), Some(OPEN));
         assert_eq!(
             tray_notification(WPARAM(2), LPARAM(WM_RBUTTONUP as isize)),
