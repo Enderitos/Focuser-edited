@@ -839,7 +839,7 @@ impl TrayCountdown {
         let mut changes = NOTIFY_ICON_DATA_FLAGS::default();
         if tip != icon.szTip {
             icon.szTip = tip;
-            changes |= NIF_TIP | NIF_SHOWTIP;
+            changes |= NIF_TIP;
         }
         let handle = self
             .rendered
@@ -870,7 +870,11 @@ impl TrayCountdown {
             } else if Shell_NotifyIconW(
                 NIM_MODIFY,
                 &NOTIFYICONDATAW {
-                    uFlags: changes,
+                    uFlags: if changes.contains(NIF_TIP) {
+                        changes | NIF_SHOWTIP
+                    } else {
+                        changes
+                    },
                     ..*icon
                 },
             )
