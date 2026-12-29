@@ -156,7 +156,7 @@ jobs:
             }
             $preview = Find-ValidatedRun $previewWorkflow 'preview' $requiredPreview $previewSha $previewRunId
             if (-not $preview) { throw "No successful $previewWorkflow validation and authenticated payload for $env:SOURCE_SHA on $env:SOURCE_BRANCH" }
-            if ($final -and $preview.run_attempt -ne 1) { throw 'Expected the pinned payload attempt.' }
+            if ($final -and $preview.run_attempt -ne 2) { throw 'Expected the pinned payload attempt.' }
             $signedSteps = @('Attest immutable Slint payload', 'Verify published payload through the installer download path')
             $signed = Find-ValidatedRun $previewWorkflow 'provenance' $signedSteps $previewSha $preview.id
             if (-not $signed -or $signed.run_attempt -ne $preview.run_attempt) { throw 'Missing validated Slint provenance for this attempt' }
