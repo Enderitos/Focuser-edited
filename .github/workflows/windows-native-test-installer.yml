@@ -34,6 +34,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NATIVE_VARIANT: ${{ inputs.variant }}
+          FINAL_STRICT_APPROVAL: ${{ vars.FOCUSER_1_0_STRICT_APPROVAL }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:NATIVE_VARIANT -cnotin @('native-slint', 'native-tray')) {
@@ -49,14 +50,31 @@ jobs:
           )
           $final = $env:GITHUB_REF -ceq 'refs/heads/codex/focuser-1.0-final'
           if ($final) {
-            if ('${{ github.event.repository.visibility }}' -ne 'private') {
-              throw 'The 1.0 installer requires private artifact delivery. Public Actions artifacts are disabled for this candidate.'
-            }
+            $finalSource = '09a6237bc24119a7ade544e9433265a4ae4d515a'
             if ($env:GITHUB_REPOSITORY -cne 'Enderitos/Focuser-edited' -or
                 $env:NATIVE_VARIANT -cne 'native-slint' -or
-                $env:SOURCE_SHA -cne $env:GITHUB_SHA -or
-                $env:SOURCE_SHA -cne $env:PACKAGING_WORKFLOW_SHA) {
+                $env:SOURCE_SHA -cne $finalSource -or
+                $env:GITHUB_SHA -cne $env:PACKAGING_WORKFLOW_SHA) {
               throw 'Personal 1.0 setup requires the exact upstream Slint source and workflow revision.'
+            }
+            if ($env:FINAL_STRICT_APPROVAL -cnotmatch "\A${finalSource}:([0-9a-f]{64})\z") {
+              throw 'Missing the reviewed exact-source strict Windows runtime transcript digest. Stage 8 evidence is historical.'
+            }
+            "FINAL_STRICT_TRANSCRIPT_SHA256=$($Matches[1])" >> $env:GITHUB_ENV
+            $response = gh api "repos/$env:GITHUB_REPOSITORY/compare/$finalSource...$env:PACKAGING_WORKFLOW_SHA"
+            if ($LASTEXITCODE -ne 0) { throw 'Could not compare the packaging workflow revision and approved source.' }
+            $comparison = $response | ConvertFrom-Json
+            if ($comparison.status -cne 'ahead' -or $comparison.merge_base_commit.sha -cne $finalSource -or
+                $null -eq $comparison.files -or $comparison.files.Count -ge 300) {
+              throw 'Expected a complete comparison with the approved application source.'
+            }
+            foreach ($file in $comparison.files) {
+              if ($file.status -cne 'modified' -or $file.filename -cnotin @(
+                  '.github/workflows/windows-native-test-installer.yml', 'docs/maintenance.md'
+              )) { throw "Unexpected post-validation change: $($file.filename)" }
+            }
+            if ('${{ github.event.repository.visibility }}' -ne 'private') {
+              throw 'The 1.0 installer requires private artifact delivery. Public Actions artifacts are disabled for this candidate.'
             }
             $env:SOURCE_BRANCH = 'codex/focuser-1.0-final'
             "SOURCE_BRANCH=$env:SOURCE_BRANCH" >> $env:GITHUB_ENV
@@ -400,6 +418,7 @@ jobs:
             feature = $feature
             preview_ci = if ($preview) { $env:PREVIEW_CI } else { $null }
             preview_attempt = $env:PREVIEW_ATTEMPT
+            strict_runtime_transcript_sha256 = $env:FINAL_STRICT_TRANSCRIPT_SHA256
             slint_artifact_id = $env:SLINT_ARTIFACT_ID
             slint_archive_sha256 = $env:SLINT_ARCHIVE_SHA256
             ordinary_tray_ci = $env:ORDINARY_CI
