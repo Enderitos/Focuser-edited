@@ -122,9 +122,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $run = gh api repos/Enderitos/Focuser-edited/actions/runs/52494705918 | ConvertFrom-Json
+          $run = gh api repos/Enderitos/Focuser-edited/actions/runs/52496999684 | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $run.head_sha -cne $env:SOURCE_SHA -or $run.conclusion -cne 'success' -or $run.run_attempt -ne 1) { throw 'Exact-source Slint CI evidence is missing.' }
-          $jobs = gh api repos/Enderitos/Focuser-edited/actions/runs/52494705918/attempts/1/jobs | ConvertFrom-Json
+          $jobs = gh api repos/Enderitos/Focuser-edited/actions/runs/52496999684/attempts/1/jobs | ConvertFrom-Json
           $preview = @($jobs.jobs | Where-Object { $_.name -ceq 'preview' -and $_.conclusion -ceq 'success' })
           if ($preview.Count -ne 1 -or @($preview[0].steps | Where-Object { $_.name -ceq 'Check scheduled Slint runtime validation and report hosted shell limits' -and $_.conclusion -ceq 'success' }).Count -ne 1) { throw 'Exact-source hosted Slint check is missing.' }
           Write-Output 'Personal strict runtime was separately reported passed for this exact application source.'
@@ -144,7 +144,7 @@ jobs:
           name: focuser-slint-v1-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/slint-payload/*
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
   provenance:
     needs: preview

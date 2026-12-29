@@ -483,14 +483,20 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Attestation verification failed for $($subject.Name)." }
           }
 
+      - name: Label personal validation build
+        if: github.ref_name == 'codex/focuser-1.0-packaging'
+        shell: pwsh
+        run: |
+          'Focuser 1.0.0 Windows x64 personal validation build. This is not an official release.' >> $env:GITHUB_STEP_SUMMARY
+
       # Upload the staging contents so the downloaded ZIP has files at its root.
       - id: installer
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ${{ env.PREVIEW_BUILD == 'true' && 'Focuser-Slint-Websites-Block-Lists-x64' || 'Focuser-Native-Websites-x64' }}
+          name: ${{ github.ref_name == 'codex/focuser-1.0-packaging' && 'Focuser-1.0.0-Windows-x64-Personal-Validation' || (env.PREVIEW_BUILD == 'true' && 'Focuser-Slint-Websites-Block-Lists-x64' || 'Focuser-Native-Websites-x64') }}
           path: native-test-output/*
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
       - name: Verify the uploaded personal installer ZIP
         if: env.STRICT_PERSONAL_INVENTORY == 'true'
