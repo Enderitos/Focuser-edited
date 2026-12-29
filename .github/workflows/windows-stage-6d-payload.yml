@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 env:
-  SOURCE_SHA: 1327e90760c01468747eca163a3735f9f252a4eb
+  SOURCE_SHA: 93ceeeebc3a1e4d6dbcfff434a36d63286ee5893
   SOURCE_BRANCH: codex/focuser-1.0-packaging
   PAYLOAD_WORKFLOW: .github/workflows/windows-stage-6d-payload.yml
   PAYLOAD_WORKFLOW_SHA: ${{ github.sha }}
@@ -122,12 +122,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $run = gh api repos/Enderitos/Focuser-edited/actions/runs/52496999684 | ConvertFrom-Json
+          $run = gh api repos/Enderitos/Focuser-edited/actions/runs/52587668412 | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $run.head_sha -cne $env:SOURCE_SHA -or $run.conclusion -cne 'success' -or $run.run_attempt -ne 1) { throw 'Exact-source Slint CI evidence is missing.' }
-          $jobs = gh api repos/Enderitos/Focuser-edited/actions/runs/52496999684/attempts/1/jobs | ConvertFrom-Json
-          $preview = @($jobs.jobs | Where-Object { $_.name -ceq 'preview' -and $_.conclusion -ceq 'success' })
-          if ($preview.Count -ne 1 -or @($preview[0].steps | Where-Object { $_.name -ceq 'Check scheduled Slint runtime validation and report hosted shell limits' -and $_.conclusion -ceq 'success' }).Count -ne 1) { throw 'Exact-source hosted Slint check is missing.' }
-          Write-Output 'Personal strict runtime was separately reported passed for this exact application source.'
+          $jobs = gh api repos/Enderitos/Focuser-edited/actions/runs/52587668412/attempts/1/jobs | ConvertFrom-Json
+          $slint = @($jobs.jobs | Where-Object { $_.name -ceq 'slint' -and $_.conclusion -ceq 'success' })
+          if ($slint.Count -ne 1 -or @($slint[0].steps | Where-Object { $_.name -ceq 'Test native Slint and backend' -and $_.conclusion -ceq 'success' }).Count -ne 1) { throw 'Exact-source Slint test is missing.' }
+          Write-Output 'Personal strict runtime was reported passed for this exact application source.'
       - name: Test payload rejection paths
         run: python -B -m unittest discover -s validation-tools/.github/scripts -v
       - name: Confirm Defender stayed active
@@ -144,7 +144,7 @@ jobs:
           name: focuser-slint-v1-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/slint-payload/*
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 1
 
   provenance:
     needs: preview
