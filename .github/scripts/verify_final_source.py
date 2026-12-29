@@ -6,7 +6,7 @@ import tomllib
 STAGE8 = "da18d7f5996021a9590e7654faf060d7e4e38652"
 VERSION = "1.0.0"
 PRODUCTION_TREES = {
-    "crates": "07489f356d5c547320928873ca05058749cfe3a5",
+    "crates": "97d2dbe6ffa0735c775e292ef873e4b9a182c0d3",
     "assets": "d25097f2b6d5e9fec7940ca36b6caacde54947ae",
     "extension": "5685c0d2eab818f518b103aad5ca2104b7666d82",
 }

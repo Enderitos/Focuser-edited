@@ -43,9 +43,7 @@ fn embed_native_resources() {
         dword(out, 0);
         dword(out, 0);
         out.extend_from_slice(bytes);
-        while out.len() % 4 != 0 {
-            out.push(0);
-        }
+        out.resize(out.len().next_multiple_of(4), 0);
     }
 
     fn version_block(key: &str, value: &[u8], text: bool, children: &[Vec<u8>]) -> Vec<u8> {
