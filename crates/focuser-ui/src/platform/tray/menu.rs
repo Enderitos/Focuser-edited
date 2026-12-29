@@ -145,12 +145,15 @@ fn style_menu(menu: HMENU, style: &mut Style, dc: HDC) -> Result<()> {
                 continue;
             }
             let label: Vec<_> = String::from_utf16_lossy(&label[..length as usize])
-                .replace("&&", "&").encode_utf16().collect();
+                .replace("&&", "&")
+                .encode_utf16()
+                .collect();
             let mut size = SIZE::default();
             let _ = GetTextExtentPoint32W(dc, &label, &mut size);
             style.labels.push(Label {
                 text: label,
-                width: ((size.cx + style.padding * 3) as u32).clamp(style.min_width, style.max_width),
+                width: ((size.cx + style.padding * 3) as u32)
+                    .clamp(style.min_width, style.max_width),
             });
             let item = MENUITEMINFOW {
                 cbSize: size_of::<MENUITEMINFOW>() as u32,
@@ -222,8 +225,10 @@ impl Style {
                 ..Default::default()
             };
             SystemParametersInfoW(
-                SPI_GETHIGHCONTRAST, contrast.cbSize,
-                Some((&mut contrast as *mut HIGHCONTRASTW).cast()), Default::default(),
+                SPI_GETHIGHCONTRAST,
+                contrast.cbSize,
+                Some((&mut contrast as *mut HIGHCONTRASTW).cast()),
+                Default::default(),
             )?;
             if contrast.dwFlags.contains(HCF_HIGHCONTRASTON) {
                 return Ok(None);
@@ -236,18 +241,30 @@ impl Style {
                 ..Default::default()
             };
             SystemParametersInfoForDpi(
-                SPI_GETNONCLIENTMETRICS.0, metrics.cbSize,
-                Some((&mut metrics as *mut NONCLIENTMETRICSW).cast()), 0, dpi,
+                SPI_GETNONCLIENTMETRICS.0,
+                metrics.cbSize,
+                Some((&mut metrics as *mut NONCLIENTMETRICSW).cast()),
+                0,
+                dpi,
             )?;
             let mut accent = 0;
             if DwmGetColorizationColor(&mut accent, &mut BOOL::default()).is_err() {
                 return Ok(None);
             }
-            let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let mut monitor = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
             let min_width = scale(148);
             let mut max_width = scale(420);
-            if GetMonitorInfoW(MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST), &mut monitor).as_bool() {
-                max_width = max_width.min((monitor.rcWork.right - monitor.rcWork.left).max(0) as u32 / 2);
+            if GetMonitorInfoW(
+                MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST),
+                &mut monitor,
+            )
+            .as_bool()
+            {
+                max_width =
+                    max_width.min((monitor.rcWork.right - monitor.rcWork.left).max(0) as u32 / 2);
             }
             let style = Self {
                 background: CreateSolidBrush(COLORREF(0x272321)),
@@ -260,7 +277,8 @@ impl Style {
                 max_width: max_width.max(min_width),
                 labels: Vec::new(),
             };
-            if style.background.0.is_null() || style.selected.0.is_null() || style.font.0.is_null() {
+            if style.background.0.is_null() || style.selected.0.is_null() || style.font.0.is_null()
+            {
                 return Err(windows::core::Error::from_win32());
             }
             Ok(Some(style))
@@ -307,14 +325,16 @@ unsafe fn track_popup(window: HWND, grants: &[GrantEntry], now_ms: i64) -> Resul
         });
         let mut menu = Popup::new(grants, now_ms)?;
         let style = match style {
-            Some(mut style) => if menu.style(&mut style, window).is_ok() {
-                Some(style)
-            } else {
-                drop(menu);
-                drop(style);
-                menu = Popup::new(grants, now_ms)?;
-                None
-            },
+            Some(mut style) => {
+                if menu.style(&mut style, window).is_ok() {
+                    Some(style)
+                } else {
+                    drop(menu);
+                    drop(style);
+                    menu = Popup::new(grants, now_ms)?;
+                    None
+                }
+            }
             None => None,
         };
         STYLE.set(style);
@@ -347,7 +367,10 @@ pub(super) unsafe fn handle_draw_message(message: u32, data: LPARAM) -> bool {
     let handled = unsafe {
         if message == WM_MEASUREITEM {
             let item = &mut *(data.0 as *mut MEASUREITEMSTRUCT);
-            if let Some(label) = style.label(item.itemData).filter(|_| item.CtlType == ODT_MENU) {
+            if let Some(label) = style
+                .label(item.itemData)
+                .filter(|_| item.CtlType == ODT_MENU)
+            {
                 item.itemWidth = label.width;
                 item.itemHeight = style.row_height;
                 true
@@ -356,7 +379,10 @@ pub(super) unsafe fn handle_draw_message(message: u32, data: LPARAM) -> bool {
             }
         } else {
             let item = &*(data.0 as *const DRAWITEMSTRUCT);
-            if let Some(label) = style.label(item.itemData).filter(|_| item.CtlType == ODT_MENU) {
+            if let Some(label) = style
+                .label(item.itemData)
+                .filter(|_| item.CtlType == ODT_MENU)
+            {
                 FillRect(item.hDC, &item.rcItem, style.background);
                 let saved = SaveDC(item.hDC);
                 if saved != 0 {
@@ -364,8 +390,15 @@ pub(super) unsafe fn handle_draw_message(message: u32, data: LPARAM) -> bool {
                     if item.itemState.0 & ODS_SELECTED.0 != 0 {
                         SelectObject(item.hDC, style.selected);
                         SelectObject(item.hDC, GetStockObject(NULL_PEN));
-                        let _ = RoundRect(item.hDC, rect.left + 2, rect.top + 1, rect.right - 2,
-                            rect.bottom - 1, style.radius, style.radius);
+                        let _ = RoundRect(
+                            item.hDC,
+                            rect.left + 2,
+                            rect.top + 1,
+                            rect.right - 2,
+                            rect.bottom - 1,
+                            style.radius,
+                            style.radius,
+                        );
                     }
                     SelectObject(item.hDC, style.font);
                     SetTextColor(item.hDC, COLORREF(0xf7f2f2));
@@ -373,8 +406,12 @@ pub(super) unsafe fn handle_draw_message(message: u32, data: LPARAM) -> bool {
                     rect.left += style.padding;
                     rect.right -= style.padding * 2;
                     let mut text = label.text.clone();
-                    DrawTextW(item.hDC, &mut text, &mut rect,
-                        DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+                    DrawTextW(
+                        item.hDC,
+                        &mut text,
+                        &mut rect,
+                        DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+                    );
                     let _ = RestoreDC(item.hDC, saved);
                 }
                 true

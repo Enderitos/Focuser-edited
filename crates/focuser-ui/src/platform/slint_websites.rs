@@ -182,12 +182,17 @@ fn show_websites(state: Arc<Backend>, page_path: Option<std::path::PathBuf>) -> 
     let view = WebsitesWindow::new()?;
     appearance::refresh(&view.global::<Theme>());
     timing.mark("websites_component_created");
-    let preference = page_path.as_deref().map(navigation::Navigation::load).unwrap_or_default();
+    let preference = page_path
+        .as_deref()
+        .map(navigation::Navigation::load)
+        .unwrap_or_default();
     view.set_remembered_dashboard_page(preference.dashboard);
     view.set_remembered_rules_page(preference.rules);
     view.set_dashboard_tab(preference.dashboard_tab);
     view.set_page(preference.page);
-    let list_path = page_path.as_ref().map(|path| path.with_file_name("last-list"));
+    let list_path = page_path
+        .as_ref()
+        .map(|path| path.with_file_name("last-list"));
     pages::bind_startup(&view, state.clone(), timing, list_path)?;
     let save_navigation = Rc::new({
         let weak = view.as_weak();

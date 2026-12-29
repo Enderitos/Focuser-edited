@@ -1027,17 +1027,27 @@ impl Page {
         }
     }
 
-    fn add_application(&mut self, view: &WebsitesWindow, rule: focuser_common::types::AppMatchType) -> bool {
-        let result = self.selected.ok_or_else(|| "Choose a block list.".to_owned()).and_then(|list_id| {
-            if self.applications.has_rule(&rule) {
-                return Err("This rule already exists in the selected list.".into());
-            }
-            execute(&self.state, Command::AddAppRule { list_id, rule }).map(|_| ())
-                .map_err(|error| format!("Could not add application rule: {error}"))
-        });
+    fn add_application(
+        &mut self,
+        view: &WebsitesWindow,
+        rule: focuser_common::types::AppMatchType,
+    ) -> bool {
+        let result = self
+            .selected
+            .ok_or_else(|| "Choose a block list.".to_owned())
+            .and_then(|list_id| {
+                if self.applications.has_rule(&rule) {
+                    return Err("This rule already exists in the selected list.".into());
+                }
+                execute(&self.state, Command::AddAppRule { list_id, rule })
+                    .map(|_| ())
+                    .map_err(|error| format!("Could not add application rule: {error}"))
+            });
         let saved = result.is_ok();
         application_feedback(view, result, "Rule added.");
-        if saved { self.applications.refresh(view, &self.state, self.selected); }
+        if saved {
+            self.applications.refresh(view, &self.state, self.selected);
+        }
         saved
     }
 
@@ -2826,15 +2836,21 @@ mod tests {
         let enabled = BlockList::new("Enabled");
         let mut disabled = BlockList::new("Disabled");
         disabled.enabled = false;
-        disabled.applications.push(focuser_common::types::AppRule::executable("test.exe"));
+        disabled
+            .applications
+            .push(focuser_common::types::AppRule::executable("test.exe"));
         db.create_block_list(&enabled).unwrap();
         db.create_block_list(&disabled).unwrap();
         let backend = Arc::new(AppState::new_headless(BlockEngine::new(db).unwrap()));
-        focuser_app::execute(&backend, Command::AllowanceCreate {
-            target: focuser_common::allowance::AllowanceMatch::Domain("example.test".into()),
-            daily_limit_secs: 60,
-            strict_mode: false,
-        }).unwrap();
+        focuser_app::execute(
+            &backend,
+            Command::AllowanceCreate {
+                target: focuser_common::allowance::AllowanceMatch::Domain("example.test".into()),
+                daily_limit_secs: 60,
+                strict_mode: false,
+            },
+        )
+        .unwrap();
         let view = WebsitesWindow::new().unwrap();
         view.set_page(navigation::BLOCK_LISTS);
         bind(&view, Backend::local(backend)).unwrap();
@@ -2846,7 +2862,10 @@ mod tests {
         view.invoke_open_list_rules(disabled.id.to_string().into(), navigation::APPLICATIONS, 0);
         assert_eq!(view.get_page(), navigation::APPLICATIONS);
         assert_eq!(view.get_remembered_rules_page(), navigation::APPLICATIONS);
-        assert_eq!(view.get_application_rows().row_data(0).unwrap().target, "test.exe");
+        assert_eq!(
+            view.get_application_rows().row_data(0).unwrap().target,
+            "test.exe"
+        );
         assert_eq!(view.get_allowance_rows().row_count(), 0);
         view.set_app_value("TEST.EXE".into());
         view.invoke_app_add();
@@ -2858,9 +2877,17 @@ mod tests {
         assert_eq!(view.get_tab(), 1);
         assert_eq!(view.get_allowance_rows().row_count(), 0);
         view.invoke_navigate_page(navigation::ALLOWANCES);
-        assert_eq!(view.get_allowance_rows().row_data(0).unwrap().target, "example.test");
+        assert_eq!(
+            view.get_allowance_rows().row_data(0).unwrap().target,
+            "example.test"
+        );
         assert_eq!(view.get_remembered_rules_page(), navigation::ALLOWANCES);
-        assert_eq!(view.get_lists().row_data(view.get_selected() as usize).unwrap(), "Disabled");
+        assert_eq!(
+            view.get_lists()
+                .row_data(view.get_selected() as usize)
+                .unwrap(),
+            "Disabled"
+        );
     }
 
     #[test]

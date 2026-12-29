@@ -22,7 +22,12 @@ pub(super) struct Navigation {
 
 impl Default for Navigation {
     fn default() -> Self {
-        Self { page: DASHBOARD, dashboard: DASHBOARD, dashboard_tab: 0, rules: WEBSITES }
+        Self {
+            page: DASHBOARD,
+            dashboard: DASHBOARD,
+            dashboard_tab: 0,
+            rules: WEBSITES,
+        }
     }
 }
 
@@ -34,14 +39,18 @@ impl Navigation {
                 page: leaf(page)?,
                 dashboard: leaf(dashboard).filter(|p| matches!(*p, DASHBOARD | BLOCK_LISTS))?,
                 dashboard_tab: dashboard_tab.parse().ok().filter(|n| matches!(n, 0 | 1))?,
-                rules: leaf(rules).filter(|p| matches!(*p, WEBSITES | APPLICATIONS | ALLOWANCES))?,
+                rules: leaf(rules)
+                    .filter(|p| matches!(*p, WEBSITES | APPLICATIONS | ALLOWANCES))?,
             }),
             [old] => {
                 let page = match *old {
                     "Allowances" | "allowances" => ALLOWANCES,
                     other => leaf(other)?,
                 };
-                let mut navigation = Self { page, ..Self::default() };
+                let mut navigation = Self {
+                    page,
+                    ..Self::default()
+                };
                 match page {
                     BLOCK_LISTS => navigation.dashboard = page,
                     WEBSITES | APPLICATIONS | ALLOWANCES => navigation.rules = page,
@@ -54,16 +63,28 @@ impl Navigation {
     }
 
     pub(super) fn load(path: &Path) -> Self {
-        fs::read_to_string(path).ok().and_then(|text| Self::parse(&text)).unwrap_or_default()
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|text| Self::parse(&text))
+            .unwrap_or_default()
     }
 
     pub(super) fn save(self, path: &Path) -> std::io::Result<()> {
-        write_preference(path, &format!("v2 {} {} {} {}", self.page, self.dashboard, self.dashboard_tab, self.rules))
+        write_preference(
+            path,
+            &format!(
+                "v2 {} {} {} {}",
+                self.page, self.dashboard, self.dashboard_tab, self.rules
+            ),
+        )
     }
 }
 
 fn leaf(value: &str) -> Option<i32> {
-    value.parse().ok().filter(|page| matches!(*page, WEBSITES..=ALLOWANCES))
+    value
+        .parse()
+        .ok()
+        .filter(|page| matches!(*page, WEBSITES..=ALLOWANCES))
 }
 
 pub(super) fn saved_list(path: &Path) -> Option<EntityId> {
@@ -103,7 +124,10 @@ mod tests {
             ("Allowances", ALLOWANCES, DASHBOARD, ALLOWANCES),
         ] {
             let preference = Navigation::parse(stored).unwrap();
-            assert_eq!((preference.page, preference.dashboard, preference.rules), (page, dashboard, rules));
+            assert_eq!(
+                (preference.page, preference.dashboard, preference.rules),
+                (page, dashboard, rules)
+            );
         }
     }
 
@@ -112,10 +136,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("last-page");
         assert_eq!(Navigation::load(&path), Navigation::default());
-        let preferences = Navigation { page: SETTINGS, dashboard: DASHBOARD, dashboard_tab: 1, rules: ALLOWANCES };
+        let preferences = Navigation {
+            page: SETTINGS,
+            dashboard: DASHBOARD,
+            dashboard_tab: 1,
+            rules: ALLOWANCES,
+        };
         preferences.save(&path).unwrap();
         assert_eq!(Navigation::load(&path), preferences);
-        for invalid in ["unavailable", "-1", "42", "v2 4 2 1 5", "v2 4 3 6 5", "v2 4 3 1 2"] {
+        for invalid in [
+            "unavailable",
+            "-1",
+            "42",
+            "v2 4 2 1 5",
+            "v2 4 3 6 5",
+            "v2 4 3 1 2",
+        ] {
             fs::write(&path, invalid).unwrap();
             assert_eq!(Navigation::load(&path), Navigation::default());
         }
