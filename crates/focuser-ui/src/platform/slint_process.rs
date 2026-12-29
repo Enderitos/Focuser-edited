@@ -916,6 +916,7 @@ mod tests {
     ) -> windows::core::Result<Option<windows::Win32::Foundation::HWND>> {
         use windows::Win32::{
             Foundation::{BOOL, HWND, LPARAM},
+            Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
             UI::WindowsAndMessaging::{
                 EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
             },
@@ -923,12 +924,15 @@ mod tests {
 
         struct WindowSearch {
             pid: u32,
-            found: Option<HWND>,
+            found: windows::core::Result<Option<HWND>>,
         }
 
         unsafe extern "system" fn find_window(window: HWND, data: LPARAM) -> BOOL {
             // SAFETY: EnumWindows synchronously calls back with this live search and HWND.
             let search = unsafe { &mut *(data.0 as *mut WindowSearch) };
+            if !matches!(search.found, Ok(None)) {
+                return true.into();
+            }
             let mut pid = 0;
             let visible = unsafe {
                 GetWindowThreadProcessId(window, Some(&mut pid));
@@ -940,7 +944,21 @@ mod tests {
                 let mut title = [0; 32];
                 let len = unsafe { GetWindowTextW(window, &mut title) } as usize;
                 if title[..len].iter().copied().eq("Focuser".encode_utf16()) {
-                    search.found = Some(window);
+                    let mut cloaked = 0u32;
+                    // SAFETY: DWM reads the live HWND and writes a DWORD.
+                    let status = unsafe {
+                        DwmGetWindowAttribute(
+                            window,
+                            DWMWA_CLOAKED,
+                            (&raw mut cloaked).cast(),
+                            size_of::<u32>() as u32,
+                        )
+                    };
+                    match status {
+                        Ok(()) if cloaked != 0 => {}
+                        Ok(()) => search.found = Ok(Some(window)),
+                        Err(error) => search.found = Err(error),
+                    }
                 }
             }
             true.into()
@@ -954,7 +972,7 @@ mod tests {
                 LPARAM((&mut search as *mut WindowSearch) as isize),
             )
         }?;
-        Ok(search.found)
+        search.found
     }
 
     #[test]
@@ -1013,6 +1031,24 @@ mod tests {
 
         let websites = create(WINDOW_EX_STYLE::default(), w!("Focuser"));
         assert_eq!(visible_websites_window(pid).unwrap(), Some(websites.0));
+        use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+        let cloak = |cloak| {
+            let value = windows::Win32::Foundation::BOOL::from(cloak);
+            // SAFETY: The HWND belongs to this thread and DWM reads one BOOL.
+            unsafe {
+                DwmSetWindowAttribute(
+                    websites.0,
+                    DWMWA_CLOAK,
+                    (&raw const value).cast(),
+                    size_of_val(&value) as u32,
+                )
+            }
+        };
+        cloak(true).expect("cloak the test window");
+        assert!(unsafe { IsWindowVisible(websites.0) }.as_bool());
+        assert_eq!(visible_websites_window(pid).unwrap(), None);
+        cloak(false).expect("reveal the test window");
+        assert_eq!(visible_websites_window(pid).unwrap(), Some(websites.0));
         drop(websites);
         assert_eq!(visible_websites_window(pid).unwrap(), None);
         drop((other, helper));
@@ -1054,6 +1090,8 @@ mod tests {
             let (_opens, views) = queue::channel(1);
             let mut views = OpenRequests::new(views);
             let session = parent_session(pipe, |request| dispatch(&state, request), ViewRequest::Websites, &mut views, Timing::default(), || {});
+            let stage = std::cell::Cell::new("waiting for the visible, uncloaked Websites window");
+            let ipc_finished = std::cell::Cell::new(false);
             let open_and_close = async {
                 let window = loop {
                     assert!(!child.exited(), "Slint child exited before showing Websites");
@@ -1065,12 +1103,16 @@ mod tests {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 };
                 // SAFETY: send the normal close request to the verified child window.
-                tracing::info!(hwnd = ?window, "Found the Slint Websites HWND; requesting normal close");
+                tracing::info!("Found the visible, uncloaked Websites window; requesting normal close");
                 unsafe { PostMessageW(window, WM_CLOSE, WPARAM(0), LPARAM(0)) }
                     .expect("post WM_CLOSE to the Slint window");
+                stage.set("waiting for the child process to exit after WM_CLOSE");
                 while !child.exited() {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
+                let exit = child.exit_within(Duration::ZERO).expect("read the Slint child exit code");
+                assert_eq!(exit, Some(0), "Slint child must exit cleanly");
+                stage.set("child exited cleanly");
                 tracing::info!("Slint child process exited after the normal close request");
             };
             timeout(CONNECT_TIMEOUT, async {
@@ -1078,9 +1120,14 @@ mod tests {
                 let log_session_end = async {
                     let result = session.await;
                     tracing::info!(?result, "Scheduled Slint IPC session ended");
+                    assert!(result.as_ref().err().is_none_or(closed_pipe), "unexpected IPC failure: {result:?}");
+                    ipc_finished.set(true);
                 };
                 tokio::join!(log_session_end, open_and_close);
-            }).await.expect("Slint child did not show and close its Websites window");
+            }).await.unwrap_or_else(|_| panic!(
+                "Strict Slint lifecycle timed out: {}; IPC completed: {}",
+                stage.get(), ipc_finished.get(),
+            ));
         });
     }
 

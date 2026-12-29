@@ -264,6 +264,12 @@ fn show_websites(state: Arc<Backend>, page_path: Option<std::path::PathBuf>) -> 
     view.window().on_close_requested(move || {
         save_navigation();
         if let Some(view) = weak.upgrade() {
+            let startup_pending = view.get_startup_pending();
+            view.set_startup_pending(false);
+            tracing::info!(
+                startup_pending,
+                "Websites window received a normal close request"
+            );
             view.global::<Theme>().set_visuals_visible(false);
             view.invoke_stop_celebration();
             view.invoke_close_protection();
@@ -277,6 +283,7 @@ fn show_websites(state: Arc<Backend>, page_path: Option<std::path::PathBuf>) -> 
                     .is_some_and(|view| !view.get_startup_pending() && !view.window().is_visible())
                 {
                     slot.take();
+                    tracing::info!("Closed Websites window released");
                 }
             });
             quit_if_no_windows();
@@ -309,15 +316,17 @@ fn show_websites(state: Arc<Backend>, page_path: Option<std::path::PathBuf>) -> 
             let weak = view.as_weak();
             let _ = slint::spawn_local(async move {
                 let after_redraw = timing.stamp();
-                if let Some(view) = weak.upgrade() {
+                if let Some(view) = weak.upgrade()
+                    && view.window().is_visible()
+                    && !view.get_startup_pending()
+                {
                     first_frame::reveal(view.window());
-                    if view.window().is_visible() {
-                        acrylic::refresh(&view, &backdrop);
-                        focus(view.window());
-                        let foreground = is_foreground(view.window());
-                        set_mindful_window_focus(&view, foreground);
-                        refreshed.set(Some(foreground && !view.get_failed()));
-                    }
+                    tracing::info!("Websites first mapped redraw completed");
+                    acrylic::refresh(&view, &backdrop);
+                    focus(view.window());
+                    let foreground = is_foreground(view.window());
+                    set_mindful_window_focus(&view, foreground);
+                    refreshed.set(Some(foreground && !view.get_failed()));
                 }
                 if let Some(published) = published {
                     published.mark("initial_ui_state_published");
@@ -518,6 +527,7 @@ fn show_override(state: Arc<Backend>, sites: Vec<String>, preselect: bool) -> an
     let weak = view.as_weak();
     view.on_dismiss(move || {
         if let Some(view) = weak.upgrade() {
+            view.set_startup_pending(false);
             view.global::<Theme>().set_visuals_visible(false);
             let _ = view.hide();
             release_override();
@@ -526,6 +536,7 @@ fn show_override(state: Arc<Backend>, sites: Vec<String>, preselect: bool) -> an
     let weak = view.as_weak();
     view.window().on_close_requested(move || {
         if let Some(view) = weak.upgrade() {
+            view.set_startup_pending(false);
             view.global::<Theme>().set_visuals_visible(false);
         }
         release_override();
@@ -542,8 +553,8 @@ fn show_override(state: Arc<Backend>, sites: Vec<String>, preselect: bool) -> an
         {
             view.set_startup_pending(false);
             let _ = weak.upgrade_in_event_loop(|view| {
-                first_frame::reveal(view.window());
-                if view.window().is_visible() {
+                if view.window().is_visible() && !view.get_startup_pending() {
+                    first_frame::reveal(view.window());
                     focus(view.window());
                 }
             });
@@ -596,7 +607,7 @@ fn release_override() {
         OVERRIDE.with_borrow_mut(|slot| {
             if slot
                 .as_ref()
-                .is_some_and(|view| !view.window().is_visible())
+                .is_some_and(|view| !view.get_startup_pending() && !view.window().is_visible())
             {
                 slot.take();
             }
@@ -607,6 +618,7 @@ fn release_override() {
 
 fn quit_if_no_windows() {
     if VIEW.with_borrow(Option::is_none) && OVERRIDE.with_borrow(Option::is_none) {
+        tracing::info!("All Slint windows released; requesting event-loop exit");
         let _ = slint::quit_event_loop();
     }
 }
@@ -905,9 +917,13 @@ mod tests {
         show(backend, extension).unwrap();
         let last = OVERRIDE.with_borrow(|slot| slot.as_ref().unwrap().clone_strong());
         assert_eq!(last.get_value(), "other.test");
+        // Simulate WM_CLOSE after mapping but before the startup redraw.
+        // A hidden window cannot deliver that redraw to clear the flag.
+        websites.set_startup_pending(true);
         websites
             .window()
             .dispatch_event(WindowEvent::CloseRequested);
+        assert!(!websites.get_startup_pending());
         let websites_weak = websites.as_weak();
         drop(websites);
         let Event::Run(release) = loop_events.try_recv().unwrap() else {
