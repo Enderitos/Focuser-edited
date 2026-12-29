@@ -285,7 +285,12 @@ fn dropdown_animates_and_accepts_keys_before_opening_finishes() {
     assert!((0.0..in_flight).contains(&fading));
     view.invoke_open_picker();
     assert_eq!(view.get_popup_progress(), fading);
-    tick(300);
+    // Slint can start a retargeted binding on the next rendered frame.
+    tick(126);
+    draw(&surface, 360, 260);
+    tick(210);
+    assert!(view.get_popup_progress() > fading);
+    tick(320);
     assert_eq!(view.get_popup_progress(), 1.0);
     assert!(slint::platform::duration_until_next_timer_update().is_none());
     view.window().dispatch_event(WindowEvent::KeyPressed {
@@ -321,5 +326,36 @@ fn dropdown_animates_and_accepts_keys_before_opening_finishes() {
     tick(468);
     assert!(!view.get_popup_open());
     assert_eq!(view.get_popup_progress(), 0.0);
+    let click = |x, y| {
+        let position = LogicalPosition::new(x, y);
+        view.window().dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+        view.window().dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
+    };
+    click(24.0, 32.0);
+    assert!(view.get_popup_open());
+    click(24.0, 32.0);
+    tick(469);
+    assert!(
+        !view.get_popup_open(),
+        "clicking the selector dismisses without reopening"
+    );
+    click(24.0, 32.0);
+    click(30.0, 150.0);
+    tick(470);
+    assert_eq!(view.get_current_index(), 2);
+    assert_eq!(view.get_selections(), 2);
+    assert!(!view.get_popup_open());
+
+    view.global::<Theme>().set_reduced_motion(false);
+    view.invoke_open_picker();
+    view.global::<Theme>().set_visuals_visible(false);
+    tick(471);
+    assert!(!view.get_popup_open());
     assert!(slint::platform::duration_until_next_timer_update().is_none());
 }
