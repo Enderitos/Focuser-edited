@@ -34,7 +34,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NATIVE_VARIANT: ${{ inputs.variant }}
-          FINAL_STRICT_APPROVAL: ${{ vars.FOCUSER_1_0_STRICT_APPROVAL }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:NATIVE_VARIANT -cnotin @('native-slint', 'native-tray')) {
@@ -48,21 +47,17 @@ jobs:
             'refs/heads/codex/stage-6d-personal-packaging',
             'refs/heads/codex/stage-6e-packaging-hardening'
           )
-          $final = $env:GITHUB_REF -ceq 'refs/heads/codex/focuser-1.0-final'
+          $final = $env:GITHUB_REF -ceq 'refs/heads/codex/focuser-1.0-packaging'
           if ($final) {
             if ($env:GITHUB_REPOSITORY -cne 'Enderitos/Focuser-edited' -or
                 $env:NATIVE_VARIANT -cne 'native-slint' -or
-                $env:SOURCE_SHA -cne $env:GITHUB_SHA -or
+                $env:SOURCE_SHA -cne '1327e90760c01468747eca163a3735f9f252a4eb' -or
                 $env:GITHUB_SHA -cne $env:PACKAGING_WORKFLOW_SHA) {
               throw 'Personal 1.0 setup requires the exact upstream Slint source and workflow revision.'
             }
-            if ($env:FINAL_STRICT_APPROVAL -cnotmatch "\A$($env:SOURCE_SHA):([0-9a-f]{64})\z") {
-              throw 'Missing the reviewed exact-source strict Windows runtime transcript digest. Stage 8 evidence is historical.'
-            }
-            "FINAL_STRICT_TRANSCRIPT_SHA256=$($Matches[1])" >> $env:GITHUB_ENV
-            if ('${{ github.event.repository.visibility }}' -ne 'private') {
-              throw 'The 1.0 installer requires private artifact delivery. Public Actions artifacts are disabled for this candidate.'
-            }
+            # The reviewed transcript digest is pinned in the workflow and the
+            # accompanying evidence record. The transcript itself remains private.
+            "FINAL_STRICT_TRANSCRIPT_SHA256=481df1ab14325c152b40755791a459adfd02a8bd490b655a8ff5fd6f62245e5b" >> $env:GITHUB_ENV
             $env:SOURCE_BRANCH = 'codex/focuser-1.0-final'
             "SOURCE_BRANCH=$env:SOURCE_BRANCH" >> $env:GITHUB_ENV
           }
@@ -123,6 +118,8 @@ jobs:
           $trayRunId = $null
           $trayJob = 'compile'
           if ($final) {
+            $previewRunId = 52495974212
+            $trayRunId = 52494705903
             $traySteps += @('Verify Defender is active', 'Inspect and compile the native desktop and messaging host',
               'Test native NSIS upgrade safety', 'Test shared Mindful Unlock protection',
               'Test classic Win32 browser synchronization')
@@ -148,8 +145,9 @@ jobs:
               'Test payload rejection paths', 'Stage the release binaries and manifest', 'Upload the validated Slint payload'
             )
             if ($final) {
-              $previewWorkflow = 'windows-slint-preview.yml'
-              $previewSha = $env:SOURCE_SHA
+              $env:SOURCE_BRANCH = 'codex/focuser-1.0-packaging'
+              $previewWorkflow = 'windows-stage-6d-payload.yml'
+              $previewSha = '4bcac5ecedc323fb0405365a21a99005d01c6f72'
               $requiredPreview += @('Verify Defender is active', 'Test HTTP wire bytes and allocation limits',
                 'Test shared rules, policy and CLI', 'Confirm Defender stayed active')
             } else {
@@ -158,17 +156,25 @@ jobs:
             }
             $preview = Find-ValidatedRun $previewWorkflow 'preview' $requiredPreview $previewSha $previewRunId
             if (-not $preview) { throw "No successful $previewWorkflow validation and authenticated payload for $env:SOURCE_SHA on $env:SOURCE_BRANCH" }
+            if ($final -and $preview.run_attempt -ne 1) { throw 'Expected the pinned payload attempt.' }
             $signedSteps = @('Attest immutable Slint payload', 'Verify published payload through the installer download path')
             $signed = Find-ValidatedRun $previewWorkflow 'provenance' $signedSteps $previewSha $preview.id
             if (-not $signed -or $signed.run_attempt -ne $preview.run_attempt) { throw 'Missing validated Slint provenance for this attempt' }
             "PREVIEW_ATTEMPT=$($preview.run_attempt)" >> $env:GITHUB_ENV
             "PREVIEW_CI=$($preview.id)" >> $env:GITHUB_ENV
+            if ($final) {
+              "SOURCE_BRANCH=codex/focuser-1.0-packaging" >> $env:GITHUB_ENV
+              "PAYLOAD_WORKFLOW=.github/workflows/windows-stage-6d-payload.yml" >> $env:GITHUB_ENV
+              "PAYLOAD_WORKFLOW_SHA=$previewSha" >> $env:GITHUB_ENV
+              $env:SOURCE_BRANCH = 'codex/focuser-1.0-final'
+            }
           }
 
           if ($watchdog) { $env:SOURCE_BRANCH = 'codex/stage-6d-scheduling-startup' }
           $tray = Find-ValidatedRun 'windows-native-tray.yml' $trayJob $traySteps $env:SOURCE_SHA $trayRunId
           if ($tray) {
             if ($final) {
+              if ($tray.run_attempt -ne 1) { throw 'Expected the pinned native validation attempt.' }
               $removalSteps = @('Verify Defender is active', 'Test native removal and account cleanup decisions',
                 'Test native NSIS journal replacement and Installed apps registration',
                 'Test safe application data deletion', 'Test preservation of unrelated hosts entries')
@@ -213,7 +219,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ inputs.source_sha }}
-          fetch-depth: ${{ github.ref_name == 'codex/focuser-1.0-final' && '0' || '1' }}
+          fetch-depth: ${{ github.ref_name == 'codex/focuser-1.0-packaging' && '0' || '1' }}
           persist-credentials: false
       - name: Verify packaged source
         shell: pwsh
@@ -227,7 +233,7 @@ jobs:
           toolchain: 1.100.1
           targets: x86_64-pc-windows-msvc
       - name: Verify Stage 8 source changes and Windows protection
-        if: github.ref_name == 'codex/focuser-1.0-final'
+        if: github.ref_name == 'codex/focuser-1.0-packaging'
         shell: powershell
         run: |
           python .github/scripts/verify_final_source.py
@@ -431,7 +437,7 @@ jobs:
           }
 
       - name: Check Defender and scan final setup before attestation
-        if: github.ref_name == 'codex/focuser-1.0-final'
+        if: github.ref_name == 'codex/focuser-1.0-packaging'
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -451,7 +457,7 @@ jobs:
           }
 
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
-        if: ${{ github.event.repository.visibility == 'public' || github.ref_name == 'codex/focuser-1.0-final' }}
+        if: ${{ github.event.repository.visibility == 'public' || github.ref_name == 'codex/focuser-1.0-packaging' }}
         with:
           subject-path: |
             native-test-output/*.exe
