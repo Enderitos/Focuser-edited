@@ -616,7 +616,7 @@ export component SegmentedTabs inherits GlassSurface {
 export component UnderlineTabs inherits Rectangle {
     in property <[string]> labels;
     in property <int> current-index;
-    in property <length> tab-width: 116px;
+    in property <length> tab-width: 128px;
     callback chosen(int);
     private property <float> animated-index: current-index;
     animate animated-index { duration: Theme.slide-duration; easing: ease-out; }
@@ -626,6 +626,7 @@ export component UnderlineTabs inherits Rectangle {
         for label[index] in root.labels: ActionButton {
             width: root.tab-width;
             control-height: 38px;
+            content-inset: 6px;
             label: label;
             hint: index == root.current-index ? label + ", selected" : label;
             foreground: index == root.current-index ? Theme.ink : Theme.muted;

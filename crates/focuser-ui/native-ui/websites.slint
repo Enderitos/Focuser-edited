@@ -868,6 +868,7 @@ export component WebsitesWindow inherits Window {
                         height: Theme.control-height;
                         spacing: 8px;
                         SegmentedTabs {
+                            horizontal-stretch: 0;
                             labels: ["Blocked (" + root.blocked-count + ")", "Exceptions (" + root.exception-count + ")", "Bulk import"];
                             tab-width: 120px;
                             current-index: root.tab;
@@ -875,6 +876,11 @@ export component WebsitesWindow inherits Window {
                             chosen(index) => { root.switch-tab(index); }
                         }
                         Rectangle { horizontal-stretch: 1; }
+                        ActionButton {
+                            label: "Intentional Override";
+                            outlined: true;
+                            clicked => { root.open-intentional-override(); }
+                        }
                     }
                     if root.selected < 0: EmptyState {
                         heading: "No block lists yet";
@@ -923,12 +929,6 @@ export component WebsitesWindow inherits Window {
                                         enabled: root.draft != "" || (root.tab == 0 && root.rule-kind == 4) || (root.tab == 1 && root.rule-kind == 3);
                                         clicked => { root.add-rule(root.rule-kind, root.draft); }
                                     }
-                                    Rectangle { horizontal-stretch: 1; }
-                        ActionButton {
-                            label: "Intentional Override";
-                            outlined: true;
-                            clicked => { root.open-intentional-override(); }
-                        }
                                 }
                                 if root.tab == 0: HorizontalLayout {
                                     spacing: 8px;
@@ -940,6 +940,7 @@ export component WebsitesWindow inherits Window {
                                         current-index <=> root.starter;
                                     }
                                     ActionButton { label: "Import"; outlined: true; enabled: root.starters.length > 0; clicked => { root.import-starter(root.starter); } }
+                                    Rectangle { horizontal-stretch: 1; }
                                 }
                                 if root.tab == 0 && root.starter >= 0 && root.starter < root.starter-descriptions.length: Copy {
                                     text: root.starter-descriptions[root.starter];
@@ -1062,24 +1063,27 @@ export component WebsitesWindow inherits Window {
                         }
                         if root.block-lists.length > 0: ListView {
                             vertical-stretch: 1;
-                            for entry in root.sorted-block-lists: ListCard {
-                                item: entry;
-                                editing: root.rename-target == entry.id;
-                                draft <=> root.list-name;
-                                rename-notice: root.name-notice;
-                                rules(page, tab) => { root.open-list-rules(entry.id, page, tab); }
-                                protection => { root.open-protection(entry.id); }
-                                toggle => { root.toggle-list(entry.id); }
-                                remove => { root.delete-list(entry.id); }
-                                start-rename => {
-                                    root.list-name = entry.title;
-                                    root.name-notice = "";
-                                    root.rename-target = entry.id;
+                            for entry in root.sorted-block-lists: VerticalLayout {
+                                padding-bottom: 8px;
+                                ListCard {
+                                    item: entry;
+                                    editing: root.rename-target == entry.id;
+                                    draft <=> root.list-name;
+                                    rename-notice: root.name-notice;
+                                    rules(page, tab) => { root.open-list-rules(entry.id, page, tab); }
+                                    protection => { root.open-protection(entry.id); }
+                                    toggle => { root.toggle-list(entry.id); }
+                                    remove => { root.delete-list(entry.id); }
+                                    start-rename => {
+                                        root.list-name = entry.title;
+                                        root.name-notice = "";
+                                        root.rename-target = entry.id;
+                                    }
+                                    save-rename(name) => { root.create-list(name); }
+                                    cancel-rename => { root.cancel-pending(); }
+                                    override-settings => { root.open-override-settings(entry.id); }
+                                    override-toggle => { root.toggle-override(entry.id); }
                                 }
-                                save-rename(name) => { root.create-list(name); }
-                                cancel-rename => { root.cancel-pending(); }
-                                override-settings => { root.open-override-settings(entry.id); }
-                                override-toggle => { root.toggle-override(entry.id); }
                             }
                         }
                     }
