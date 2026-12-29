@@ -1,0 +1,10 @@
+{
+  "source_sha": "93ceeeebc3a1e4d6dbcfff434a36d63286ee5893",
+  "workflow_sha": "76c2fd59ad581fe234289b6938112f66fd441249",
+  "run": 52597226218,
+  "attempt": 1,
+  "artifact": 18177592795,
+  "executable_sha256": "2aadae18c4bacb7020db74cb549afd24d5c03084b3b06d8da40fd464093bbe53",
+  "result": "User reported personal Windows strict runtime pass with elevated owner, authenticated unelevated child, first redraw, uncloaked window, normal close, successful IPC, clean child exit, zero task result, complete cleanup, and Defender enabled with no new or updated detections.",
+  "historical_stage8": "Supplementary WMI collection failed in the historical Stage 8 validation."
+}

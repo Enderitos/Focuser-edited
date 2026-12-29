@@ -51,14 +51,51 @@ jobs:
           if ($final) {
             if ($env:GITHUB_REPOSITORY -cne 'Enderitos/Focuser-edited' -or
                 $env:NATIVE_VARIANT -cne 'native-slint' -or
-                $env:SOURCE_SHA -cne '1327e90760c01468747eca163a3735f9f252a4eb' -or
+                $env:SOURCE_SHA -cne '93ceeeebc3a1e4d6dbcfff434a36d63286ee5893' -or
                 $env:GITHUB_SHA -cne $env:PACKAGING_WORKFLOW_SHA) {
               throw 'Personal 1.0 setup requires the exact upstream Slint source and workflow revision.'
             }
-            # The reviewed transcript digest is pinned in the workflow and the
-            # accompanying evidence record. The transcript itself remains private.
-            "FINAL_STRICT_TRANSCRIPT_SHA256=481df1ab14325c152b40755791a459adfd02a8bd490b655a8ff5fd6f62245e5b" >> $env:GITHUB_ENV
-            $env:SOURCE_BRANCH = 'codex/focuser-1.0-final'
+            $strict = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/52597226218" | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $strict.head_sha -cne '76c2fd59ad581fe234289b6938112f66fd441249' -or
+                $strict.head_branch -cne 'codex/focuser-1.0-strict-runtime' -or $strict.run_attempt -ne 1 -or
+                $strict.status -cne 'completed' -or $strict.conclusion -cne 'success') { throw 'Strict runtime workflow identity mismatch.' }
+            $strictJobs = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/52597226218/attempts/1/jobs" | ConvertFrom-Json
+            foreach ($name in 'build', 'provenance') {
+              if (@($strictJobs.jobs | Where-Object { $_.name -ceq $name -and $_.conclusion -ceq 'success' -and $_.head_sha -ceq $strict.head_sha }).Count -ne 1) { throw "Missing strict $name job." }
+            }
+            $strictArchive = Join-Path $env:RUNNER_TEMP 'strict-runtime.zip'
+            gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/18177592795/zip" > $strictArchive
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash -Algorithm SHA256 $strictArchive).Hash -ine '5eb365063a8b1af8c1980e99451b0ed31fbc185d1c3735d8131388368744e461') { throw 'Strict runtime archive digest mismatch.' }
+            $proof = gh attestation verify $strictArchive --repo $env:GITHUB_REPOSITORY --signer-workflow "$env:GITHUB_REPOSITORY/.github/workflows/windows-slint-strict-runtime.yml" --signer-digest $strict.head_sha --source-digest $strict.head_sha --source-ref refs/heads/codex/focuser-1.0-strict-runtime --deny-self-hosted-runners --predicate-type 'https://slsa.dev/provenance/v1' --format json
+            if ($LASTEXITCODE -ne 0) { throw 'Strict runtime attestation verification failed.' }
+            $verified = ConvertFrom-Json -InputObject ($proof -join [Environment]::NewLine)
+            $matches = @($verified | Where-Object {
+              $_.verificationResult.signature.certificate.runInvocationURI -ceq 'https://github.com/Enderitos/Focuser-edited/actions/runs/52597226218/attempts/1' -and
+              @($_.verificationResult.statement.subject | Where-Object { $_.name -ceq 'focuser-slint-strict-52597226218-1-18177592795.zip' -and $_.digest.sha256 -ceq '5eb365063a8b1af8c1980e99451b0ed31fbc185d1c3735d8131388368744e461' }).Count -eq 1
+            })
+            if ($matches.Count -lt 1) { throw 'Strict runtime attestation does not identify the approved run and archive.' }
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $zip = [IO.Compression.ZipFile]::OpenRead($strictArchive)
+            try {
+              $entries = @($zip.Entries | ForEach-Object FullName | Sort-Object)
+              if (($entries -join ',') -cne 'focuser-slint-test.exe,manifest.json') { throw 'Strict runtime archive inventory mismatch.' }
+              $stream = $zip.GetEntry('manifest.json').Open()
+              try {
+                $reader = [IO.StreamReader]::new($stream)
+                $manifest = $reader.ReadToEnd() | ConvertFrom-Json
+              } finally { $stream.Dispose() }
+              if ($manifest.source_sha -cne $env:SOURCE_SHA -or $manifest.workflow_sha -cne $strict.head_sha -or
+                  $manifest.run_id -cne '52597226218' -or $manifest.run_attempt -cne '1' -or
+                  $manifest.executable.sha256 -cne '2aadae18c4bacb7020db74cb549afd24d5c03084b3b06d8da40fd464093bbe53') { throw 'Strict runtime manifest identity mismatch.' }
+              $stream = $zip.GetEntry('focuser-slint-test.exe').Open()
+              try {
+                $hasher = [Security.Cryptography.SHA256]::Create()
+                try { $actual = [Convert]::ToHexString($hasher.ComputeHash($stream)).ToLowerInvariant() }
+                finally { $hasher.Dispose() }
+              } finally { $stream.Dispose() }
+              if ($actual -cne $manifest.executable.sha256) { throw 'Strict runtime executable digest mismatch.' }
+            } finally { $zip.Dispose() }
+            $env:SOURCE_BRANCH = 'codex/focuser-1.0-packaging'
             "SOURCE_BRANCH=$env:SOURCE_BRANCH" >> $env:GITHUB_ENV
           }
           if ($watchdog) {
@@ -118,8 +155,8 @@ jobs:
           $trayRunId = $null
           $trayJob = 'compile'
           if ($final) {
-            $previewRunId = 52497116079
-            $trayRunId = 52494705903
+            $previewRunId = 52600782809
+            $trayRunId = 52600773196
             $traySteps += @('Verify Defender is active', 'Inspect and compile the native desktop and messaging host',
               'Test native NSIS upgrade safety', 'Test shared Mindful Unlock protection',
               'Test classic Win32 browser synchronization')
@@ -147,7 +184,7 @@ jobs:
             if ($final) {
               $env:SOURCE_BRANCH = 'codex/focuser-1.0-packaging'
               $previewWorkflow = 'windows-stage-6d-payload.yml'
-              $previewSha = 'dfe58703ded3c3ee991a4ffa1886e6bcc783b168'
+              $previewSha = 'c705fbac0837c05f8b1accd3f10b95e038b92d21'
               $requiredPreview += @('Verify Defender is active', 'Test HTTP wire bytes and allocation limits',
                 'Test shared rules, policy and CLI', 'Confirm Defender stayed active')
             } else {
@@ -156,7 +193,7 @@ jobs:
             }
             $preview = Find-ValidatedRun $previewWorkflow 'preview' $requiredPreview $previewSha $previewRunId
             if (-not $preview) { throw "No successful $previewWorkflow validation and authenticated payload for $env:SOURCE_SHA on $env:SOURCE_BRANCH" }
-            if ($final -and $preview.run_attempt -ne 2) { throw 'Expected the pinned payload attempt.' }
+            if ($final -and $preview.run_attempt -ne 1) { throw 'Expected the pinned payload attempt.' }
             $signedSteps = @('Attest immutable Slint payload', 'Verify published payload through the installer download path')
             $signed = Find-ValidatedRun $previewWorkflow 'provenance' $signedSteps $previewSha $preview.id
             if (-not $signed -or $signed.run_attempt -ne $preview.run_attempt) { throw 'Missing validated Slint provenance for this attempt' }
@@ -166,19 +203,20 @@ jobs:
               "SOURCE_BRANCH=codex/focuser-1.0-packaging" >> $env:GITHUB_ENV
               "PAYLOAD_WORKFLOW=.github/workflows/windows-stage-6d-payload.yml" >> $env:GITHUB_ENV
               "PAYLOAD_WORKFLOW_SHA=$previewSha" >> $env:GITHUB_ENV
-              $env:SOURCE_BRANCH = 'codex/focuser-1.0-final'
+              $env:SOURCE_BRANCH = 'codex/focuser-1.0-packaging'
             }
           }
 
           if ($watchdog) { $env:SOURCE_BRANCH = 'codex/stage-6d-scheduling-startup' }
-          $tray = Find-ValidatedRun 'windows-native-tray.yml' $trayJob $traySteps $env:SOURCE_SHA $trayRunId
+          $traySource = if ($final) { 'c705fbac0837c05f8b1accd3f10b95e038b92d21' } else { $env:SOURCE_SHA }
+          $tray = Find-ValidatedRun 'windows-native-tray.yml' $trayJob $traySteps $traySource $trayRunId
           if ($tray) {
             if ($final) {
               if ($tray.run_attempt -ne 1) { throw 'Expected the pinned native validation attempt.' }
               $removalSteps = @('Verify Defender is active', 'Test native removal and account cleanup decisions',
                 'Test native NSIS journal replacement and Installed apps registration',
                 'Test safe application data deletion', 'Test preservation of unrelated hosts entries')
-              $removal = Find-ValidatedRun 'windows-native-tray.yml' 'uninstall' $removalSteps $env:SOURCE_SHA $tray.id
+              $removal = Find-ValidatedRun 'windows-native-tray.yml' 'uninstall' $removalSteps $traySource $tray.id
               if (-not $removal -or $removal.run_attempt -ne $tray.run_attempt) {
                 throw 'Missing validated native uninstall evidence from the same run and attempt.'
               }
@@ -232,16 +270,6 @@ jobs:
         with:
           toolchain: 1.100.1
           targets: x86_64-pc-windows-msvc
-      - name: Verify Stage 8 source changes and Windows protection
-        if: github.ref_name == 'codex/focuser-1.0-packaging'
-        shell: powershell
-        run: |
-          python .github/scripts/verify_final_source.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./.github/scripts/require_test_defender.ps1
-      - name: Test maintenance process detection
-        shell: powershell
-        run: ./crates/focuser-ui/nsis/machine-startup.test.ps1
       - name: Check out the verifier from the packaging workflow revision
         if: inputs.variant == 'native-slint'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -250,6 +278,16 @@ jobs:
           path: packaging-tools
           sparse-checkout: .github/scripts
           persist-credentials: false
+      - name: Verify Stage 8 source changes and Windows protection
+        if: github.ref_name == 'codex/focuser-1.0-packaging'
+        shell: powershell
+        run: |
+          python packaging-tools/.github/scripts/verify_final_source.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./.github/scripts/require_test_defender.ps1
+      - name: Test maintenance process detection
+        shell: powershell
+        run: ./crates/focuser-ui/nsis/machine-startup.test.ps1
       - name: Fetch and verify the validated Slint payload
         if: inputs.variant == 'native-slint'
         env:
@@ -411,7 +449,8 @@ jobs:
             feature = $feature
             preview_ci = if ($preview) { $env:PREVIEW_CI } else { $null }
             preview_attempt = $env:PREVIEW_ATTEMPT
-            strict_runtime_transcript_sha256 = $env:FINAL_STRICT_TRANSCRIPT_SHA256
+            strict_runtime_evidence_sha256 = (Get-FileHash -Algorithm SHA256 packaging-tools/.github/scripts/strict_personal_evidence.json).Hash.ToLowerInvariant()
+            strict_runtime_evidence = (Get-Content -Raw packaging-tools/.github/scripts/strict_personal_evidence.json | ConvertFrom-Json)
             slint_artifact_id = $env:SLINT_ARTIFACT_ID
             slint_archive_sha256 = $env:SLINT_ARCHIVE_SHA256
             ordinary_tray_ci = $env:ORDINARY_CI
@@ -496,7 +535,7 @@ jobs:
           name: ${{ github.ref_name == 'codex/focuser-1.0-packaging' && 'Focuser-1.0.0-Windows-x64-Personal-Validation' || (env.PREVIEW_BUILD == 'true' && 'Focuser-Slint-Websites-Block-Lists-x64' || 'Focuser-Native-Websites-x64') }}
           path: native-test-output/*
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 1
 
       - name: Verify the uploaded personal installer ZIP
         if: env.STRICT_PERSONAL_INVENTORY == 'true'
