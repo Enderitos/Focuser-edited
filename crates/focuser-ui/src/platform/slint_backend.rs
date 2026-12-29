@@ -5,7 +5,7 @@ use chrono::NaiveDate;
 use focuser_app::{Command, CommandResult};
 use focuser_common::{
     pomodoro::PomodoroStatus,
-    types::{BlockList, EntityId, ExceptionRule, UsageStat, WebsiteRule},
+    types::{AppMatchType, BlockList, EntityId, ExceptionRule, UsageStat, WebsiteRule},
 };
 use focuser_core::intentional_override::{OverrideReply, OverrideRequest};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -178,7 +178,7 @@ pub(super) struct ListSnapshot {
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct DashboardOverview {
-    pub lists: Vec<(EntityId, String)>,
+    pub list_count: usize,
     pub enabled: usize,
     pub rules: usize,
     pub locks: usize,
@@ -318,7 +318,7 @@ pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
         Request::DashboardOverview { date } => {
             let engine = state.engine.lock().map_err(|_| "engine lock poisoned")?;
             let mut overview = DashboardOverview {
-                lists: Vec::with_capacity(engine.block_lists().len()),
+                list_count: engine.block_lists().len(),
                 enabled: 0,
                 rules: 0,
                 locks: 0,
@@ -329,7 +329,6 @@ pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
                     .map_err(|e| e.to_string())?,
             };
             for list in engine.block_lists() {
-                overview.lists.push((list.id, list.name.clone()));
                 if list.enabled {
                     overview.enabled += 1;
                     overview.rules += list.websites.len() + list.applications.len();
@@ -388,6 +387,7 @@ pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
             let selected = lists
                 .iter()
                 .find(|list| Some(list.id) == selected)
+                .or_else(|| lists.iter().find(|list| list.enabled))
                 .or_else(|| lists.first());
             let snapshot = ListSnapshot {
                 lists: lists.iter().map(ListSummary::from).collect(),
@@ -484,6 +484,8 @@ fn allowed(command: &Command) -> bool {
         | Command::ToggleBlockList { .. }
         | Command::AddWebsiteRule { .. }
         | Command::RemoveWebsiteRule { .. }
+        | Command::RemoveAppRule { .. }
+        | Command::ClearAllApps
         | Command::BulkImportWebsites { .. }
         | Command::AddException { .. }
         | Command::RemoveException { .. }
@@ -527,6 +529,14 @@ fn allowed(command: &Command) -> bool {
         | Command::DeleteAllData
         | Command::GetBrowserStatus
         | Command::AppVersion => true,
+        Command::AddAppRule { rule, .. } => match rule {
+            AppMatchType::ExecutableName(target)
+            | AppMatchType::ExecutablePath(target)
+            | AppMatchType::WindowTitle(target) => {
+                !target.trim().is_empty() && target.len() <= 32768 && !target.contains('\0')
+            }
+            AppMatchType::BundleId(_) => false,
+        },
         Command::GetSetting { key, .. } => matches!(
             key.as_str(),
             CLOSE | GRACE | GUARD | SPARE | sound::ENABLED | sound::VOLUME | sound::FILE
@@ -549,6 +559,69 @@ mod tests {
     use super::*;
     use focuser_common::types::AppRule;
     use focuser_core::{BlockEngine, Database};
+
+    #[test]
+    fn application_commands_use_the_existing_list_protection() {
+        let db = Database::open_in_memory().unwrap();
+        let locked = BlockList::new("Protected");
+        let editable = BlockList::new("Editable");
+        db.create_block_list(&locked).unwrap();
+        db.create_block_list(&editable).unwrap();
+        let state = AppState::new_headless(BlockEngine::new(db).unwrap());
+        let request = |command| dispatch(&state, Request::Command(Box::new(command)));
+        request(Command::EnableProtection {
+            list_id: locked.id,
+            duration_minutes: Some(5),
+            prevent_uninstall: true,
+            prevent_service_stop: true,
+            prevent_modification: true,
+            lock: None,
+        })
+        .unwrap();
+
+        let add = |list_id, rule| {
+            let response = request(Command::AddAppRule { list_id, rule }).unwrap();
+            let CommandResult::AppRule(rule) = serde_json::from_value(response).unwrap() else {
+                panic!("expected an application rule");
+            };
+            rule.id
+        };
+        let protected_rule = add(locked.id, AppMatchType::ExecutableName("game.exe".into()));
+        let path = add(
+            editable.id,
+            AppMatchType::ExecutablePath(r"C:\Games\game.exe".into()),
+        );
+        add(editable.id, AppMatchType::WindowTitle("Puzzle".into()));
+        let remove = |list_id, rule_id| request(Command::RemoveAppRule { list_id, rule_id });
+        assert!(
+            remove(locked.id, protected_rule)
+                .unwrap_err()
+                .contains("protected")
+        );
+        assert!(remove(locked.id, path).is_err());
+        remove(editable.id, path).unwrap();
+        assert!(
+            request(Command::RemoveBlocks)
+                .unwrap_err()
+                .contains("unavailable")
+        );
+        let cleared: CommandResult =
+            serde_json::from_value(request(Command::ClearAllApps).unwrap()).unwrap();
+        assert!(matches!(cleared, CommandResult::Count(1)));
+        let engine = state.engine.lock().unwrap();
+        assert_eq!(
+            engine.db().get_block_list(locked.id).unwrap().applications[0].id,
+            protected_rule
+        );
+        assert!(
+            engine
+                .db()
+                .get_block_list(editable.id)
+                .unwrap()
+                .applications
+                .is_empty()
+        );
+    }
 
     #[test]
     fn startup_snapshot_transfers_only_the_selected_lists_rules() {

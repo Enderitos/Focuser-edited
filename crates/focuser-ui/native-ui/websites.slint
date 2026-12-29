@@ -318,7 +318,6 @@ export component WebsitesWindow inherits Window {
     in-out property <int> app-kind;
     in-out property <bool> app-clear-confirm;
     in property <string> app-notice;
-    callback app-refresh();
     callback app-search(string);
     callback app-add();
     callback app-remove(string);
@@ -331,7 +330,6 @@ export component WebsitesWindow inherits Window {
     in-out property <int> dashboard-tab: 0;
     in-out property <int> dashboard-range: 1;
     in-out property <int> dashboard-chart: 0;
-    in-out property <int> dashboard-focus-list: -1;
     in-out property <int> dashboard-focus-preset: 0;
     in-out property <bool> dashboard-focus-custom: false;
     in-out property <bool> dashboard-lock-session: false;
@@ -347,7 +345,6 @@ export component WebsitesWindow inherits Window {
     in property <[ChartLine]> dashboard-lines;
     in property <[string]> dashboard-axis;
     in property <[string]> dashboard-targets;
-    in property <[string]> dashboard-focus-lists;
     in property <[string]> dashboard-focus-presets;
     in property <float> dashboard-enabled-share;
     in property <bool> dashboard-has-lists;
@@ -372,7 +369,6 @@ export component WebsitesWindow inherits Window {
     in property <int> dashboard-target-count;
     callback dashboard-preset-selected(int);
     callback dashboard-focus-action(int);
-    callback dashboard-list-selected(int);
     callback dashboard-target-selected(int);
     callback dashboard-clear();
     callback dashboard-retry();
@@ -694,7 +690,7 @@ export component WebsitesWindow inherits Window {
                     label: "Applications";
                     icon: @image-url("app-window.svg");
                     selected: root.page == 5;
-                    navigate => { root.cancel-pending(); root.page = 5; root.refresh(); root.app-refresh(); }
+                    navigate => { root.cancel-pending(); root.page = 5; root.refresh(); }
                 }
                 NavItem {
                     label: "Schedule";
@@ -725,7 +721,7 @@ export component WebsitesWindow inherits Window {
                 kind <=> root.app-kind;
                 confirm-clear <=> root.app-clear-confirm;
                 notice: root.app-notice;
-                select(index) => { root.select-list(index); root.app-refresh(); }
+                select(index) => { root.select-list(index); }
                 search(query) => { root.app-search(query); }
                 add => { root.app-add(); }
                 remove(id) => { root.app-remove(id); }
@@ -787,7 +783,7 @@ export component WebsitesWindow inherits Window {
                 dashboard-tab <=> root.dashboard-tab;
                 dashboard-range <=> root.dashboard-range;
                 dashboard-chart <=> root.dashboard-chart;
-                dashboard-focus-list <=> root.dashboard-focus-list;
+                dashboard-focus-list: root.selected;
                 dashboard-focus-preset <=> root.dashboard-focus-preset;
                 dashboard-focus-custom <=> root.dashboard-focus-custom;
                 dashboard-lock-session <=> root.dashboard-lock-session;
@@ -803,7 +799,7 @@ export component WebsitesWindow inherits Window {
                 dashboard-lines: root.dashboard-lines;
                 dashboard-axis: root.dashboard-axis;
                 dashboard-targets: root.dashboard-targets;
-                dashboard-focus-lists: root.dashboard-focus-lists;
+                dashboard-focus-lists: root.lists;
                 dashboard-focus-presets: root.dashboard-focus-presets;
                 dashboard-enabled-share: root.dashboard-enabled-share;
                 dashboard-has-lists: root.dashboard-has-lists;
@@ -827,7 +823,7 @@ export component WebsitesWindow inherits Window {
                 dashboard-target-count: root.dashboard-target-count;
                 dashboard-preset-selected(value) => { root.dashboard-preset-selected(value); }
                 dashboard-focus-action(value) => { root.dashboard-focus-action(value); }
-                dashboard-list-selected(value) => { root.dashboard-list-selected(value); }
+                dashboard-list-selected(value) => { root.select-list(value); }
                 dashboard-target-selected(value) => { root.dashboard-target-selected(value); }
                 dashboard-clear() => { root.dashboard-clear(); }
                 dashboard-retry() => { root.dashboard-retry(); }

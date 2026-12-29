@@ -244,7 +244,7 @@ export component DashboardPage inherits VerticalLayout {
     in-out property <int> dashboard-tab: 0;
     in-out property <int> dashboard-range: 1;
     in-out property <int> dashboard-chart: 0;
-    in-out property <int> dashboard-focus-list: -1;
+    in property <int> dashboard-focus-list: -1;
     in-out property <int> dashboard-focus-preset: 0;
     in-out property <bool> dashboard-focus-custom: false;
     in-out property <bool> dashboard-lock-session: false;
@@ -405,7 +405,6 @@ export component DashboardPage inherits VerticalLayout {
                                     model: root.dashboard-focus-lists;
                                     current-index: root.dashboard-focus-list;
                                     selected => {
-                                        root.dashboard-focus-list = self.current-index;
                                         root.dashboard-list-selected(self.current-index);
                                     }
                                 }

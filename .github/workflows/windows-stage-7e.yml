@@ -2,7 +2,7 @@ name: Windows Stage 7E UI checks
 
 on:
   push:
-    branches: [codex/stage-7e-native-applications]
+    branches: [codex/stage-7e-native-applications, codex/focuser-1.0-corrective]
   workflow_dispatch:
 
 permissions:
@@ -23,6 +23,10 @@ jobs:
         with:
           toolchain: 1.100.1
           targets: x86_64-pc-windows-msvc
+      - name: Verify Defender is active
+        if: github.ref_name == 'codex/focuser-1.0-corrective'
+        shell: powershell
+        run: ./.github/scripts/require_test_defender.ps1
       - name: Check Slint dependencies
         shell: pwsh
         run: |
@@ -34,6 +38,9 @@ jobs:
         run: |
           cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --bin focuser-ui -- --skip platform::tray::tests::native_tray_dispatches_shell_and_http_events
           exit $LASTEXITCODE
+      - name: Test isolated tray dispatch
+        if: github.ref_name == 'codex/focuser-1.0-corrective'
+        run: cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --bin focuser-ui -- platform::tray::tests::native_tray_dispatches_shell_and_http_events --exact
       - name: Test shared command authorization
         shell: pwsh
         run: |
@@ -51,6 +58,10 @@ jobs:
         with:
           toolchain: 1.100.1
           targets: x86_64-pc-windows-msvc
+      - name: Verify Defender is active
+        if: github.ref_name == 'codex/focuser-1.0-corrective'
+        shell: powershell
+        run: ./.github/scripts/require_test_defender.ps1
       - name: Check classic native dependencies
         shell: pwsh
         run: |

@@ -1,6 +1,8 @@
-//! Last main page for the on-demand UI. This is presentation state, kept out
+//! Navigation preferences for the on-demand UI. This is presentation state, kept out
 //! of the protected blocking database and its portable configuration export.
 use std::{fs, path::Path};
+
+use focuser_common::types::EntityId;
 
 pub(super) const DASHBOARD: i32 = 3;
 
@@ -23,10 +25,23 @@ pub(super) fn save_page(path: &Path, page: i32) -> std::io::Result<()> {
             "Invalid navigation page",
         ));
     }
+    write_preference(path, &page.to_string())
+}
+
+pub(super) fn saved_list(path: &Path) -> Option<EntityId> {
+    fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+pub(super) fn save_list(path: &Path, list: Option<EntityId>) -> std::io::Result<()> {
+    let value = list.map(|id| id.to_string()).unwrap_or_default();
+    write_preference(path, &value)
+}
+
+fn write_preference(path: &Path, value: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, page.to_string())
+    fs::write(path, value)
 }
 
 pub(super) fn path() -> Option<std::path::PathBuf> {

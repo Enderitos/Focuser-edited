@@ -24,7 +24,11 @@ impl Applications {
                 self.rules = rules.unwrap_or_default();
                 self.publish(view);
             }
-            Err(error) => view.set_app_notice(error.into()),
+            Err(error) => {
+                self.rules.clear();
+                self.publish(view);
+                view.set_app_notice(error.into());
+            }
         }
     }
 

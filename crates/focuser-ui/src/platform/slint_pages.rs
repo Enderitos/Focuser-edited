@@ -13,7 +13,7 @@ mod protection;
 mod schedule;
 #[path = "slint_pages/settings.rs"]
 mod settings;
-use super::{ListRow, RuleRow, WebsitesWindow};
+use super::{ListRow, RuleRow, WebsitesWindow, navigation};
 use crate::platform::{
     slint_backend::{Backend, ListRules, ListSnapshot, ListSummary, Request, execute},
     slint_commands::{self, EXCEPTION_KINDS, Starter, WEBSITE_KINDS},
@@ -26,6 +26,7 @@ use focuser_common::types::{
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{
     cell::RefCell,
+    path::PathBuf,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -35,13 +36,14 @@ pub(super) fn bind_startup(
     view: &WebsitesWindow,
     state: Arc<Backend>,
     timing: Timing,
+    list_path: Option<PathBuf>,
 ) -> anyhow::Result<()> {
-    bind_timed(view, state, Instant::now, timing)
+    bind_timed(view, state, Instant::now, timing, list_path)
 }
 
 #[cfg(test)]
 fn bind(view: &WebsitesWindow, state: Arc<Backend>) -> anyhow::Result<()> {
-    bind_startup(view, state, Timing::default())
+    bind_startup(view, state, Timing::default(), None)
 }
 
 #[cfg(test)]
@@ -50,7 +52,7 @@ fn bind_with_clock(
     state: Arc<Backend>,
     now: impl Fn() -> Instant + 'static,
 ) -> anyhow::Result<()> {
-    bind_timed(view, state, now, Timing::default())
+    bind_timed(view, state, now, Timing::default(), None)
 }
 
 fn bind_timed(
@@ -58,6 +60,7 @@ fn bind_timed(
     state: Arc<Backend>,
     now: impl Fn() -> Instant + 'static,
     timing: Timing,
+    list_path: Option<PathBuf>,
 ) -> anyhow::Result<()> {
     timing.mark("model_bind_started");
     let page = Rc::new(RefCell::new(Page {
@@ -72,7 +75,8 @@ fn bind_timed(
         rules_dirty: false,
         models: ListModels::default(),
         focus_lock: None,
-        selected: None,
+        selected: list_path.as_deref().and_then(navigation::saved_list),
+        list_path,
         query: String::new(),
         tab: 0,
         filter: 0,
@@ -99,9 +103,6 @@ fn bind_timed(
             });
         }};
     }
-    on!(on_app_refresh, |page, view| {
-        page.applications.refresh(&view, &page.state, page.selected);
-    });
     on!(on_app_search, |page, view, query| {
         page.applications.search(&view, &query);
     });
@@ -139,10 +140,10 @@ fn bind_timed(
             Ok(_) => {
                 view.set_app_value("".into());
                 view.set_app_notice("Rule added.".into());
+                page.applications.refresh(&view, &page.state, page.selected);
             }
             Err(error) => view.set_app_notice(error.into()),
         }
-        page.applications.refresh(&view, &page.state, page.selected);
     });
     on!(on_app_remove, |page, view, id| {
         if let (Some(list_id), Ok(rule_id)) = (page.selected, id.parse()) {
@@ -191,20 +192,16 @@ fn bind_timed(
             dashboard::Dashboard::live(&view, &page.state);
         }
     });
-    on!(on_dashboard_list_selected, |page, _view, index| {
-        page.dashboard.select_list(index);
-    });
     dashboard::Dashboard::show_preset(view, 0);
     on!(on_dashboard_preset_selected, |_page, view, index| {
         dashboard::Dashboard::show_preset(&view, index);
     });
     on!(on_dashboard_focus_action, |page, view, action| {
         if view.get_visible_dashboard_tab() == 0 {
-            let error = page
-                .dashboard
-                .focus_command(&view, &page.state, action)
-                .err()
-                .map_or_else(String::new, |error| error.to_string());
+            let error =
+                dashboard::Dashboard::focus_command(&view, &page.state, page.selected, action)
+                    .err()
+                    .map_or_else(String::new, |error| error.to_string());
             view.set_dashboard_focus_error(error.into());
         }
     });
@@ -405,7 +402,7 @@ fn bind_timed(
             };
             page.schedule
                 .sync(Some(list), !schedule::ending_hours(list));
-            page.selected = Some(list.id);
+            page.set_selected(Some(list.id));
             feedback(&view, "", false);
         }
         view.set_page(2);
@@ -588,11 +585,13 @@ fn bind_timed(
         page.unlock_override_settings(&view, &response);
     });
     on!(on_select_list, |page, view, index| {
-        let id = usize::try_from(index)
+        if let Some(id) = usize::try_from(index)
             .ok()
             .and_then(|index| page.lists.get(index))
-            .map(|summary| summary.list.id);
-        page.select(&view, id);
+            .map(|summary| summary.list.id)
+        {
+            page.select(&view, id);
+        }
     });
     on!(on_change_tab, |page, view, tab| {
         if (page.tab == 1) != (tab == 1) {
@@ -725,12 +724,7 @@ fn bind_timed(
             Command::CreateBlockList { name: name.into() }
         };
         match execute(&page.state, command) {
-            Ok(result) => {
-                if !view.get_name_open()
-                    && let CommandResult::BlockList(list) = result
-                {
-                    page.selected = Some(list.id);
-                }
+            Ok(_) => {
                 page.cancel(&view);
                 feedback(&view, "Block list saved.", false);
                 page.refresh(&view);
@@ -819,6 +813,7 @@ struct Page {
     models: ListModels,
     focus_lock: Option<EntityId>,
     selected: Option<EntityId>,
+    list_path: Option<PathBuf>,
     query: String,
     tab: i32,
     filter: i32,
@@ -855,6 +850,9 @@ impl Page {
                     && (self.now)().saturating_duration_since(at) < Duration::from_millis(250)
             })
         {
+            if scope.0 == 0 {
+                self.load_list_status(view, false);
+            }
             self.refresh_dashboard(view);
         }
     }
@@ -912,7 +910,7 @@ impl Page {
         if selection_changed && self.selected.is_some() {
             self.close_protection(view);
         }
-        self.selected = snapshot.selected;
+        self.set_selected(snapshot.selected);
         if self.lists.len() == snapshot.lists.len() {
             for (index, (old, new)) in self.lists.iter().zip(&snapshot.lists).enumerate() {
                 if old.list.name != new.list.name {
@@ -990,30 +988,46 @@ impl Page {
         }
     }
 
-    fn select(&mut self, view: &WebsitesWindow, selected: Option<EntityId>) {
-        let rules = match selected {
-            Some(id) => match self.state.call(Request::ListRules { id }) {
+    fn set_selected(&mut self, selected: Option<EntityId>) {
+        if self.selected != selected {
+            self.selected = selected;
+            if let Some(path) = self.list_path.as_deref()
+                && let Err(error) = navigation::save_list(path, selected)
+            {
+                tracing::warn!(%error, "Could not save the selected block list");
+            }
+        }
+    }
+
+    fn select(&mut self, view: &WebsitesWindow, id: EntityId) {
+        if self.selected == Some(id) {
+            return;
+        }
+        let rules = if view.get_page() == 0 {
+            match self.state.call(Request::ListRules { id }) {
                 Ok(rules) => rules,
                 Err(error) => {
                     self.refresh(view);
                     feedback(view, &error, true);
                     return;
                 }
-            },
-            None => ListRules::default(),
+            }
+        } else {
+            ListRules::default()
         };
-        self.selected = selected;
+        self.set_selected(Some(id));
         self.update_rules(rules);
-        let index = self
-            .lists
-            .iter()
-            .position(|summary| Some(summary.list.id) == selected);
+        let index = self.lists.iter().position(|summary| summary.list.id == id);
         view.set_selected(index.map_or(-1, |index| index as i32));
         self.cancel(view);
         feedback(view, "", false);
         self.publish_rules(view);
         self.refresh_schedule(view);
         self.publish_override_settings(view);
+        if view.get_page() == 5 {
+            view.set_app_notice("".into());
+            self.applications.refresh(view, &self.state, self.selected);
+        }
     }
 
     fn cancel(&mut self, view: &WebsitesWindow) {
@@ -1064,8 +1078,7 @@ impl Page {
         match result {
             Ok(result) => {
                 let status = match result {
-                    CommandResult::BlockList(list) => {
-                        self.selected = Some(list.id);
+                    CommandResult::BlockList(_) => {
                         view.set_list_name("".into());
                         message.to_owned()
                     }
@@ -2135,7 +2148,8 @@ mod tests {
         view.invoke_create_list("Second".into());
         let second = view
             .get_block_lists()
-            .row_data(view.get_selected() as usize)
+            .iter()
+            .find(|row| row.title == "Second")
             .unwrap();
         let second_id = second.id.parse().unwrap();
 
@@ -2366,7 +2380,7 @@ mod tests {
         let state = Arc::new(AppState::new_headless(BlockEngine::new(db).unwrap()));
         let view = WebsitesWindow::new().unwrap();
         let markers = capture_test_markers(|timing| {
-            bind_startup(&view, Backend::local(state), timing).unwrap();
+            bind_startup(&view, Backend::local(state), timing, None).unwrap();
             let rules = view.get_rules();
             view.invoke_filter(" ".into());
             assert_eq!(rules.row_count(), 2);
@@ -2764,6 +2778,95 @@ mod tests {
     }
 
     #[test]
+    fn list_selection_survives_navigation_changes_and_reopening() {
+        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("last-list");
+        std::fs::write(&path, "invalid").unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let enabled = BlockList::new("Enabled");
+        let mut disabled = BlockList::new("Disabled");
+        disabled.created_at = enabled.created_at + chrono::Duration::seconds(1);
+        disabled.enabled = false;
+        disabled
+            .applications
+            .push(focuser_common::types::AppRule::executable("disabled.exe"));
+        db.create_block_list(&enabled).unwrap();
+        db.create_block_list(&disabled).unwrap();
+        let state = Arc::new(AppState::new_headless(BlockEngine::new(db).unwrap()));
+        let open = |page| {
+            let view = WebsitesWindow::new().unwrap();
+            view.set_page(page);
+            bind_startup(
+                &view,
+                Backend::local(state.clone()),
+                Timing::default(),
+                Some(path.clone()),
+            )
+            .unwrap();
+            view
+        };
+        let title = |view: &WebsitesWindow| {
+            view.get_lists()
+                .row_data(view.get_selected() as usize)
+                .unwrap()
+        };
+        let index = |view: &WebsitesWindow, name| {
+            view.get_lists()
+                .iter()
+                .position(|title| title == name)
+                .unwrap() as i32
+        };
+        let view = open(5);
+        assert_eq!(title(&view), "Enabled");
+        view.invoke_select_list(index(&view, "Disabled"));
+        assert_eq!(
+            view.get_application_rows().row_data(0).unwrap().target,
+            "disabled.exe"
+        );
+        view.set_app_value("notepad.exe".into());
+        view.invoke_app_add();
+        assert_eq!(view.get_app_notice(), "Rule added.");
+        assert_eq!(view.get_application_rows().row_count(), 2);
+        assert_eq!(navigation::saved_list(&path), Some(disabled.id));
+        view.invoke_open_schedule("".into());
+        assert_eq!(title(&view), "Disabled");
+        view.invoke_show_websites();
+        view.invoke_add_rule(0, "disabled.test".into());
+        assert_eq!(view.get_rules().row_data(0).unwrap().title, "disabled.test");
+        view.invoke_create_list("New".into());
+        assert_eq!(title(&view), "Disabled");
+        view.invoke_toggle_list(enabled.id.to_string().into());
+        assert_eq!(title(&view), "Disabled");
+        view.set_rename_target(disabled.id.to_string().into());
+        view.invoke_create_list("Renamed".into());
+        assert_eq!(title(&view), "Renamed");
+        drop(view);
+
+        let view = open(5);
+        assert_eq!(title(&view), "Renamed");
+        assert_eq!(view.get_application_rows().row_count(), 2);
+        let row = view.get_application_rows().row_data(1).unwrap();
+        view.invoke_app_remove(row.id);
+        assert_eq!(view.get_application_rows().row_count(), 1);
+        view.invoke_delete_list(disabled.id.to_string().into());
+        assert_eq!(title(&view), "New");
+        assert_eq!(view.get_application_rows().row_count(), 0);
+        view.invoke_open_schedule(enabled.id.to_string().into());
+        assert_eq!(title(&view), "Enabled");
+        assert_eq!(navigation::saved_list(&path), Some(enabled.id));
+        view.invoke_delete_list(enabled.id.to_string().into());
+        let new_list = view
+            .get_block_lists()
+            .row_data(view.get_selected() as usize)
+            .unwrap();
+        view.invoke_toggle_list(new_list.id.clone());
+        view.invoke_select_list(-1);
+        assert_eq!(title(&view), "New");
+        assert_eq!(title(&open(3)), "New");
+    }
+
+    #[test]
     fn page_callbacks_preserve_selection_confirmations_and_engine_restrictions() {
         slint::platform::set_platform(Box::new(Offscreen)).unwrap();
         let state = Arc::new(AppState::new_headless(
@@ -2775,6 +2878,18 @@ mod tests {
         view.invoke_create_list("First".into());
         view.invoke_create_list("Second".into());
         assert_eq!(view.get_block_lists().row_count(), 2);
+        assert_eq!(
+            view.get_lists()
+                .row_data(view.get_selected() as usize)
+                .unwrap(),
+            "First"
+        );
+        let second_index = view
+            .get_lists()
+            .iter()
+            .position(|name| name == "Second")
+            .unwrap();
+        view.invoke_select_list(second_index as i32);
         let selected = view.get_selected() as usize;
         let second = view.get_block_lists().row_data(selected).unwrap();
         assert_eq!(second.title, "Second");

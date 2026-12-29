@@ -857,6 +857,83 @@ mod tests {
         }
     }
 
+    #[cfg(all(windows, not(feature = "desktop")))]
+    #[test]
+    fn persisted_application_rule_closes_a_real_windows_process() {
+        use focuser_app::Command;
+        use focuser_common::types::{BlockList, new_id};
+        use std::os::windows::process::CommandExt;
+        use std::process::{Child, Stdio};
+        use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+        struct Fixture(Child);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let name = format!("app-rule-{}.exe", new_id());
+        let path = dir.path().join(&name);
+        let comspec = std::env::var_os("ComSpec").unwrap();
+        std::fs::copy(comspec, &path).unwrap();
+        let mut fixture = Fixture(
+            std::process::Command::new(&path)
+                .args(["/d", "/c", "pause"])
+                .creation_flags(CREATE_NO_WINDOW.0)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        assert!(fixture.0.try_wait().unwrap().is_none());
+
+        let db = focuser_core::Database::open(dir.path().join("rules.sqlite")).unwrap();
+        let list = BlockList::new("Fixture");
+        db.create_block_list(&list).unwrap();
+        let state = AppState::new_headless(focuser_core::BlockEngine::new(db).unwrap());
+        focuser_app::execute(
+            &state,
+            Command::AddAppRule {
+                list_id: list.id,
+                rule: AppMatchType::ExecutableName(name.clone()),
+            },
+        )
+        .unwrap();
+        drop(state);
+        let db = focuser_core::Database::open(dir.path().join("rules.sqlite")).unwrap();
+        let engine = focuser_core::BlockEngine::new(db).unwrap();
+
+        let pid = fixture.0.id();
+        let processes: Vec<_> = process::list()
+            .into_iter()
+            .filter(|proc| proc.pid == pid)
+            .collect();
+        let blocked = blocked_by_lists(&engine, &Default::default(), || &processes);
+        assert_eq!(blocked, [(pid, name.clone(), list.name)]);
+        let mut closer = crate::closing::Closer::default();
+        assert_eq!(
+            closer.close(
+                &[(pid, name.clone())],
+                Instant::now(),
+                process::ask_to_close,
+                process::terminate
+            ),
+            [name],
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while fixture.0.try_wait().unwrap().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "the blocked process did not exit"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn app_rules_and_exhausted_allowances_only_scan_when_needed() {
         use focuser_common::types::AppRule;

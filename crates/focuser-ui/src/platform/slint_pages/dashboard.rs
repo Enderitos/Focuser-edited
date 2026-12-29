@@ -1,5 +1,5 @@
 //! Dashboard snapshots and adapters for the existing statistics and focus commands.
-use super::{labels, model};
+use super::model;
 use crate::platform::{
     slint_backend::{
         Backend, DashboardLive, DashboardOverview, DashboardStatistics, Request, execute,
@@ -25,8 +25,6 @@ const TOP_LIMIT: usize = 10;
 pub(super) struct Dashboard {
     stats: Option<Statistics>,
     chart: Option<(i32, slint::SharedString)>,
-    focus_lists: Vec<(EntityId, String)>,
-    selected_list: Option<EntityId>,
 }
 
 fn duration(seconds: u64) -> String {
@@ -68,7 +66,7 @@ impl Dashboard {
         state: &Backend,
     ) -> anyhow::Result<()> {
         let DashboardOverview {
-            lists,
+            list_count,
             enabled,
             rules,
             locks,
@@ -98,45 +96,19 @@ impl Dashboard {
                         "Attempts across sites and apps"
                     },
                 ),
-                stat("Lists enabled", format!("{enabled} / {}", lists.len()), ""),
+                stat("Lists enabled", format!("{enabled} / {list_count}"), ""),
                 stat("Rules in force", rules, "Website and application rules"),
                 stat("Protected", locks, &lock_hint),
             ],
         );
-        view.set_dashboard_enabled_share(if lists.is_empty() {
+        view.set_dashboard_enabled_share(if list_count == 0 {
             0.0
         } else {
-            enabled as f32 / lists.len() as f32
+            enabled as f32 / list_count as f32
         });
-        view.set_dashboard_has_lists(!lists.is_empty());
+        view.set_dashboard_has_lists(list_count != 0);
         view.set_dashboard_has_locks(locks != 0);
-        self.publish_focus_lists(view, lists);
         Ok(())
-    }
-
-    fn publish_focus_lists(&mut self, view: &WebsitesWindow, next: Vec<(EntityId, String)>) {
-        if self.focus_lists == next {
-            return;
-        }
-        self.focus_lists = next;
-        let selected = self
-            .focus_lists
-            .iter()
-            .position(|(id, _)| Some(*id) == self.selected_list)
-            .unwrap_or(0);
-        self.select_list(selected as i32);
-        view.set_dashboard_focus_lists(labels(
-            self.focus_lists.iter().map(|(_, name)| name.as_str()),
-        ));
-        view.set_dashboard_focus_list(if self.selected_list.is_some() {
-            selected as i32
-        } else {
-            -1
-        });
-    }
-
-    pub(super) fn select_list(&mut self, index: i32) {
-        self.selected_list = self.focus_lists.get(index as usize).map(|(id, _)| *id);
     }
 
     pub(super) fn live(view: &WebsitesWindow, state: &Backend) {
@@ -241,16 +213,15 @@ impl Dashboard {
     }
 
     pub(super) fn focus_command(
-        &self,
         view: &WebsitesWindow,
         state: &Backend,
+        selected: Option<EntityId>,
         action: i32,
     ) -> anyhow::Result<()> {
         let command = match action {
             0 => {
-                let block_list_id = self
-                    .selected_list
-                    .ok_or_else(|| anyhow::anyhow!("Choose a block list."))?;
+                let block_list_id =
+                    selected.ok_or_else(|| anyhow::anyhow!("Choose a block list."))?;
                 let config = if view.get_dashboard_focus_custom() {
                     let number = |input: slint::SharedString, field: &str| {
                         input

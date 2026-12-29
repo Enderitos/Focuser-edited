@@ -187,7 +187,10 @@ fn show_websites(state: Arc<Backend>, page_path: Option<std::path::PathBuf>) -> 
             .as_deref()
             .map_or(navigation::DASHBOARD, navigation::saved_page),
     );
-    pages::bind_startup(&view, state.clone(), timing)?;
+    let list_path = page_path
+        .as_ref()
+        .map(|path| path.with_file_name("last-list"));
+    pages::bind_startup(&view, state.clone(), timing, list_path)?;
     // Register after restoring the page. The initial value is already on the
     // view, and a plain activation must not replace it with a default.
     view.on_page_changed(move |page| {
