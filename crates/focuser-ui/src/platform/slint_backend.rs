@@ -180,7 +180,7 @@ pub(super) struct ListSnapshot {
 #[derive(Serialize, Deserialize)]
 pub(super) struct DashboardOverview {
     pub list_count: usize,
-    pub enabled: usize,
+    pub active: usize,
     pub rules: usize,
     pub locks: usize,
     pub next_unlock_secs: Option<u64>,
@@ -335,23 +335,25 @@ pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
             });
             let mut overview = DashboardOverview {
                 list_count: engine.block_lists().len(),
-                enabled: 0,
+                active: 0,
                 rules: 0,
                 locks: 0,
                 next_unlock_secs: None,
                 activity_revision,
                 activity,
             };
+            let now = focuser_common::blocking_time::local_now();
+            let focus_lock = engine.locked_focus_session().map(|(list_id, _)| list_id);
             for list in engine.block_lists() {
-                if list.enabled {
-                    overview.enabled += 1;
-                    overview.rules += list.websites.len() + list.applications.len();
+                if list.is_effectively_active_at(now) {
+                    overview.active += 1;
+                    overview.rules += list.websites.iter().filter(|rule| rule.enabled).count()
+                        + list.applications.iter().filter(|rule| rule.enabled).count();
                 }
-                if list.enabled
-                    && let Some(protection) = list.effective_protection()
-                {
+                let protection = list.effective_protection();
+                if protection.is_some() || focus_lock == Some(list.id) {
                     overview.locks += 1;
-                    if let Some(seconds) = protection.remaining_seconds() {
+                    if let Some(seconds) = protection.and_then(|lock| lock.remaining_seconds()) {
                         overview.next_unlock_secs = Some(
                             overview
                                 .next_unlock_secs

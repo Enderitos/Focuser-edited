@@ -70,7 +70,7 @@ impl Dashboard {
         let today = Local::now().date_naive();
         let DashboardOverview {
             list_count,
-            enabled,
+            active,
             rules,
             locks,
             next_unlock_secs,
@@ -145,15 +145,15 @@ impl Dashboard {
                         "Attempts across sites and apps"
                     },
                 ),
-                stat("Lists enabled", format!("{enabled} / {list_count}"), ""),
-                stat("Rules in force", rules, "Website and application rules"),
-                stat("Protected", locks, &lock_hint),
+                stat("Active lists", format!("{active} / {list_count}"), ""),
+                stat("Active rules", rules, "Website and application rules"),
+                stat("Protected lists", locks, &lock_hint),
             ],
         );
         view.set_dashboard_enabled_share(if list_count == 0 {
             0.0
         } else {
-            enabled as f32 / list_count as f32
+            active as f32 / list_count as f32
         });
         view.set_dashboard_has_lists(list_count != 0);
         view.set_dashboard_has_locks(locks != 0);
