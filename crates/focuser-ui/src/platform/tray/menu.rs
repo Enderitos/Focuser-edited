@@ -1,19 +1,18 @@
 //! Track short-lived Win32 menus on the tray thread.
-use std::cell::Cell;
+mod acrylic;
+pub(super) use acrylic::{Outcome, Session};
 
 use focuser_common::types::EntityId;
 use focuser_core::intentional_override::SiteGrant;
 use windows::{
     Win32::{
-        Foundation::{BOOL, COLORREF, HWND, LPARAM, POINT, SIZE, WPARAM},
-        Graphics::{Dwm::DwmGetColorizationColor, Gdi::*},
+        Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
         UI::{
-            Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
-            Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_SELECTED, ODT_MENU},
             HiDpi::{
-                DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetDpiForWindow,
-                SetThreadDpiAwarenessContext, SystemParametersInfoForDpi,
+                DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+                SetThreadDpiAwarenessContext,
             },
+            Shell::{NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect},
             WindowsAndMessaging::*,
         },
     },
@@ -39,44 +38,22 @@ impl Popup {
         Ok(Self(unsafe { CreatePopupMenu()? }))
     }
 
+    #[cfg(test)]
     fn new(grants: &[GrantEntry], now_ms: i64) -> Result<Self> {
+        Self::from_rows(&rows(grants, now_ms))
+    }
+
+    fn from_rows(rows: &[Row]) -> Result<Self> {
         let menu = Self::empty()?;
-        menu.append(MF_STRING, OPEN, "Open Focuser")?;
-        match grants {
-            [] => {}
-            [entry] => menu.append(
-                MF_STRING,
-                FIRST_GRANT,
-                &format!("Cancel override for {}", grant_label(&entry.grant, now_ms)),
-            )?,
-            _ => {
-                let overrides = Self::empty()?;
-                let mut command = FIRST_GRANT;
-                for group in grants.chunk_by(|a, b| a.grant.hostname == b.grant.hostname) {
-                    if let [entry] = group {
-                        overrides.append(MF_STRING, command, &grant_label(&entry.grant, now_ms))?;
-                        command += 1;
-                        continue;
-                    }
-                    let host = Self::empty()?;
-                    for entry in group {
-                        let time = countdown::remaining_label(entry.grant.expires_at_ms, now_ms);
-                        let mut name = entry.list_name.clone();
-                        if group.iter().filter(|other| other.list_name == name).count() > 1 {
-                            name.push_str(&format!(" [{}]", entry.list_id));
-                        }
-                        host.append(MF_STRING, command, &format!("{name} ({time} left)"))?;
-                        command += 1;
-                    }
-                    overrides.submenu(host, &group[0].grant.hostname)?;
+        for row in rows {
+            match &row.action {
+                Action::Command(id) => menu.append(MF_STRING, *id, &row.label)?,
+                Action::Submenu(children) => {
+                    menu.submenu(Self::from_rows(children)?, &row.label)?
                 }
-                overrides.append(MF_SEPARATOR, 0, "")?;
-                overrides.append(MF_STRING, CANCEL_ALL, "Cancel all overrides")?;
-                menu.submenu(overrides, "Cancel override")?;
+                Action::Separator => menu.append(MF_SEPARATOR, 0, "")?,
             }
         }
-        menu.append(MF_SEPARATOR, 0, "")?;
-        menu.append(MF_STRING, QUIT, "Quit")?;
         Ok(menu)
     }
 
@@ -102,71 +79,78 @@ impl Popup {
         std::mem::forget(child);
         Ok(())
     }
+}
 
-    fn style(&self, style: &mut Style, window: HWND) -> Result<()> {
-        // SAFETY: The borrowed DC and previous font are restored before returning.
-        unsafe {
-            let dc = GetDC(window);
-            if dc.0.is_null() {
-                return Err(windows::core::Error::from_win32());
-            }
-            let previous = SelectObject(dc, style.font);
-            let result = style_menu(self.0, style, dc);
-            SelectObject(dc, previous);
-            ReleaseDC(window, dc);
-            result
+enum Action {
+    Command(usize),
+    Submenu(Vec<Row>),
+    Separator,
+}
+
+struct Row {
+    label: String,
+    action: Action,
+}
+
+impl Row {
+    fn command(label: impl Into<String>, id: usize) -> Self {
+        Self {
+            label: label.into(),
+            action: Action::Command(id),
+        }
+    }
+
+    fn separator() -> Self {
+        Self {
+            label: String::new(),
+            action: Action::Separator,
         }
     }
 }
 
-fn style_menu(menu: HMENU, style: &mut Style, dc: HDC) -> Result<()> {
-    let info = MENUINFO {
-        cbSize: size_of::<MENUINFO>() as u32,
-        fMask: MIM_BACKGROUND,
-        hbrBack: style.background,
-        ..Default::default()
-    };
-    // SAFETY: All handles remain alive during synchronous Win32 calls. Item
-    // data is an index into Style, which lives through TrackPopupMenu.
-    unsafe {
-        SetMenuInfo(menu, &info)?;
-        for position in 0..GetMenuItemCount(menu) {
-            let kind = GetMenuState(menu, position as u32, MF_BYPOSITION);
-            if kind == u32::MAX || kind & MF_SEPARATOR.0 != 0 {
-                continue;
+fn rows(grants: &[GrantEntry], now_ms: i64) -> Vec<Row> {
+    let mut items = vec![Row::command("Open Focuser", OPEN)];
+    match grants {
+        [] => {}
+        [entry] => items.push(Row::command(
+            format!("Cancel override for {}", grant_label(&entry.grant, now_ms)),
+            FIRST_GRANT,
+        )),
+        _ => {
+            let mut overrides = Vec::new();
+            let mut command = FIRST_GRANT;
+            for group in grants.chunk_by(|a, b| a.grant.hostname == b.grant.hostname) {
+                if let [entry] = group {
+                    overrides.push(Row::command(grant_label(&entry.grant, now_ms), command));
+                    command += 1;
+                    continue;
+                }
+                let mut host = Vec::new();
+                for entry in group {
+                    let time = countdown::remaining_label(entry.grant.expires_at_ms, now_ms);
+                    let mut name = entry.list_name.clone();
+                    if group.iter().filter(|other| other.list_name == name).count() > 1 {
+                        name.push_str(&format!(" [{}]", entry.list_id));
+                    }
+                    host.push(Row::command(format!("{name} ({time} left)"), command));
+                    command += 1;
+                }
+                overrides.push(Row {
+                    label: group[0].grant.hostname.clone(),
+                    action: Action::Submenu(host),
+                });
             }
-            let mut label = [0; 512];
-            let length = GetMenuStringW(menu, position as u32, Some(&mut label), MF_BYPOSITION);
-            if length <= 0 {
-                continue;
-            }
-            let label: Vec<_> = String::from_utf16_lossy(&label[..length as usize])
-                .replace("&&", "&")
-                .encode_utf16()
-                .collect();
-            let mut size = SIZE::default();
-            let _ = GetTextExtentPoint32W(dc, &label, &mut size);
-            style.labels.push(Label {
-                text: label,
-                width: ((size.cx + style.padding * 3) as u32)
-                    .clamp(style.min_width, style.max_width),
+            overrides.push(Row::separator());
+            overrides.push(Row::command("Cancel all overrides", CANCEL_ALL));
+            items.push(Row {
+                label: "Cancel override".into(),
+                action: Action::Submenu(overrides),
             });
-            let item = MENUITEMINFOW {
-                cbSize: size_of::<MENUITEMINFOW>() as u32,
-                fMask: MIIM_FTYPE | MIIM_DATA,
-                fType: MFT_OWNERDRAW,
-                dwItemData: style.labels.len(),
-                ..Default::default()
-            };
-            // Preserve the native menu string for accessibility and submenu routing.
-            SetMenuItemInfoW(menu, position as u32, true, &item)?;
-            let child = GetSubMenu(menu, position);
-            if !child.0.is_null() {
-                style_menu(child, style, dc)?;
-            }
         }
     }
-    Ok(())
+    items.push(Row::separator());
+    items.push(Row::command("Quit", QUIT));
+    items
 }
 
 fn grant_label(grant: &SiteGrant, now_ms: i64) -> String {
@@ -181,257 +165,113 @@ impl Drop for Popup {
     }
 }
 
-struct Label {
-    text: Vec<u16>,
-    width: u32,
-}
+struct PhysicalDpi(DPI_AWARENESS_CONTEXT);
 
-struct Style {
-    background: HBRUSH,
-    selected: HBRUSH,
-    font: HFONT,
-    padding: i32,
-    radius: i32,
-    row_height: u32,
-    min_width: u32,
-    max_width: u32,
-    labels: Vec<Label>,
-}
-
-fn accent_fill(argb: u32) -> COLORREF {
-    let blend = |shift: u32| ((((argb >> shift) & 0xff) * 2 + 32 * 3) / 5).min(110);
-    COLORREF(blend(16) | blend(8) << 8 | blend(0) << 16)
-}
-
-thread_local! {
-    static STYLE: Cell<Option<Style>> = const { Cell::new(None) };
-}
-
-impl Style {
-    fn label(&self, data: usize) -> Option<&Label> {
-        self.labels.get(data.checked_sub(1)?)
-    }
-
-    fn new(point: POINT) -> Result<Option<Self>> {
-        // SAFETY: The structures and outputs are initialized. The brushes and
-        // font belong to the popup and are destroyed when it is dismissed.
-        unsafe {
-            let mut contrast = HIGHCONTRASTW {
-                cbSize: size_of::<HIGHCONTRASTW>() as u32,
-                ..Default::default()
-            };
-            SystemParametersInfoW(
-                SPI_GETHIGHCONTRAST,
-                contrast.cbSize,
-                Some((&mut contrast as *mut HIGHCONTRASTW).cast()),
-                Default::default(),
-            )?;
-            if contrast.dwFlags.contains(HCF_HIGHCONTRASTON) {
-                return Ok(None);
-            }
-            let dpi = GetDpiForWindow(WindowFromPoint(point));
-            let dpi = if dpi == 0 { GetDpiForSystem() } else { dpi };
-            let scale = |pixels: u32| (pixels * dpi + 48) / 96;
-            let mut metrics = NONCLIENTMETRICSW {
-                cbSize: size_of::<NONCLIENTMETRICSW>() as u32,
-                ..Default::default()
-            };
-            SystemParametersInfoForDpi(
-                SPI_GETNONCLIENTMETRICS.0,
-                metrics.cbSize,
-                Some((&mut metrics as *mut NONCLIENTMETRICSW).cast()),
-                0,
-                dpi,
-            )?;
-            let mut accent = 0;
-            if DwmGetColorizationColor(&mut accent, &mut BOOL::default()).is_err() {
-                return Ok(None);
-            }
-            let mut monitor = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            let min_width = scale(148);
-            let mut max_width = scale(420);
-            if GetMonitorInfoW(
-                MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST),
-                &mut monitor,
-            )
-            .as_bool()
-            {
-                max_width =
-                    max_width.min((monitor.rcWork.right - monitor.rcWork.left).max(0) as u32 / 2);
-            }
-            let style = Self {
-                background: CreateSolidBrush(COLORREF(0x272321)),
-                selected: CreateSolidBrush(accent_fill(accent)),
-                font: CreateFontIndirectW(&metrics.lfMenuFont),
-                padding: scale(12) as i32,
-                radius: scale(12) as i32,
-                row_height: scale(32).max(metrics.lfMenuFont.lfHeight.unsigned_abs() + scale(12)),
-                min_width,
-                max_width: max_width.max(min_width),
-                labels: Vec::new(),
-            };
-            if style.background.0.is_null() || style.selected.0.is_null() || style.font.0.is_null()
-            {
-                return Err(windows::core::Error::from_win32());
-            }
-            Ok(Some(style))
-        }
+impl PhysicalDpi {
+    fn enter() -> Self {
+        // SAFETY: Only the calling thread's context changes, for this scope.
+        Self(unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) })
     }
 }
 
-impl Drop for Style {
+impl Drop for PhysicalDpi {
     fn drop(&mut self) {
-        // SAFETY: The menu is closed and these objects are no longer selected in any DC.
-        unsafe {
-            let _ = DeleteObject(self.font);
-            let _ = DeleteObject(self.background);
-            let _ = DeleteObject(self.selected);
+        if !self.0.0.is_null() {
+            // SAFETY: Restore the calling thread's original context.
+            unsafe { SetThreadDpiAwarenessContext(self.0) };
         }
     }
 }
 
-pub(super) fn track(window: HWND, grants: &[GrantEntry], now_ms: i64) -> usize {
-    // SAFETY: This runs on the tray thread. The temporary thread context uses
-    // physical cursor coordinates and is restored after tracking.
-    unsafe {
-        let old_context = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let result = track_popup(window, grants, now_ms);
-        if !old_context.0.is_null() {
-            SetThreadDpiAwarenessContext(old_context);
+pub(super) enum Menu {
+    Acrylic(Session),
+    Native(usize),
+}
+
+pub(super) fn open(window: HWND, icon_id: u32, grants: &[GrantEntry], now_ms: i64) -> Menu {
+    let _dpi = PhysicalDpi::enter();
+    let items = rows(grants, now_ms);
+    match anchor(window, icon_id) {
+        Ok(anchor) => {
+            if let Some(accent) = acrylic::acrylic_accent() {
+                match Session::open(window, anchor, &items, accent) {
+                    Ok(popup) => return Menu::Acrylic(popup),
+                    Err(error) => tracing::debug!(%error, "Using the system tray menu"),
+                }
+            }
+            Menu::Native(native(window, anchor, &items).unwrap_or_else(|error| {
+                tracing::warn!(%error, "Could not open the Focuser tray menu");
+                0
+            }))
         }
-        result.unwrap_or_else(|error| {
-            tracing::warn!(%error, "Could not open the Focuser tray menu");
+        Err(error) => {
+            tracing::warn!(%error, "Could not determine the tray menu position");
+            Menu::Native(0)
+        }
+    }
+}
+
+pub(super) fn fallback(window: HWND, icon_id: u32, grants: &[GrantEntry], now_ms: i64) -> usize {
+    let _dpi = PhysicalDpi::enter();
+    anchor(window, icon_id)
+        .and_then(|position| native(window, position, &rows(grants, now_ms)))
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "Could not open the system tray menu");
             0
+        })
+}
+
+fn anchor(window: HWND, icon_id: u32) -> Result<RECT> {
+    let id = NOTIFYICONIDENTIFIER {
+        cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+        hWnd: window,
+        uID: icon_id,
+        ..Default::default()
+    };
+    // SAFETY: The shell reads the initialized identifier or writes the cursor point.
+    unsafe {
+        if let Ok(rect) = Shell_NotifyIconGetRect(&id)
+            && rect.left < rect.right
+            && rect.top < rect.bottom
+        {
+            return Ok(rect);
+        }
+        let mut point = POINT::default();
+        GetCursorPos(&mut point)?;
+        Ok(RECT {
+            left: point.x,
+            top: point.y,
+            right: point.x,
+            bottom: point.y,
         })
     }
 }
 
-unsafe fn track_popup(window: HWND, grants: &[GrantEntry], now_ms: i64) -> Result<usize> {
-    // SAFETY: The menu and all of its drawing resources stay alive through the
-    // synchronous tracking call.
+fn native(window: HWND, anchor: RECT, rows: &[Row]) -> Result<usize> {
+    let menu = Popup::from_rows(rows)?;
+    // SAFETY: Both handles and the exclusion rectangle stay alive through tracking.
     unsafe {
-        let mut point = POINT::default();
-        GetCursorPos(&mut point)?;
-        let style = Style::new(point).unwrap_or_else(|error| {
-            tracing::debug!(%error, "Using the system tray menu appearance");
-            None
-        });
-        let mut menu = Popup::new(grants, now_ms)?;
-        let style = match style {
-            Some(mut style) => {
-                if menu.style(&mut style, window).is_ok() {
-                    Some(style)
-                } else {
-                    drop(menu);
-                    drop(style);
-                    menu = Popup::new(grants, now_ms)?;
-                    None
-                }
-            }
-            None => None,
-        };
-        STYLE.set(style);
         let _ = SetForegroundWindow(window);
-        let selected = TrackPopupMenu(
+        let placement = TPMPARAMS {
+            cbSize: size_of::<TPMPARAMS>() as u32,
+            rcExclude: anchor,
+        };
+        let selected = TrackPopupMenuEx(
             menu.0,
-            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-            point.x,
-            point.y,
-            0,
+            (TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_VERTICAL | TPM_BOTTOMALIGN).0,
+            (anchor.left + anchor.right) / 2,
+            anchor.top,
             window,
-            None,
+            Some(&placement),
         );
         let _ = PostMessageW(window, WM_NULL, WPARAM(0), LPARAM(0));
-        drop(menu);
-        STYLE.set(None);
         Ok(selected.0 as usize)
     }
-}
-
-pub(super) unsafe fn handle_draw_message(message: u32, data: LPARAM) -> bool {
-    if data.0 == 0 {
-        return false;
-    }
-    let Some(style) = STYLE.take() else {
-        return false;
-    };
-    // SAFETY: The caller forwards Win32's synchronous WM_MEASUREITEM or
-    // WM_DRAWITEM. Item data is used only while the corresponding menu is open.
-    let handled = unsafe {
-        if message == WM_MEASUREITEM {
-            let item = &mut *(data.0 as *mut MEASUREITEMSTRUCT);
-            if let Some(label) = style
-                .label(item.itemData)
-                .filter(|_| item.CtlType == ODT_MENU)
-            {
-                item.itemWidth = label.width;
-                item.itemHeight = style.row_height;
-                true
-            } else {
-                false
-            }
-        } else {
-            let item = &*(data.0 as *const DRAWITEMSTRUCT);
-            if let Some(label) = style
-                .label(item.itemData)
-                .filter(|_| item.CtlType == ODT_MENU)
-            {
-                FillRect(item.hDC, &item.rcItem, style.background);
-                let saved = SaveDC(item.hDC);
-                if saved != 0 {
-                    let mut rect = item.rcItem;
-                    if item.itemState.0 & ODS_SELECTED.0 != 0 {
-                        SelectObject(item.hDC, style.selected);
-                        SelectObject(item.hDC, GetStockObject(NULL_PEN));
-                        let _ = RoundRect(
-                            item.hDC,
-                            rect.left + 2,
-                            rect.top + 1,
-                            rect.right - 2,
-                            rect.bottom - 1,
-                            style.radius,
-                            style.radius,
-                        );
-                    }
-                    SelectObject(item.hDC, style.font);
-                    SetTextColor(item.hDC, COLORREF(0xf7f2f2));
-                    SetBkMode(item.hDC, TRANSPARENT);
-                    rect.left += style.padding;
-                    rect.right -= style.padding * 2;
-                    let mut text = label.text.clone();
-                    DrawTextW(
-                        item.hDC,
-                        &mut text,
-                        &mut rect,
-                        DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
-                    );
-                    let _ = RestoreDC(item.hDC, saved);
-                }
-                true
-            } else {
-                false
-            }
-        }
-    };
-    STYLE.set(Some(style));
-    handled
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn active_fill_uses_system_accent_with_bounded_brightness() {
-        let red = accent_fill(0xffff0000).0;
-        let blue = accent_fill(0xff0000ff).0;
-        assert!(red & 0xff > red >> 16);
-        assert!(blue & 0xff < blue >> 16);
-        assert!(accent_fill(0xffffffff).0 <= 0x6e6e6e);
-    }
 
     #[test]
     fn popup_contains_only_open_focuser_and_quit() {

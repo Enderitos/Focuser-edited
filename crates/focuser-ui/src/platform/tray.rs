@@ -178,7 +178,7 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: window,
             uID: ICON_ID,
-            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP,
             uCallbackMessage: TRAY,
             hIcon: icon_handle,
             ..Default::default()
@@ -189,6 +189,8 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
         if !Shell_NotifyIconW(NIM_ADD, &icon).as_bool() {
             tracing::warn!("Tray is unavailable, waiting for Explorer");
             let _ = SetTimer(window, TRAY_RETRY_TIMER, 2_000, None);
+        } else {
+            set_icon_version(&icon);
         }
 
         let blocking_state = Arc::clone(&state);
@@ -330,27 +332,11 @@ unsafe extern "system" fn default_window_proc(
     {
         tracing::warn!(%error, "Could not record Windows session shutdown");
     }
-    if matches!(message, WM_MEASUREITEM | WM_DRAWITEM)
-        // SAFETY: Win32 supplies the item structures during the synchronous menu loop.
-        && unsafe { menu::handle_draw_message(message, lparam) }
-    {
-        return LRESULT(1);
-    }
     if message == TRAY {
-        // Sent messages arrive directly here. Posted ones reach here via
-        // DispatchMessageW. Defer actions in both cases to the outer loop.
-        if wparam.0 == ICON_ID as usize {
-            let action = match lparam.0 as u32 {
-                WM_RBUTTONUP => TRAY_MENU,
-                WM_LBUTTONUP => OPEN,
-                _ => return LRESULT(0),
-            };
+        if let Some(action) = tray_notification(wparam, lparam) {
             // SAFETY: Post only the scalar action to this same window.
             let _ = unsafe { PostMessageW(window, TRAY_ACTION, WPARAM(action), LPARAM(0)) };
         }
-        return LRESULT(0);
-    }
-    if message == WM_CLOSE {
         return LRESULT(0);
     }
     if message == WM_NCDESTROY {
@@ -358,6 +344,30 @@ unsafe extern "system" fn default_window_proc(
     }
     // SAFETY: Win32 supplies these arguments to the window procedure.
     unsafe { DefWindowProcW(window, message, wparam, lparam) }
+}
+
+fn tray_notification(wparam: WPARAM, lparam: LPARAM) -> Option<usize> {
+    let packed = lparam.0 as u32;
+    let event = packed & 0xffff;
+    let version_four = packed >> 16 == ICON_ID;
+    if !version_four && (packed >> 16 != 0 || wparam.0 != ICON_ID as usize) {
+        return None;
+    }
+    match event {
+        WM_CONTEXTMENU if version_four => Some(TRAY_MENU),
+        WM_RBUTTONUP if !version_four => Some(TRAY_MENU),
+        WM_LBUTTONUP => Some(OPEN),
+        event if version_four && event == (NIN_SELECT | NINF_KEY) => Some(OPEN),
+        _ => None,
+    }
+}
+
+fn set_icon_version(icon: &NOTIFYICONDATAW) {
+    let mut descriptor = *icon;
+    descriptor.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+    // SAFETY: Explorer reads the descriptor during this call; older shells
+    // that decline version four keep using the legacy notification format.
+    let _ = unsafe { Shell_NotifyIconW(NIM_SETVERSION, &descriptor) };
 }
 
 unsafe fn message_loop(
@@ -376,10 +386,32 @@ unsafe fn message_loop(
     #[cfg(feature = "native-slint")]
     let mut window_process = WindowProcess::new(elevated);
     let mut message = MSG::default();
+    let mut acrylic = None::<(menu::Session, Vec<menu::GrantEntry>, i64)>;
     // SAFETY: The window, icon descriptor and message storage stay live on
     // the GUI thread for the loop. The override window owns its controls.
     unsafe {
         loop {
+            if let Some(result) = acrylic.as_mut().and_then(|(popup, _, _)| popup.update()) {
+                let (popup, grants, now_ms) = acrylic.take().expect("the flyout is open");
+                drop(popup);
+                let chosen = match result {
+                    menu::Outcome::Command(command) => command,
+                    menu::Outcome::Dismissed => 0,
+                    menu::Outcome::Escape => {
+                        let _ = Shell_NotifyIconW(NIM_SETFOCUS, icon);
+                        0
+                    }
+                    menu::Outcome::Fallback => {
+                        let selection = menu::fallback(window, icon.uID, &grants, now_ms);
+                        countdown.refresh(icon, state, false);
+                        selection
+                    }
+                };
+                let selection = dispatch_menu_selection(state, icon, &grants, chosen);
+                if selection != 0 {
+                    PostMessageW(window, TRAY_ACTION, WPARAM(selection), LPARAM(0))?;
+                }
+            }
             #[cfg(feature = "native-slint")]
             window_process.reopen_pending(state);
             // A modal menu may dispatch the wake-up message itself. Service
@@ -419,6 +451,12 @@ unsafe fn message_loop(
                 }
                 _ => {}
             }
+            if acrylic
+                .as_ref()
+                .is_some_and(|(popup, _, _)| popup.handle(&message))
+            {
+                continue;
+            }
             match message.message {
                 super::maintenance::SHUTDOWN | super::maintenance::UPGRADE_SHUTDOWN
                     if message.hwnd == window && elevated =>
@@ -443,10 +481,19 @@ unsafe fn message_loop(
                 }
                 TRAY_ACTION if message.hwnd == window => {
                     let action = if message.wParam.0 == TRAY_MENU {
-                        let selection = track_menu(window, state, icon);
-                        // The menu's modal loop may consume timer or change messages.
-                        countdown.refresh(icon, state, false);
-                        selection
+                        drop(acrylic.take());
+                        let (grants, now_ms) = menu_grants(state);
+                        match menu::open(window, icon.uID, &grants, now_ms) {
+                            menu::Menu::Acrylic(popup) => {
+                                acrylic = Some((popup, grants, now_ms));
+                                0
+                            }
+                            menu::Menu::Native(selection) => {
+                                // The native modal loop can consume timer and refresh messages.
+                                countdown.refresh(icon, state, false);
+                                dispatch_menu_selection(state, icon, &grants, selection)
+                            }
+                        }
                     } else {
                         message.wParam.0
                     };
@@ -541,7 +588,7 @@ unsafe fn message_loop(
     }
 }
 
-fn track_menu(window: HWND, state: &AppState, icon: &NOTIFYICONDATAW) -> usize {
+fn menu_grants(state: &AppState) -> (Vec<menu::GrantEntry>, i64) {
     let now = focuser_common::blocking_time::local_now();
     let mut grants = match (|| -> anyhow::Result<Vec<_>> {
         let mut engine = state
@@ -572,9 +619,17 @@ fn track_menu(window: HWND, state: &AppState, icon: &NOTIFYICONDATAW) -> usize {
             b.list_id,
         ))
     });
-    let selection = menu::track(window, &grants, now.timestamp_millis());
+    (grants, now.timestamp_millis())
+}
+
+fn dispatch_menu_selection(
+    state: &AppState,
+    icon: &NOTIFYICONDATAW,
+    grants: &[menu::GrantEntry],
+    selection: usize,
+) -> usize {
     let selected = match selection {
-        menu::CANCEL_ALL if grants.len() > 1 => grants.as_slice(),
+        menu::CANCEL_ALL if grants.len() > 1 => grants,
         index if index >= menu::FIRST_GRANT => {
             let Some(entry) = grants.get(index - menu::FIRST_GRANT) else {
                 return 0;
@@ -782,7 +837,7 @@ impl TrayCountdown {
         let mut changes = NOTIFY_ICON_DATA_FLAGS::default();
         if tip != icon.szTip {
             icon.szTip = tip;
-            changes |= NIF_TIP;
+            changes |= NIF_TIP | NIF_SHOWTIP;
         }
         let handle = self
             .rendered
@@ -804,6 +859,7 @@ impl TrayCountdown {
                 if Shell_NotifyIconW(NIM_ADD, icon).as_bool()
                     || Shell_NotifyIconW(NIM_MODIFY, icon).as_bool()
                 {
+                    set_icon_version(icon);
                     let _ = KillTimer(icon.hWnd, TRAY_RETRY_TIMER);
                     return;
                 }
@@ -903,6 +959,104 @@ mod tests {
         // SAFETY: The test owns this window on the calling thread.
         assert!(unsafe { PeekMessageW(&mut msg, window, kind, kind, PM_REMOVE) }.as_bool());
         msg
+    }
+
+    #[test]
+    fn tray_keyboard_notifications_and_legacy_mouse_dispatch_once() {
+        let legacy = |event| tray_notification(WPARAM(ICON_ID as usize), LPARAM(event as isize));
+        let current = |event| {
+            tray_notification(
+                WPARAM(0xff00_0002),
+                LPARAM(((ICON_ID << 16) | event) as isize),
+            )
+        };
+        assert_eq!(legacy(WM_RBUTTONUP), Some(TRAY_MENU));
+        assert_eq!(legacy(WM_LBUTTONUP), Some(OPEN));
+        assert_eq!(current(WM_CONTEXTMENU), Some(TRAY_MENU));
+        assert_eq!(current(WM_RBUTTONUP), None);
+        assert_eq!(current(NIN_SELECT | NINF_KEY), Some(OPEN));
+        assert_eq!(
+            tray_notification(WPARAM(2), LPARAM(WM_RBUTTONUP as isize)),
+            None
+        );
+    }
+
+    #[test]
+    fn menu_commands_cancel_only_the_selected_grants_and_keep_quit_protected() {
+        use focuser_common::types::{BlockList, IntentionalOverride, Protection, WebsiteRule};
+        use focuser_core::intentional_override::{OverrideReply, OverrideRequest};
+
+        let db = focuser_core::Database::open_in_memory().unwrap();
+        let answer_hash = IntentionalOverride::hash_answer("Work").unwrap();
+        let now = chrono::Utc::now();
+        let lists = ["Focus", "Study", "Work"].map(|name| {
+            let mut list = BlockList::new(name);
+            list.websites.push(WebsiteRule::domain("example.test"));
+            list.intentional_override = Some(IntentionalOverride {
+                enabled: true,
+                question: "Why?".into(),
+                answer_hash: answer_hash.clone(),
+            });
+            list.protection = Some(Protection {
+                prevent_service_stop: true,
+                prevent_uninstall: false,
+                prevent_modification: false,
+                started_at: now,
+                expires_at: Some(now + chrono::Duration::minutes(30)),
+            });
+            db.create_block_list(&list).unwrap();
+            list.id
+        });
+        let state = AppState::new_headless(BlockEngine::new(db).unwrap());
+        let url = "https://example.test/";
+        for id in lists {
+            let OverrideReply::Verified { ticket } = state
+                .website_override(OverrideRequest::answer(url.into(), id, "Work".into()))
+                .unwrap()
+            else {
+                panic!("expected an authorized override ticket");
+            };
+            assert!(matches!(
+                state
+                    .website_override(OverrideRequest::grant(url.into(), id, ticket, "1".into()),)
+                    .unwrap(),
+                OverrideReply::Granted
+            ));
+        }
+        let (grants, _) = menu_grants(&state);
+        assert_eq!(grants.len(), 3);
+        let icon = NOTIFYICONDATAW::default();
+        assert_eq!(
+            dispatch_menu_selection(&state, &icon, &grants, menu::FIRST_GRANT + 3),
+            0
+        );
+        assert_eq!(menu_grants(&state).0.len(), 3);
+        assert_eq!(
+            dispatch_menu_selection(&state, &icon, &grants, menu::FIRST_GRANT + 1),
+            0
+        );
+        let (remaining, _) = menu_grants(&state);
+        assert_eq!(remaining.len(), 2);
+        assert!(
+            remaining
+                .iter()
+                .all(|entry| entry.list_id != grants[1].list_id)
+        );
+        assert_eq!(
+            dispatch_menu_selection(&state, &icon, &remaining, menu::CANCEL_ALL),
+            0
+        );
+        assert!(menu_grants(&state).0.is_empty());
+        assert_eq!(
+            dispatch_menu_selection(&state, &icon, &remaining, QUIT),
+            QUIT
+        );
+        assert!(
+            super::super::maintenance::protection_check(&state, || panic!(
+                "menu dispatch cannot authorize a protected exit"
+            ),)
+            .is_err()
+        );
     }
 
     #[test]
