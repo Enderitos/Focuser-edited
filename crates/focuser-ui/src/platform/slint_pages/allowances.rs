@@ -49,14 +49,6 @@ pub(super) enum Edit {
 }
 
 impl Page {
-    pub(super) fn block_lists_tab_changed(&mut self, view: &WebsitesWindow) {
-        view.set_allowance_action_error("".into());
-        if view.get_page() == 1 {
-            self.cancel(view);
-            self.refresh(view);
-        }
-    }
-
     pub(super) fn refresh_allowances(&self, view: &WebsitesWindow) {
         if view.get_showing_allowances() {
             self.load_allowances(view);

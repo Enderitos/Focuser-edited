@@ -330,6 +330,12 @@ impl Loader {
         Some(downscale(&trim_transparent(&icon)?, MAX_EDGE))
     }
 
+    /// Small embedded icon from a verified local executable. No shell lookup.
+    #[cfg(windows)]
+    pub fn local_executable_pixels(path: &std::path::Path) -> Option<Icon> {
+        platform::local_executable_icon(path)
+    }
+
     pub fn icon_for(&self, target: &str) -> Option<String> {
         if let Some(hit) = cache()
             .lock()

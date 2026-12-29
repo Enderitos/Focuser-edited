@@ -1,69 +1,143 @@
 import { ListView } from "std-widgets.slint";
-import { Theme, Copy, Card, LineEdit, ComboBox, BlockListPicker, ActionButton, HoldAction } from "theme.slint";
+import { Theme, Copy, Card, LineEdit, ComboBox, ActionButton, HoldAction } from "theme.slint";
 
-export struct ApplicationRow { id: string, target: string, mode: string, icon: image }
+export struct ApplicationRow { id: string, target: string, name: string, mode: string, icon: image, icon-key: string }
+export struct DiscoveredApp { path: string, name: string, covered: bool, duplicate: bool, icon: image }
+
+component ExecutableIcon inherits Rectangle {
+    in property <image> artwork;
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    background: Theme.hover;
+    Image {
+        source: root.artwork.width > 0 ? root.artwork : @image-url("app-window.svg");
+        colorize: root.artwork.width > 0 ? transparent : Theme.muted;
+        width: 18px; height: 18px;
+        image-fit: contain;
+    }
+}
+
 export component ApplicationsPage inherits Rectangle {
-    in property <[string]> lists;
     in property <int> selected;
     in property <[ApplicationRow]> rows;
-    in property <[string]> discovered;
+    in property <[DiscoveredApp]> discovered;
     in-out property <string> value;
     in-out property <int> kind;
+    in-out property <string> rule-query;
+    in-out property <string> discovery-query;
     in-out property <bool> confirm-clear;
     in property <string> notice;
-    callback select(int);
-    callback search(string);
+    in property <bool> failed;
+    in property <string> rules-error;
+    in property <string> discovery-notice;
+    in property <bool> discovery-busy;
+    callback search(string, bool);
     callback add();
     callback remove(string);
     callback clear();
     callback browse();
     callback discover();
-    callback choose(int);
+    callback block(string);
+    callback request-icon(string);
     callback schedule();
     VerticalLayout {
-        padding: Theme.page-inset;
-        spacing: 12px;
+        padding-left: Theme.page-inset; padding-right: Theme.page-inset;
+        padding-top: 8px; padding-bottom: 10px;
+        spacing: 7px;
         HorizontalLayout {
-            Copy { text: "Applications"; font-size: Theme.page-title-size; font-weight: Theme.heading-weight; }
-            BlockListPicker { model: root.lists; list-index: root.selected; accessible-label: "Block list"; selected => { root.select(self.current-index); } }
+            spacing: 8px;
+            Copy { text: "Blocked Applications"; font-size: Theme.page-title-size; font-weight: Theme.heading-weight; vertical-alignment: center; horizontal-stretch: 1; }
+            ActionButton { label: "List schedule"; outlined: true; enabled: root.selected >= 0; clicked => { root.schedule(); } }
         }
-        Copy { text: "Rules use the selected list's schedule and locks. Daily allowances identify executable names."; color: Theme.muted; wrap: word-wrap; }
-        HorizontalLayout {
-            ComboBox { model: ["Executable name", "Full executable path", "Window title contains"]; current-index <=> root.kind; accessible-label: "Matching mode"; }
-            LineEdit { text <=> root.value; placeholder-text: root.kind == 0 ? "game.exe" : root.kind == 1 ? "C:/Program Files/Game/game.exe" : "Window title"; accessible-label: "Application target"; accepted => { root.add(); } }
-            ActionButton { label: "Add"; primary: true; enabled: root.selected >= 0 && root.value != ""; clicked => { root.add(); } }
-            ActionButton { label: "Browse"; outlined: true; clicked => { root.browse(); } }
-        }
-        Copy { text: root.kind == 0 ? "Names match every installation with that executable name." : root.kind == 1 ? "Paths match case-insensitive text. Moving the executable changes the match." : "Title substrings can match several apps. Browser titles are excluded."; color: Theme.muted; wrap: word-wrap; }
-        HorizontalLayout {
-            LineEdit { placeholder-text: "Search rules and discovered executables"; accessible-label: "Search applications"; edited => { root.search(self.text); } }
-            ActionButton { label: "Refresh discovery"; outlined: true; clicked => { root.discover(); } }
-            ActionButton { label: "Schedule"; outlined: true; clicked => { root.schedule(); } }
-        }
-        if root.discovered.length > 0: ComboBox {
-            model: root.discovered;
-            accessible-label: "Discovered executable paths";
-            selected => { root.choose(self.current-index); }
-        }
-        Copy { text: root.notice; color: Theme.muted; wrap: word-wrap; }
-        ListView {
-            for row in root.rows: Card {
-                height: 60px;
+        Card {
+            VerticalLayout {
+                padding: 8px;
+                spacing: 5px;
+                Copy { text: "Add Application Rule"; font-weight: Theme.heading-weight; }
                 HorizontalLayout {
-                    padding: 8px; spacing: 10px;
-                    Image { source: row.icon; width: 32px; height: 32px; }
+                    spacing: 6px;
+                    ComboBox { width: 176px; model: ["Executable name", "Full executable path", "Window title contains"]; current-index <=> root.kind; accessible-label: "Matching mode"; }
+                    LineEdit { horizontal-stretch: 1; text <=> root.value; placeholder-text: root.kind == 0 ? "game.exe" : root.kind == 1 ? "C:/Program Files/Game/game.exe" : "Window title"; accessible-label: "Application target"; accepted => { root.add(); } }
+                    ActionButton { label: "Add"; primary: true; enabled: root.selected >= 0 && root.value != ""; clicked => { root.add(); } }
+                    ActionButton { label: "Browse"; icon: @image-url("folder-open.svg"); outlined: true; clicked => { root.browse(); } }
+                }
+                Copy { text: root.kind == 0 ? "Matches every installation with this executable name." : root.kind == 1 ? "Matches one full path, ignoring case." : "Matches any window title containing this text. Browser titles are excluded."; color: Theme.muted; wrap: word-wrap; }
+            }
+        }
+        if root.notice != "" || root.rules-error != "": Copy {
+            text: root.rules-error != "" ? root.rules-error : root.notice;
+            accessible-live-region: polite;
+            color: root.failed || root.rules-error != "" ? Theme.warning : Theme.success;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            LineEdit { text <=> root.rule-query; horizontal-stretch: 1; placeholder-text: "Search blocked rules"; accessible-label: "Search blocked applications"; edited => { root.search(self.text, false); } }
+            ActionButton { label: root.confirm-clear ? "Cancel" : "Clear unprotected rules…"; outlined: true; clicked => { root.confirm-clear = !root.confirm-clear; } }
+            if root.confirm-clear: HoldAction { label: "Hold to clear all lists"; completed => { root.clear(); root.confirm-clear = false; } }
+        }
+        if root.rows.length == 0: Copy {
+            text: root.selected < 0 ? "Create a block list in Dashboard to add rules." : root.rule-query != "" ? "No matching rules." : "No application rules. Add a rule above or block a discovered executable.";
+            color: Theme.muted;
+            wrap: word-wrap;
+        }
+        if root.rows.length > 0: ListView {
+            vertical-stretch: 1;
+            min-height: 44px;
+            for row in root.rows: Card {
+                height: 46px;
+                init => { root.request-icon(row.icon-key); }
+                HorizontalLayout {
+                    padding: 5px; spacing: 7px;
+                    ExecutableIcon { artwork: row.icon; }
                     VerticalLayout {
-                        Copy { text: row.target; overflow: elide; }
-                        Copy { text: row.mode; font-size: Theme.caption-size; color: Theme.muted; }
+                        horizontal-stretch: 1;
+                        Copy { text: row.name; overflow: elide; }
+                        Copy { text: row.mode + " · " + row.target; font-size: Theme.caption-size; color: Theme.muted; overflow: elide; }
                     }
-                    HoldAction { label: "Remove"; width: 100px; completed => { root.remove(row.id); } }
+                    HoldAction { label: "Remove"; control-height: Theme.compact-control-height; completed => { root.remove(row.id); } }
                 }
             }
         }
         HorizontalLayout {
-            Rectangle { horizontal-stretch: 1; }
-            ActionButton { label: root.confirm-clear ? "Cancel" : "Clear unprotected application rules…"; outlined: true; clicked => { root.confirm-clear = !root.confirm-clear; } }
-            if root.confirm-clear: HoldAction { label: "Hold to confirm clear"; width: 200px; completed => { root.clear(); root.confirm-clear = false; } }
+            spacing: 8px;
+            Copy { text: "Discovered Applications"; font-weight: Theme.heading-weight; vertical-alignment: center; }
+            LineEdit { text <=> root.discovery-query; horizontal-stretch: 1; placeholder-text: "Filter executables"; accessible-label: "Filter discovered applications"; edited => { root.search(self.text, true); } }
+            ActionButton { label: root.discovery-busy ? "Scanning…" : "Refresh"; outlined: true; enabled: !root.discovery-busy; clicked => { root.discover(); } }
         }
+        Copy {
+            text: root.discovery-notice == "" ? "Refresh to search standard install folders. Block matches the exact executable path."
+                : root.discovered.length == 0 && root.discovery-query != "" && !root.discovery-busy
+                    ? root.discovery-notice + " No matching executables." : root.discovery-notice;
+            accessible-live-region: polite;
+            color: Theme.muted;
+            wrap: word-wrap;
+        }
+        if root.discovered.length > 0: ListView {
+            vertical-stretch: 1;
+            min-height: 44px;
+            for row in root.discovered: Card {
+                height: 46px;
+                init => { root.request-icon(row.path); }
+                HorizontalLayout {
+                    padding: 5px; spacing: 7px;
+                    ExecutableIcon { artwork: row.icon; }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        Copy { text: row.name; overflow: elide; }
+                        Copy { text: row.path; font-size: Theme.caption-size; color: Theme.muted; overflow: elide; }
+                    }
+                    ActionButton {
+                        label: row.covered ? "Covered" : row.duplicate ? "Rule exists" : "Block path";
+                        hint: row.covered ? "An enabled rule already covers this executable" : row.duplicate ? "A path rule already exists" : "Block exact executable path";
+                        control-height: Theme.compact-control-height;
+                        enabled: root.selected >= 0 && !row.covered && !row.duplicate;
+                        clicked => { root.block(row.path); }
+                    }
+                }
+            }
+        }
+        if root.rows.length == 0 && root.discovered.length == 0: Rectangle { vertical-stretch: 1; }
     }
 }

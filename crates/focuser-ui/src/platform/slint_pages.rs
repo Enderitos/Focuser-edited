@@ -103,14 +103,31 @@ fn bind_timed(
             });
         }};
     }
-    on!(on_app_search, |page, view, query| {
-        page.applications.search(&view, &query);
+    on!(on_app_search, |page, view, query, discovery| {
+        page.applications.search(&view, &query, discovery);
     });
     on!(on_app_discover, |page, view| {
         page.applications.discover(&view);
     });
-    on!(on_app_choose, |page, view, index| {
-        page.applications.choose(&view, index);
+    on!(on_app_discovery_ready, |page, view| {
+        page.applications.finish_discovery(&view);
+    });
+    on!(on_app_icons_ready, |page, view| {
+        page.applications.finish_icons(&view);
+    });
+    let weak = view.as_weak();
+    view.on_app_request_icon(move |path| {
+        let _ = weak.upgrade_in_event_loop(move |view| view.invoke_app_load_icon(path));
+    });
+    on!(on_app_load_icon, |page, view, path| {
+        if view.get_page() == navigation::APPLICATIONS {
+            page.applications.request_icon(&view, &path);
+        }
+    });
+    on!(on_app_block, |page, view, path| {
+        if let Some(rule) = page.applications.discovered_rule(&path) {
+            page.add_application(&view, rule);
+        }
     });
     on!(on_app_browse, |_page, view| {
         match crate::platform::settings_files::Picker::Application.pick(&view) {
@@ -124,35 +141,27 @@ fn bind_timed(
                 view.set_app_value(value.into());
             }
             Ok(None) => {}
-            Err(error) => view.set_app_notice(error.into()),
+            Err(error) => application_feedback(&view, Err(error.to_string()), ""),
         }
     });
     on!(on_app_add, |page, view| {
-        let result = applications::rule(view.get_app_kind(), &view.get_app_value())
-            .map_err(str::to_owned)
-            .and_then(|rule| {
-                page.selected
-                    .ok_or("Choose a block list.".to_owned())
-                    .map(|list_id| Command::AddAppRule { list_id, rule })
-            })
-            .and_then(|command| execute(&page.state, command).map_err(|e| e.to_string()));
-        match result {
-            Ok(_) => {
-                view.set_app_value("".into());
-                view.set_app_notice("Rule added.".into());
-                page.applications.refresh(&view, &page.state, page.selected);
+        match applications::rule(view.get_app_kind(), &view.get_app_value()) {
+            Ok(rule) => {
+                if page.add_application(&view, rule) {
+                    view.set_app_value("".into());
+                }
             }
-            Err(error) => view.set_app_notice(error.into()),
+            Err(error) => application_feedback(&view, Err(error.to_owned()), ""),
         }
     });
     on!(on_app_remove, |page, view, id| {
         if let (Some(list_id), Ok(rule_id)) = (page.selected, id.parse()) {
             match execute(&page.state, Command::RemoveAppRule { list_id, rule_id }) {
                 Ok(_) => {
-                    view.set_app_notice("Rule removed.".into());
+                    application_feedback(&view, Ok(()), "Rule removed.");
                     page.applications.refresh(&view, &page.state, page.selected);
                 }
-                Err(error) => view.set_app_notice(error.to_string().into()),
+                Err(error) => application_feedback(&view, Err(error.to_string()), ""),
             }
         }
     });
@@ -160,10 +169,10 @@ fn bind_timed(
         if view.get_app_clear_confirm() {
             match execute(&page.state, Command::ClearAllApps) {
                 Ok(_) => {
-                    view.set_app_notice("Unprotected application rules cleared.".into());
+                    application_feedback(&view, Ok(()), "Unprotected application rules cleared.");
                     page.applications.refresh(&view, &page.state, page.selected);
                 }
-                Err(error) => view.set_app_notice(error.to_string().into()),
+                Err(error) => application_feedback(&view, Err(error.to_string()), ""),
             }
         }
     });
@@ -302,8 +311,27 @@ fn bind_timed(
     on!(on_close_protection, |page, view| {
         page.close_protection(&view);
     });
-    on!(on_block_lists_tab_changed, |page, view| {
-        page.block_lists_tab_changed(&view);
+    on!(on_open_list_rules, |page, view, id, destination, tab| {
+        if matches!(destination, navigation::WEBSITES | navigation::APPLICATIONS)
+            && let Ok(id) = id.parse()
+            && page.list(id).is_some()
+        {
+            page.cancel(&view);
+            page.set_selected(Some(id));
+            view.set_page(destination);
+            view.set_remembered_rules_page(destination);
+            if destination == navigation::WEBSITES {
+                view.set_tab(tab.clamp(0, 1));
+                page.tab = view.get_tab();
+                page.filter = 0;
+                page.rules_dirty = true;
+                view.set_filter_kinds(rule_kinds(page.tab == 1));
+                view.set_kind_filter(0);
+            }
+            view.set_app_notice("".into());
+            feedback(&view, "", false);
+            page.refresh(&view);
+        }
     });
     on!(on_refresh_list_status, |page, view| {
         if view.get_page() == 2 {
@@ -780,8 +808,10 @@ fn bind_timed(
     });
     timing.mark("model_bind_completed");
     page.borrow_mut().refresh_timed(view, timing);
-    if view.get_page() == 3 {
-        view.invoke_dashboard_visibility_changed();
+    match view.get_page() {
+        navigation::DASHBOARD => view.invoke_dashboard_visibility_changed(),
+        navigation::SETTINGS => view.invoke_settings_refresh(),
+        _ => {}
     }
     timing.mark("initial_models_completed");
     Ok(())
@@ -829,6 +859,11 @@ struct Page {
     dashboard_refreshed: Option<((i32, i32), Instant)>,
     applications: applications::Applications,
     starters: Vec<Starter>,
+}
+
+fn application_feedback(view: &WebsitesWindow, result: Result<(), String>, success: &str) {
+    view.set_app_failed(result.is_err());
+    view.set_app_notice(result.err().as_deref().unwrap_or(success).into());
 }
 
 impl Page {
@@ -990,6 +1025,20 @@ impl Page {
         if view.get_page() == 5 {
             self.applications.refresh(view, &self.state, self.selected);
         }
+    }
+
+    fn add_application(&mut self, view: &WebsitesWindow, rule: focuser_common::types::AppMatchType) -> bool {
+        let result = self.selected.ok_or_else(|| "Choose a block list.".to_owned()).and_then(|list_id| {
+            if self.applications.has_rule(&rule) {
+                return Err("This rule already exists in the selected list.".into());
+            }
+            execute(&self.state, Command::AddAppRule { list_id, rule }).map(|_| ())
+                .map_err(|error| format!("Could not add application rule: {error}"))
+        });
+        let saved = result.is_ok();
+        application_feedback(view, result, "Rule added.");
+        if saved { self.applications.refresh(view, &self.state, self.selected); }
+        saved
     }
 
     fn set_selected(&mut self, selected: Option<EntityId>) {
@@ -1250,11 +1299,9 @@ impl Page {
                     temporary,
                     lock_action: lock_action.into(),
                     can_change_lock,
-                    counts: format!(
-                        "{} sites · {} apps · {} exceptions",
-                        summary.website_count, summary.application_count, summary.exception_count
-                    )
-                    .into(),
+                    sites: summary.website_count as i32,
+                    apps: summary.application_count as i32,
+                    exceptions: summary.exception_count as i32,
                 }
             })
             .collect();
@@ -1765,11 +1812,10 @@ mod tests {
         assert_eq!(view.get_mindful_step(), "verify");
         view.invoke_unlock_protection("secret".into());
         assert_eq!(view.get_mindful_step(), "duration");
-        view.set_block_lists_tab(1);
-        view.invoke_block_lists_tab_changed();
+        view.invoke_navigate_page(navigation::ALLOWANCES);
         assert!(view.get_allowances_locked());
         assert_eq!(view.get_protection_dialog(), 0);
-        view.set_block_lists_tab(0);
+        view.invoke_navigate_page(navigation::BLOCK_LISTS);
         view.invoke_open_protection(id.clone());
         complete_break("step-away");
         view.invoke_mindful_action("continue".into(), 0);
@@ -1933,15 +1979,13 @@ mod tests {
         let clock = Rc::new(std::cell::Cell::new(Instant::now()));
         let time = clock.clone();
         bind_with_clock(&view, Backend::local(state), move || time.get()).unwrap();
-        view.set_page(1);
-        view.set_block_lists_tab(1);
-        view.invoke_block_lists_tab_changed();
+        view.invoke_navigate_page(navigation::ALLOWANCES);
         view.invoke_add_allowance(0, "example.com".into(), 30, true);
         let row = || view.get_allowance_rows().row_data(0).unwrap();
 
         view.invoke_open_allowance_protection(row().id);
         assert!(view.get_modal_active());
-        assert_eq!((view.get_page(), view.get_block_lists_tab()), (1, 1));
+        assert_eq!(view.get_page(), navigation::ALLOWANCES);
         assert_eq!(view.get_protection_dialog(), 1);
         view.invoke_save_protection(
             1,
@@ -2009,9 +2053,7 @@ mod tests {
         let view = WebsitesWindow::new().unwrap();
         bind(&view, Backend::local(state.clone())).unwrap();
 
-        view.set_page(1);
-        view.set_block_lists_tab(1);
-        view.invoke_block_lists_tab_changed();
+        view.invoke_navigate_page(navigation::ALLOWANCES);
         assert!(view.get_showing_allowances());
         let shared_row = |id: EntityId| {
             view.get_shared_allowance_rows()
@@ -2064,17 +2106,14 @@ mod tests {
         assert!(!app.enabled);
         assert!(app.focused);
 
-        view.set_block_lists_tab(0);
-        view.invoke_block_lists_tab_changed();
+        view.invoke_navigate_page(navigation::BLOCK_LISTS);
         assert!(!view.get_showing_allowances());
-        view.set_block_lists_tab(1);
-        view.invoke_block_lists_tab_changed();
+        view.invoke_navigate_page(navigation::ALLOWANCES);
         assert!(view.get_showing_allowances());
         view.invoke_show_websites();
         assert_eq!(view.get_page(), 0);
         assert!(!view.get_showing_allowances());
-        view.set_page(1);
-        view.invoke_block_lists_tab_changed();
+        view.invoke_navigate_page(navigation::ALLOWANCES);
         view.invoke_set_shared_allowance(work_id.as_str().into(), 30);
         assert_eq!(shared_row(work.id).status, "30 min left");
         assert!(find_row("example.com").shared_pause);
@@ -2663,7 +2702,6 @@ mod tests {
         view.set_draft("unsaved.test".into());
         view.invoke_open_override_settings(focus.id.clone());
         assert!(view.get_override_open());
-        assert_eq!(view.get_block_lists_tab(), 0);
         assert_eq!(view.get_selected(), original_selection);
         view.invoke_save_override_settings(true, "Why?".into(), "Reading".into());
         assert!(!view.get_override_open());
@@ -2779,6 +2817,50 @@ mod tests {
             .map(|list| list.name.as_str())
             .collect();
         assert_eq!(stored, ["Disabled", "Inactive", "Active", "Active 2"]);
+    }
+
+    #[test]
+    fn list_card_routes_to_the_exact_disabled_list_and_only_loads_the_visible_rules() {
+        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let enabled = BlockList::new("Enabled");
+        let mut disabled = BlockList::new("Disabled");
+        disabled.enabled = false;
+        disabled.applications.push(focuser_common::types::AppRule::executable("test.exe"));
+        db.create_block_list(&enabled).unwrap();
+        db.create_block_list(&disabled).unwrap();
+        let backend = Arc::new(AppState::new_headless(BlockEngine::new(db).unwrap()));
+        focuser_app::execute(&backend, Command::AllowanceCreate {
+            target: focuser_common::allowance::AllowanceMatch::Domain("example.test".into()),
+            daily_limit_secs: 60,
+            strict_mode: false,
+        }).unwrap();
+        let view = WebsitesWindow::new().unwrap();
+        view.set_page(navigation::BLOCK_LISTS);
+        bind(&view, Backend::local(backend)).unwrap();
+        assert_eq!(view.get_rules().row_count(), 0);
+        assert_eq!(view.get_application_rows().row_count(), 0);
+        assert_eq!(view.get_allowance_rows().row_count(), 0);
+        view.invoke_open_list_rules("missing".into(), navigation::APPLICATIONS, 0);
+        assert_eq!(view.get_page(), navigation::BLOCK_LISTS);
+        view.invoke_open_list_rules(disabled.id.to_string().into(), navigation::APPLICATIONS, 0);
+        assert_eq!(view.get_page(), navigation::APPLICATIONS);
+        assert_eq!(view.get_remembered_rules_page(), navigation::APPLICATIONS);
+        assert_eq!(view.get_application_rows().row_data(0).unwrap().target, "test.exe");
+        assert_eq!(view.get_allowance_rows().row_count(), 0);
+        view.set_app_value("TEST.EXE".into());
+        view.invoke_app_add();
+        assert!(view.get_app_failed());
+        assert_eq!(view.get_application_rows().row_count(), 1);
+        view.invoke_navigate_page(navigation::BLOCK_LISTS);
+        view.invoke_open_list_rules(disabled.id.to_string().into(), navigation::WEBSITES, 1);
+        assert_eq!(view.get_page(), navigation::WEBSITES);
+        assert_eq!(view.get_tab(), 1);
+        assert_eq!(view.get_allowance_rows().row_count(), 0);
+        view.invoke_navigate_page(navigation::ALLOWANCES);
+        assert_eq!(view.get_allowance_rows().row_data(0).unwrap().target, "example.test");
+        assert_eq!(view.get_remembered_rules_page(), navigation::ALLOWANCES);
+        assert_eq!(view.get_lists().row_data(view.get_selected() as usize).unwrap(), "Disabled");
     }
 
     #[test]

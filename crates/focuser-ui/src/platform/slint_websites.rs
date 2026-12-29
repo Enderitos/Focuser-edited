@@ -182,24 +182,37 @@ fn show_websites(state: Arc<Backend>, page_path: Option<std::path::PathBuf>) -> 
     let view = WebsitesWindow::new()?;
     appearance::refresh(&view.global::<Theme>());
     timing.mark("websites_component_created");
-    view.set_page(
-        page_path
-            .as_deref()
-            .map_or(navigation::DASHBOARD, navigation::saved_page),
-    );
-    let list_path = page_path
-        .as_ref()
-        .map(|path| path.with_file_name("last-list"));
+    let preference = page_path.as_deref().map(navigation::Navigation::load).unwrap_or_default();
+    view.set_remembered_dashboard_page(preference.dashboard);
+    view.set_remembered_rules_page(preference.rules);
+    view.set_dashboard_tab(preference.dashboard_tab);
+    view.set_page(preference.page);
+    let list_path = page_path.as_ref().map(|path| path.with_file_name("last-list"));
     pages::bind_startup(&view, state.clone(), timing, list_path)?;
-    // Register after restoring the page. The initial value is already on the
-    // view, and a plain activation must not replace it with a default.
-    view.on_page_changed(move |page| {
-        if let Some(path) = page_path.as_deref()
-            && let Err(error) = navigation::save_page(path, page)
-        {
-            tracing::warn!(%error, "Could not save the last navigation page");
+    let save_navigation = Rc::new({
+        let weak = view.as_weak();
+        let last = Cell::new(preference);
+        move || {
+            if let (Some(path), Some(view)) = (page_path.as_deref(), weak.upgrade()) {
+                let current = navigation::Navigation {
+                    page: view.get_page(),
+                    dashboard: view.get_remembered_dashboard_page(),
+                    dashboard_tab: view.get_dashboard_tab(),
+                    rules: view.get_remembered_rules_page(),
+                };
+                if last.get() != current {
+                    match current.save(path) {
+                        Ok(()) => last.set(current),
+                        Err(error) => tracing::warn!(%error, "Could not save navigation"),
+                    }
+                }
+            }
         }
     });
+    let save = save_navigation.clone();
+    view.on_page_changed(move |_| save());
+    let save = save_navigation.clone();
+    view.on_dashboard_tab_changed(move || save());
     view.on_open_intentional_override(move || {
         open(
             state.clone(),
@@ -210,6 +223,7 @@ fn show_websites(state: Arc<Backend>, page_path: Option<std::path::PathBuf>) -> 
     });
     let weak = view.as_weak();
     view.window().on_close_requested(move || {
+        save_navigation();
         if let Some(view) = weak.upgrade() {
             view.global::<Theme>().set_visuals_visible(false);
             view.invoke_stop_celebration();
@@ -643,7 +657,7 @@ mod tests {
         };
         let dir = tempfile::tempdir().unwrap();
         let page_path = dir.path().join("last-page");
-        navigation::save_page(&page_path, 0).unwrap();
+        std::fs::write(&page_path, "0").unwrap();
         let show = |state, request| super::show(state, request, Some(page_path.clone()));
         state.note_website_block("unrelated.test");
         state.request_website_override_offer();

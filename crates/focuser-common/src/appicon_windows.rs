@@ -324,6 +324,22 @@ fn system_icon_index(path: &Path) -> Option<i32> {
     (ok != 0).then_some(info.iIcon)
 }
 
+pub(super) fn local_executable_icon(path: &Path) -> Option<Icon> {
+    use windows::Win32::UI::Shell::ExtractIconExW;
+    let mut handle = HICON::default();
+    let filename: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: The verified local path is NUL terminated. ExtractIconEx reads
+    // icon resources without executing the file or resolving shell handlers.
+    let count = unsafe { ExtractIconExW(PCWSTR(filename.as_ptr()), 0, None, Some(&mut handle), 1) };
+    if handle.is_invalid() {
+        return None;
+    }
+    let icon = (count == 1).then(|| read_pixels(handle)).flatten();
+    // SAFETY: ExtractIconEx gave ownership of the icon to this call.
+    let _ = unsafe { DestroyIcon(handle) };
+    icon
+}
+
 fn icon_at(size: u32, index: i32) -> Option<Icon> {
     let list: IImageList = unsafe { SHGetImageList(size as i32) }.ok()?;
     let handle = unsafe { list.GetIcon(index, ILD_TRANSPARENT.0) }.ok()?;

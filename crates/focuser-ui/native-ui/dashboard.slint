@@ -302,13 +302,8 @@ export component DashboardPage inherits VerticalLayout {
             wrap: word-wrap;
         }
     }
-    HorizontalLayout {
+    if root.dashboard-tab == 1: HorizontalLayout {
         spacing: 5px;
-        SegmentedTabs {
-            labels: ["Overview", "Statistics"];
-            current-index: root.dashboard-tab;
-            chosen(index) => { root.dashboard-tab = index; }
-        }
         Rectangle { horizontal-stretch: 1; }
         if root.dashboard-tab == 1: ComboBox {
             accessible-label: "Date range";

@@ -335,27 +335,15 @@ export component SelectionPill inherits Rectangle {
     out property <float> position: Theme.slide-duration == 0ms ? index : animated-position;
     animate animated-position { duration: Theme.slide-duration; easing: ease-out; }
     border-radius: self.height / 2;
-    background: @linear-gradient(160deg, #ffffffb0 0%, #ffffff30 14%, #ffffff10 60%, #ffffff90 100%);
-    Rectangle {
-        x: 1px; y: 1px;
-        width: parent.width - 2px; height: parent.height - 2px;
-        border-radius: self.height / 2;
-        background: @linear-gradient(180deg, #26313de8 0%, #1c2733e8 100%);
-        Rectangle {
-            x: 1px; y: 1px;
-            width: parent.width - 2px; height: parent.height - 2px;
-            border-radius: self.height / 2;
-            background: Theme.glass-tint;
-            Rectangle {
-                border-radius: self.height / 2;
-                background: @linear-gradient(180deg, #ffffff35 0%, #ffffff00 5%, #ffffff00 94%, #ffffff28 100%);
-            }
-        }
-    }
+    border-width: 1px;
+    border-color: Theme.glass-tint;
+    background: @linear-gradient(180deg, Theme.glass-tint 0%, #27313ddd 100%);
 }
 
 export component SegmentedTabs inherits GlassSurface {
     in property <[string]> labels;
+    in property <[image]> icons;
+    private property <image> empty-icon;
     in property <int> current-index;
     in property <bool> enabled: true;
     in property <length> tab-width: 112px;
@@ -374,12 +362,18 @@ export component SegmentedTabs inherits GlassSurface {
     HorizontalLayout {
         x: 0px; y: 0px;
         width: parent.width; height: parent.height;
-        padding: 3px;
+        padding-top: 5px;
+        padding-bottom: 5px;
+        padding-left: 5px;
+        padding-right: 5px;
+        spacing: 4px;
         for label[index] in root.labels: ActionButton {
-            width: root.cell-width;
+            width: root.cell-width - 4px;
+            border-radius: self.height / 2;
             content-inset: 5px;
-            control-height: root.height - 6px;
+            control-height: root.height - 10px;
             label: label;
+            icon: index < root.icons.length ? root.icons[index] : root.empty-icon;
             hint: root.current-index == index ? label + ", selected" : label;
             enabled: root.enabled;
             background: self.hovered && self.enabled ? Theme.hover : transparent;

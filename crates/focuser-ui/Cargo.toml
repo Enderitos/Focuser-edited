@@ -9,6 +9,7 @@ description = "Tauri desktop GUI for Focuser"
 default = ["desktop"]
 desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-shell", "dep:tauri-plugin-autostart", "dep:tauri-plugin-dialog", "dep:tauri-plugin-updater", "dep:tauri-plugin-single-instance", "dep:specta", "dep:specta-typescript", "dep:tauri-specta"]
 native-tray = [
+    "windows/Win32_Graphics_Dwm",
     "windows/Win32_NetworkManagement_IpHelper",
     "windows/Win32_UI_HiDpi",
     "windows/Win32_UI_Accessibility",
@@ -29,7 +30,6 @@ native-tray = [
 native-slint = [
     "native-tray", "dep:slint", "dep:slint-build",
     "windows/UI_ViewManagement",
-    "windows/Win32_Graphics_Dwm",
     "windows/Win32_Security_Authorization",
     "windows/Win32_System_Diagnostics_Debug",
     "windows/Win32_System_Performance",
