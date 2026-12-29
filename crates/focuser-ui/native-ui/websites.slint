@@ -8,7 +8,7 @@ export { SettingsValues, SettingsBrowser }
 import { DashboardPage, DashboardStat, DashboardRank, ChartDay, ChartLine } from "dashboard.slint";
 export { DashboardStat, DashboardRank, ChartDay, ChartLine }
 
-import { Theme, Card, Copy, ActionButton, HoldAction, Toggle, GlassSurface, SelectionPill, SegmentedTabs, Confetti, EmptyState, ComboBox, LineEdit } from "theme.slint";
+import { Theme, Card, Copy, ActionButton, HoldAction, Toggle, GlassSurface, SelectionPill, SegmentedTabs, Confetti, EmptyState, ComboBox, BlockListPicker, LineEdit } from "theme.slint";
 export { Theme }
 import { MindfulUnlock } from "mindful.slint";
 import { TimedProtection } from "protection.slint";
@@ -882,13 +882,13 @@ export component WebsitesWindow inherits Window {
                         height: Theme.control-height;
                         spacing: 8px;
                         Copy { text: "Block list"; vertical-alignment: center; }
-                        ComboBox {
+                        BlockListPicker {
                             min-width: 112px;
                             preferred-width: 220px;
                             max-width: 280px;
                             horizontal-stretch: 1;
                             model: root.lists;
-                            current-index: root.selected;
+                            list-index: root.selected;
                             enabled: root.lists.length > 0;
                             accessible-label: "Block list";
                             selected => { root.select-list(self.current-index); }

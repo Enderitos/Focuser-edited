@@ -1,6 +1,6 @@
 import { Modal } from "modal.slint";
 import { ScrollView, TextEdit } from "std-widgets.slint";
-import { ActionButton as ScheduleButton, Card, Copy, Theme, Toggle, ComboBox, SegmentedTabs, EmptyState } from "theme.slint";
+import { ActionButton as ScheduleButton, Card, Copy, Theme, Toggle, BlockListPicker, SegmentedTabs, EmptyState } from "theme.slint";
 import { UnlockMethod } from "protection.slint";
 
 export { ScheduleButton, Toggle }
@@ -210,11 +210,11 @@ export component SchedulePage inherits Rectangle {
                     Copy { text: "When this block list is active."; color: Theme.muted; }
                 }
                 if root.selected >= 0: Copy { text: "Block list"; color: Theme.muted; vertical-alignment: center; height: Theme.control-height; }
-                if root.selected >= 0: ComboBox {
+                if root.selected >= 0: BlockListPicker {
                     width: 192px;
                     height: Theme.control-height;
                     model: root.lists;
-                    current-index: root.selected;
+                    list-index: root.selected;
                     enabled: root.editable;
                     accessible-label: "Block list";
                     selected => { root.select-list(self.current-index); }

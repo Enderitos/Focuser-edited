@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Card, Copy, ActionButton, HoldAction, Toggle, SegmentedTabs, ComboBox, LineEdit } from "theme.slint";
+import { Theme, Card, Copy, ActionButton, HoldAction, Toggle, SegmentedTabs, ComboBox, BlockListPicker, LineEdit } from "theme.slint";
 
 export struct DashboardStat { label: string, value: string, hint: string }
 export struct DashboardRank { rank: string, name: string, attempts: string, time: string, share: float }
@@ -397,13 +397,13 @@ export component DashboardPage inherits VerticalLayout {
                             spacing: 12px;
                             HorizontalLayout {
                                 spacing: 8px;
-                                ComboBox {
+                                BlockListPicker {
                                     horizontal-stretch: 1;
                                     preferred-width: 240px;
                                     max-width: 360px;
                                     accessible-label: "Focus block list";
                                     model: root.dashboard-focus-lists;
-                                    current-index: root.dashboard-focus-list;
+                                    list-index: root.dashboard-focus-list;
                                     selected => {
                                         root.dashboard-list-selected(self.current-index);
                                     }

@@ -188,6 +188,14 @@ export component ComboBox inherits StandardComboBox {
     height: Theme.control-height;
 }
 
+export component BlockListPicker inherits ComboBox {
+    in property <int> list-index: -1;
+    current-index: root.list-index;
+    // The standard control writes current-index when the user picks a row.
+    // Keep the displayed index in sync with later stable-ID resolutions.
+    changed list-index => { root.current-index = root.list-index; }
+}
+
 export component LineEdit inherits StandardLineEdit {
     height: Theme.control-height;
 }

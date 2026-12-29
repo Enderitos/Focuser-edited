@@ -1,5 +1,5 @@
 import { ListView } from "std-widgets.slint";
-import { Theme, Copy, Card, LineEdit, ComboBox, ActionButton, HoldAction } from "theme.slint";
+import { Theme, Copy, Card, LineEdit, ComboBox, BlockListPicker, ActionButton, HoldAction } from "theme.slint";
 
 export struct ApplicationRow { id: string, target: string, mode: string, icon: image }
 export component ApplicationsPage inherits Rectangle {
@@ -25,7 +25,7 @@ export component ApplicationsPage inherits Rectangle {
         spacing: 12px;
         HorizontalLayout {
             Copy { text: "Applications"; font-size: Theme.page-title-size; font-weight: Theme.heading-weight; }
-            ComboBox { model: root.lists; current-index: root.selected; accessible-label: "Block list"; selected => { root.select(self.current-index); } }
+            BlockListPicker { model: root.lists; list-index: root.selected; accessible-label: "Block list"; selected => { root.select(self.current-index); } }
         }
         Copy { text: "Rules use the selected list's schedule and locks. Daily allowances identify executable names."; color: Theme.muted; wrap: word-wrap; }
         HorizontalLayout {
