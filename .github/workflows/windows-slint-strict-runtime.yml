@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  SOURCE_SHA: 1327e90760c01468747eca163a3735f9f252a4eb
+  SOURCE_SHA: 4325cbb4b9e5c6f9e90673caf0b0209c89708425
   RUST_VERSION: 1.100.1
   TARGET: x86_64-pc-windows-msvc
   CARGO_INCREMENTAL: '0'
@@ -92,7 +92,7 @@ jobs:
           name: focuser-slint-strict-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/strict-slint-test/*
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
   provenance:
     needs: build
