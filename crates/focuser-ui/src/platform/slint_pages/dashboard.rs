@@ -24,6 +24,8 @@ const TOP_LIMIT: usize = 10;
 #[derive(Default)]
 pub(super) struct Dashboard {
     stats: Option<Statistics>,
+    activity_revision: Option<(NaiveDate, (i64, u64))>,
+    blocked_today: u64,
     chart: Option<(i32, slint::SharedString)>,
 }
 
@@ -65,18 +67,65 @@ impl Dashboard {
         view: &WebsitesWindow,
         state: &Backend,
     ) -> anyhow::Result<()> {
+        let today = Local::now().date_naive();
         let DashboardOverview {
             list_count,
             enabled,
             rules,
             locks,
             next_unlock_secs,
-            attempts,
+            activity_revision,
+            activity,
         } = state
             .call(Request::DashboardOverview {
-                date: Local::now().date_naive(),
+                date: today,
+                known: self
+                    .activity_revision
+                    .filter(|(date, _)| *date == today)
+                    .map(|(_, revision)| revision),
             })
             .map_err(anyhow::Error::msg)?;
+        if let Some(activity) = activity {
+            self.activity_revision = Some((today, activity_revision));
+            self.blocked_today = activity[6].0;
+            let peak = activity
+                .iter()
+                .map(|(count, _)| *count)
+                .max()
+                .unwrap_or(0)
+                .max(1);
+            let attempts_this_week: u64 = activity.iter().map(|(count, _)| count).sum();
+            let tracked_seconds: u64 = activity.iter().map(|(_, time)| time).sum();
+            view.set_activity_summary(
+                format!(
+                    "{attempts_this_week} blocked attempts · {} tracked activity",
+                    duration(tracked_seconds)
+                )
+                .into(),
+            );
+            let days = activity
+                .iter()
+                .enumerate()
+                .map(|(index, (count, seconds))| {
+                    let day = today - Days::new((6 - index) as u64);
+                    ChartDay {
+                        label: day.format("%a").to_string().into(),
+                        height: *count as f32 / peak as f32,
+                        detail: format!(
+                            "{count} blocked attempts, {} tracked activity",
+                            duration(*seconds)
+                        )
+                        .into(),
+                    }
+                })
+                .collect();
+            publish_rows(
+                view.get_activity_days(),
+                |rows| view.set_activity_days(rows),
+                days,
+            );
+        }
+        let attempts = self.blocked_today;
         let lock_hint = match next_unlock_secs {
             Some(seconds) => format!("Next unlock in {}", duration(seconds)),
             None if locks > 0 => "Until unlocked".to_string(),

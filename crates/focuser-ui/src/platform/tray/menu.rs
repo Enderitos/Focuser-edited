@@ -17,12 +17,11 @@ use windows::{
             WindowsAndMessaging::*,
         },
     },
-    core::{PCWSTR, Result, w},
+    core::{PCWSTR, Result},
 };
 
 use super::{OPEN, QUIT, countdown};
 
-const ITEMS: [(usize, PCWSTR); 2] = [(OPEN, w!("Open Focuser")), (QUIT, w!("Quit"))];
 pub(super) const CANCEL_ALL: usize = 3;
 pub(super) const FIRST_GRANT: usize = 4;
 
@@ -42,12 +41,7 @@ impl Popup {
 
     fn new(grants: &[GrantEntry], now_ms: i64) -> Result<Self> {
         let menu = Self::empty()?;
-        // SAFETY: Win32 copies the labels before returning.
-        unsafe {
-            for (command, label) in ITEMS {
-                AppendMenuW(menu.0, MF_STRING, command, label)?;
-            }
-        }
+        menu.append(MF_STRING, OPEN, "Open Focuser")?;
         match grants {
             [] => {}
             [entry] => menu.append(
@@ -78,9 +72,11 @@ impl Popup {
                 }
                 overrides.append(MF_SEPARATOR, 0, "")?;
                 overrides.append(MF_STRING, CANCEL_ALL, "Cancel all overrides")?;
-                menu.submenu(overrides, "Cancel Intentional Overrides")?;
+                menu.submenu(overrides, "Cancel override")?;
             }
         }
+        menu.append(MF_SEPARATOR, 0, "")?;
+        menu.append(MF_STRING, QUIT, "Quit")?;
         Ok(menu)
     }
 
@@ -442,11 +438,9 @@ mod tests {
         let menu = Popup::new(&[], 0).unwrap();
         // SAFETY: The popup is alive and Win32 copies its strings into the provided buffer.
         unsafe {
-            assert_eq!(GetMenuItemCount(menu.0), 2);
-            for (index, (command, label)) in [(OPEN, "Open Focuser"), (QUIT, "Quit")]
-                .into_iter()
-                .enumerate()
-            {
+            assert_eq!(GetMenuItemCount(menu.0), 3);
+            assert_ne!(GetMenuState(menu.0, 1, MF_BYPOSITION) & MF_SEPARATOR.0, 0);
+            for (index, command, label) in [(0, OPEN, "Open Focuser"), (2, QUIT, "Quit")] {
                 assert_eq!(GetMenuItemID(menu.0, index as i32), command as u32);
                 let mut buffer = [0; 32];
                 let length = GetMenuStringW(menu.0, index as u32, Some(&mut buffer), MF_BYPOSITION);
@@ -474,14 +468,19 @@ mod tests {
         let multiple = Popup::new(&grants, 0).unwrap();
         // SAFETY: Menus and submenus remain owned by the live Popup values.
         unsafe {
-            assert_eq!(GetMenuItemID(single.0, 2), FIRST_GRANT as u32);
+            assert_eq!(GetMenuItemID(single.0, 1), FIRST_GRANT as u32);
             let mut buffer = [0; 64];
-            let len = GetMenuStringW(single.0, 2, Some(&mut buffer), MF_BYPOSITION);
+            let len = GetMenuStringW(single.0, 1, Some(&mut buffer), MF_BYPOSITION);
             assert_eq!(
                 String::from_utf16_lossy(&buffer[..len as usize]),
                 "Cancel override for example.com (2m left)"
             );
-            let overrides = GetSubMenu(multiple.0, 2);
+            let overrides = GetSubMenu(multiple.0, 1);
+            assert_ne!(
+                GetMenuState(multiple.0, 2, MF_BYPOSITION) & MF_SEPARATOR.0,
+                0
+            );
+            assert_eq!(GetMenuItemID(multiple.0, 3), QUIT as u32);
             let same_host = GetSubMenu(overrides, 0);
             assert_eq!(GetMenuItemCount(same_host), 2);
             assert_eq!(GetMenuItemID(same_host, 0), FIRST_GRANT as u32);

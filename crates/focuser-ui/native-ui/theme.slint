@@ -441,6 +441,8 @@ export component ActionButton inherits Rectangle {
     in property <string> hint: label;
     in property <image> icon;
     in property <color> icon-color: enabled ? (primary ? Theme.accent-foreground : Theme.ink) : Theme.disabled-ink;
+    in property <color> foreground: enabled ? (primary ? Theme.accent-foreground : Theme.ink) : Theme.disabled-ink;
+    in property <int> label-weight: Theme.control-weight;
     in property <bool> selected;
     in property <bool> enabled: true;
     in property <bool> primary;
@@ -492,8 +494,8 @@ export component ActionButton inherits Rectangle {
         }
         if root.label != "": Copy {
             text: root.label;
-            font-weight: Theme.control-weight;
-            color: root.enabled ? (root.primary ? Theme.accent-foreground : Theme.ink) : Theme.disabled-ink;
+            font-weight: root.label-weight;
+            color: root.foreground;
             overflow: elide;
             vertical-alignment: center;
         }
@@ -571,6 +573,7 @@ export component SegmentedTabs inherits GlassSurface {
     in property <int> current-index;
     in property <bool> enabled: true;
     in property <length> tab-width: 112px;
+    in property <bool> primary-navigation;
     callback chosen(int);
     out property <float> selection-position: pill.position;
     height: Theme.control-height;
@@ -582,6 +585,9 @@ export component SegmentedTabs inherits GlassSurface {
         y: 3px;
         width: root.cell-width;
         height: parent.height - 6px;
+        background: root.primary-navigation ? Theme.accent.mix(#243144, 0.48)
+            : @linear-gradient(180deg, Theme.glass-tint 0%, #27313ddd 100%);
+        border-width: root.primary-navigation ? 0px : 1px;
         opacity: root.enabled ? 1 : 0.45;
     }
     HorizontalLayout {
@@ -604,6 +610,35 @@ export component SegmentedTabs inherits GlassSurface {
             background: self.hovered && self.enabled ? Theme.hover : transparent;
             clicked => { root.chosen(index); }
         }
+    }
+}
+
+export component UnderlineTabs inherits Rectangle {
+    in property <[string]> labels;
+    in property <int> current-index;
+    in property <length> tab-width: 116px;
+    callback chosen(int);
+    private property <float> animated-index: current-index;
+    animate animated-index { duration: Theme.slide-duration; easing: ease-out; }
+    width: labels.length * tab-width;
+    height: 42px;
+    HorizontalLayout {
+        for label[index] in root.labels: ActionButton {
+            width: root.tab-width;
+            control-height: 38px;
+            label: label;
+            hint: index == root.current-index ? label + ", selected" : label;
+            foreground: index == root.current-index ? Theme.ink : Theme.muted;
+            clicked => { root.chosen(index); }
+        }
+    }
+    Rectangle {
+        width: root.tab-width - 26px;
+        height: 3px;
+        border-radius: 1.5px;
+        y: parent.height - self.height;
+        x: 13px + root.tab-width * (Theme.slide-duration == 0ms ? root.current-index : root.animated-index);
+        background: Theme.accent-text;
     }
 }
 

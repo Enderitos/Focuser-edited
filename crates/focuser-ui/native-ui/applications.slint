@@ -45,16 +45,15 @@ export component ApplicationsPage inherits Rectangle {
         padding-left: Theme.page-inset; padding-right: Theme.page-inset;
         padding-top: 8px; padding-bottom: 10px;
         spacing: 7px;
-        HorizontalLayout {
-            spacing: 8px;
-            Copy { text: "Blocked Applications"; font-size: Theme.page-title-size; font-weight: Theme.heading-weight; vertical-alignment: center; horizontal-stretch: 1; }
-            ActionButton { label: "List schedule"; outlined: true; enabled: root.selected >= 0; clicked => { root.schedule(); } }
-        }
         Card {
             VerticalLayout {
-                padding: 8px;
+                padding: 10px;
                 spacing: 5px;
-                Copy { text: "Add Application Rule"; font-weight: Theme.heading-weight; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Copy { text: "Add application rule"; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; vertical-alignment: center; horizontal-stretch: 1; }
+                    ActionButton { label: "List schedule"; control-height: Theme.compact-control-height; outlined: true; enabled: root.selected >= 0; clicked => { root.schedule(); } }
+                }
                 HorizontalLayout {
                     spacing: 6px;
                     ComboBox { width: 176px; model: ["Executable name", "Full executable path", "Window title contains"]; current-index <=> root.kind; accessible-label: "Matching mode"; }
@@ -71,6 +70,7 @@ export component ApplicationsPage inherits Rectangle {
             color: root.failed || root.rules-error != "" ? Theme.warning : Theme.success;
             wrap: word-wrap;
         }
+        Copy { text: "Blocked applications"; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; }
         HorizontalLayout {
             spacing: 8px;
             LineEdit { text <=> root.rule-query; horizontal-stretch: 1; placeholder-text: "Search blocked rules"; accessible-label: "Search blocked applications"; edited => { root.search(self.text, false); } }
@@ -104,7 +104,7 @@ export component ApplicationsPage inherits Rectangle {
         }
         HorizontalLayout {
             spacing: 8px;
-            Copy { text: "Discovered Applications"; font-weight: Theme.heading-weight; vertical-alignment: center; }
+            Copy { text: "Discovered applications"; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; vertical-alignment: center; }
             LineEdit { text <=> root.discovery-query; horizontal-stretch: 1; placeholder-text: "Filter executables"; accessible-label: "Filter discovered applications"; edited => { root.search(self.text, true); } }
             ActionButton { label: root.discovery-busy ? "Scanning…" : "Refresh"; outlined: true; enabled: !root.discovery-busy; clicked => { root.discover(); } }
         }

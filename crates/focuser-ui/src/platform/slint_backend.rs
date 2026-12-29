@@ -21,6 +21,7 @@ pub(super) enum Request {
     },
     DashboardOverview {
         date: NaiveDate,
+        known: Option<(i64, u64)>,
     },
     DashboardLive,
     DashboardStatistics {
@@ -183,7 +184,8 @@ pub(super) struct DashboardOverview {
     pub rules: usize,
     pub locks: usize,
     pub next_unlock_secs: Option<u64>,
-    pub attempts: u64,
+    pub activity_revision: (i64, u64),
+    pub activity: Option<[(u64, u64); 7]>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -315,18 +317,30 @@ pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
             .map_err(|error| error.to_string())?;
             reply(sites.unwrap_or_default())
         }
-        Request::DashboardOverview { date } => {
+        Request::DashboardOverview { date, known } => {
+            let start = date
+                .checked_sub_days(chrono::Days::new(6))
+                .ok_or("Invalid dashboard activity range.")?;
             let engine = state.engine.lock().map_err(|_| "engine lock poisoned")?;
+            let (activity_revision, activity) = engine
+                .db()
+                .get_daily_activity_if_changed(start, date, known)
+                .map_err(|error| error.to_string())?;
+            let activity = activity.map(|days| {
+                let mut week = [(0, 0); 7];
+                for (day, attempts, seconds) in days {
+                    week[(day - start).num_days() as usize] = (attempts, seconds);
+                }
+                week
+            });
             let mut overview = DashboardOverview {
                 list_count: engine.block_lists().len(),
                 enabled: 0,
                 rules: 0,
                 locks: 0,
                 next_unlock_secs: None,
-                attempts: engine
-                    .db()
-                    .get_total_blocked_on(date)
-                    .map_err(|e| e.to_string())?,
+                activity_revision,
+                activity,
             };
             for list in engine.block_lists() {
                 if list.enabled {

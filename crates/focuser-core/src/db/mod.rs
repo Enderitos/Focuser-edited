@@ -27,6 +27,7 @@ struct BlockListSnapshot {
 }
 
 type StatsRevision = (i64, u64);
+pub type DailyActivity = (chrono::NaiveDate, u64, u64);
 
 fn data_version(conn: &Connection) -> rusqlite::Result<i64> {
     conn.prepare_cached("PRAGMA main.data_version")?
@@ -447,16 +448,20 @@ impl Database {
         let conn = self.conn_lock()?;
         // Read this before SELECT so a concurrent external commit cannot
         // label an older snapshot with the newer revision.
-        let revision = (
-            data_version(&conn).map_err(|e| FocuserError::Database(e.to_string()))?,
-            conn.total_changes(),
-        );
+        let revision = Self::stats_revision(&conn)?;
         let rows = if known == Some(revision) {
             None
         } else {
             Some(Self::read_stats(&conn, from, to)?)
         };
         Ok((revision, rows))
+    }
+
+    fn stats_revision(conn: &Connection) -> Result<StatsRevision> {
+        Ok((
+            data_version(conn).map_err(|e| FocuserError::Database(e.to_string()))?,
+            conn.total_changes(),
+        ))
     }
 
     fn read_stats(
@@ -507,6 +512,44 @@ impl Database {
             )
             .map_err(|e| FocuserError::Database(e.to_string()))?;
         Ok(count)
+    }
+
+    /// Return one aggregate per recorded day without reading individual targets into memory.
+    pub fn get_daily_activity_if_changed(
+        &self,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+        known: Option<StatsRevision>,
+    ) -> Result<(StatsRevision, Option<Vec<DailyActivity>>)> {
+        let conn = self.conn_lock()?;
+        let revision = Self::stats_revision(&conn)?;
+        if known == Some(revision) {
+            return Ok((revision, None));
+        }
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT date, SUM(blocked_attempts), SUM(duration_seconds)
+                 FROM statistics WHERE date BETWEEN ?1 AND ?2
+                 GROUP BY date ORDER BY date",
+            )
+            .map_err(|e| FocuserError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map(rusqlite::params![from.to_string(), to.to_string()], |row| {
+                let date: String = row.get(0)?;
+                let day = date.parse().map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        0,
+                        rusqlite::types::Type::Text,
+                        Box::new(error),
+                    )
+                })?;
+                Ok((day, row.get(1)?, row.get(2)?))
+            })
+            .map_err(|e| FocuserError::Database(e.to_string()))?;
+        let rows = rows
+            .collect::<rusqlite::Result<_>>()
+            .map_err(|e| FocuserError::Database(e.to_string()))?;
+        Ok((revision, Some(rows)))
     }
 
     /// Delete statistics older than `keep_days` days. Returns the number
@@ -790,6 +833,30 @@ mod tests {
 
         let total = db.get_total_blocked_today().unwrap();
         assert_eq!(total, 3);
+    }
+
+    #[test]
+    fn daily_activity_aggregates_only_days_in_range() {
+        let db = Database::open_in_memory().unwrap();
+        let first = chrono::NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+        let last = first + chrono::Days::new(6);
+        for (target, day, attempts, seconds) in [
+            ("example.test", first - chrono::Days::new(1), 100, 500),
+            ("example.test", first, 2, 20),
+            ("editor.exe", first, 3, 40),
+            ("example.test", last, 4, 10),
+            ("example.test", last + chrono::Days::new(1), 100, 500),
+        ] {
+            db.record_usage_on(target, &day.to_string(), attempts, seconds)
+                .unwrap();
+        }
+        let (revision, days) = db.get_daily_activity_if_changed(first, last, None).unwrap();
+        assert_eq!(days.unwrap(), vec![(first, 5, 60), (last, 4, 10)]);
+        assert_eq!(
+            db.get_daily_activity_if_changed(first, last, Some(revision))
+                .unwrap(),
+            (revision, None),
+        );
     }
 
     #[test]

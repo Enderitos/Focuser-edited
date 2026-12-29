@@ -191,17 +191,26 @@ fn bind_timed(
         if page.dashboard_tab == visible {
             return;
         }
+        let was_hidden = page.dashboard_tab < 0;
         page.dashboard_tab = visible;
-        if page.dashboard_tab == 0 {
+        if visible >= 0 && was_hidden {
             dashboard::Dashboard::live(&view, &page.state);
+            if visible == 1 {
+                page.refresh_overview(&view);
+            }
+        }
+        if was_hidden || visible == 1 {
+            page.refresh_dashboard(&view);
+        }
+    });
+    on!(on_dashboard_refresh, |page, view| {
+        if view.get_visible_dashboard_tab() == 1 {
+            page.refresh_overview(&view);
         }
         page.refresh_dashboard(&view);
     });
-    on!(on_dashboard_refresh, |page, view| {
-        page.refresh_dashboard(&view);
-    });
     on!(on_dashboard_live, |page, view| {
-        if view.get_visible_dashboard_tab() == 0 {
+        if view.get_visible_dashboard_tab() >= 0 {
             dashboard::Dashboard::live(&view, &page.state);
         }
     });
@@ -210,7 +219,7 @@ fn bind_timed(
         dashboard::Dashboard::show_preset(&view, index);
     });
     on!(on_dashboard_focus_action, |page, view, action| {
-        if view.get_visible_dashboard_tab() == 0 {
+        if view.get_visible_dashboard_tab() >= 0 {
             let error =
                 dashboard::Dashboard::focus_command(&view, &page.state, page.selected, action)
                     .err()
@@ -239,6 +248,7 @@ fn bind_timed(
                 .err()
                 .map_or_else(String::new, |error| error.to_string());
             view.set_dashboard_clear_error(error.into());
+            page.refresh_overview(&view);
             page.refresh_dashboard(&view);
         }
     });
@@ -889,30 +899,46 @@ impl Page {
                     && (self.now)().saturating_duration_since(at) < Duration::from_millis(250)
             })
         {
-            if scope.0 == 0 {
+            if scope.0 >= 0 {
                 self.load_list_status(view, false);
+            }
+            if scope.0 == 1 {
+                self.refresh_overview(view);
             }
             self.refresh_dashboard(view);
         }
     }
 
+    fn refresh_overview(&mut self, view: &WebsitesWindow) -> bool {
+        let result = self.dashboard.overview(view, &self.state);
+        let successful = result.is_ok();
+        view.set_dashboard_overview_error(
+            result
+                .err()
+                .map_or_else(String::new, |error| error.to_string())
+                .into(),
+        );
+        successful
+    }
+
     fn refresh_dashboard(&mut self, view: &WebsitesWindow) {
         let scope = Self::dashboard_scope(view);
-        let result = match scope.0 {
-            0 => self.dashboard.overview(view, &self.state),
-            1 => self.dashboard.statistics(view, &self.state),
+        let successful = match scope.0 {
+            0 => self.refresh_overview(view),
+            1 => {
+                let result = self.dashboard.statistics(view, &self.state);
+                let successful = result.is_ok();
+                view.set_dashboard_stats_error(
+                    result
+                        .err()
+                        .map_or_else(String::new, |error| error.to_string())
+                        .into(),
+                );
+                successful
+            }
             _ => return,
         };
-        self.dashboard_refreshed = result.is_ok().then(|| (scope, (self.now)()));
-        let error = result
-            .err()
-            .map_or_else(String::new, |error| error.to_string())
-            .into();
-        if scope.0 == 0 {
-            view.set_dashboard_overview_error(error);
-        } else {
-            view.set_dashboard_stats_error(error);
-        }
+        self.dashboard_refreshed = successful.then(|| (scope, (self.now)()));
     }
 
     fn list(&self, id: EntityId) -> Option<&BlockList> {
@@ -1577,7 +1603,7 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_refreshes_only_the_visible_tab_and_deletes_history_without_confirmation() {
+    fn dashboard_loads_details_on_demand_and_refreshes_both_summaries_after_delete() {
         use crate::platform::slint_backend::take_dashboard_requests;
         use chrono::{Days, Local};
         use std::cell::Cell;
@@ -1605,12 +1631,24 @@ mod tests {
         view.invoke_dashboard_visibility_changed();
         assert_eq!(take_dashboard_requests(), 2);
         let overview = view.get_overview_stats();
+        let activity = view.get_activity_days();
         view.invoke_window_activated();
         assert_eq!(take_dashboard_requests(), 0);
         clock.set(clock.get() + Duration::from_secs(1));
         view.invoke_window_activated();
         assert_eq!(take_dashboard_requests(), 1);
         assert!(view.get_overview_stats() == overview);
+        assert!(view.get_activity_days() == activity);
+        assert_eq!(activity.row_count(), 7);
+        assert_eq!(activity.row_data(1).unwrap().height, 1.0);
+        assert_eq!(
+            activity.row_data(6).unwrap().detail,
+            "4 blocked attempts, 40s tracked activity"
+        );
+        assert_eq!(
+            view.get_activity_summary(),
+            "11 blocked attempts · 2m tracked activity"
+        );
         view.invoke_dashboard_live();
         assert_eq!(take_dashboard_requests(), 1);
         assert_eq!(view.get_overview_stats().row_data(0).unwrap().value, "4");
@@ -1627,7 +1665,7 @@ mod tests {
         let days = view.get_dashboard_days();
         let ranked = view.get_dashboard_ranked();
         view.invoke_dashboard_refresh();
-        assert_eq!(take_dashboard_requests(), 1);
+        assert_eq!(take_dashboard_requests(), 2);
         assert!(view.get_statistics_totals() == totals);
         assert!(view.get_dashboard_days() == days);
         assert!(view.get_dashboard_ranked() == ranked);
@@ -1668,12 +1706,12 @@ mod tests {
 
         view.set_page(3);
         view.invoke_dashboard_visibility_changed();
-        assert_eq!(take_dashboard_requests(), 1);
+        assert_eq!(take_dashboard_requests(), 3);
         assert_eq!(totals.row_data(0).unwrap().value, "9");
         view.invoke_dashboard_clear();
         assert_eq!(view.get_dashboard_ranked().row_count(), 0);
         assert_eq!(view.get_statistics_totals().row_data(0).unwrap().value, "0");
-        assert_eq!(view.get_overview_stats().row_data(0).unwrap().value, "4");
+        assert_eq!(view.get_overview_stats().row_data(0).unwrap().value, "0");
     }
 
     #[test]
