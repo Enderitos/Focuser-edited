@@ -348,10 +348,11 @@ export component SegmentedTabs inherits GlassSurface {
     in property <bool> enabled: true;
     in property <length> tab-width: 112px;
     callback chosen(int);
+    out property <float> selection-position: pill.position;
     height: Theme.control-height;
     min-width: labels.length * tab-width + 6px;
     private property <length> cell-width: (root.width - 6px) / max(1, labels.length);
-    SelectionPill {
+    pill := SelectionPill {
         index: clamp(root.current-index, 0, max(0, root.labels.length - 1));
         x: 3px + self.position * root.cell-width;
         y: 3px;

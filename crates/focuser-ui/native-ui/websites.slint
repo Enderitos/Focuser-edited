@@ -395,7 +395,7 @@ export component WebsitesWindow inherits Window {
         running: root.visible-dashboard-tab == 0;
         triggered => { root.dashboard-live(); }
     }
-    property <int> tab: 0;
+    in-out property <int> tab: 0;
     property <int> rule-kind: 0;
     private property <bool> rule-kind-manual;
     callback detect-rule-kind(string, bool) -> int;
@@ -633,6 +633,7 @@ export component WebsitesWindow inherits Window {
         root.change-tab(next);
     }
 
+    out property <float> navigation-pill-position: main-navigation.selection-position;
     VerticalLayout {
         width: root.width;
         height: root.height;
@@ -640,7 +641,8 @@ export component WebsitesWindow inherits Window {
             padding-top: 8px;
             padding-bottom: 5px;
             alignment: center;
-            SegmentedTabs {
+            main-navigation := SegmentedTabs {
+                horizontal-stretch: 0;
                 labels: ["Dashboard", "Rules", "Schedule", "Settings"];
                 icons: [@image-url("layout-dashboard.svg"), @image-url("list-checks.svg"),
                     @image-url("calendar-clock.svg"), @image-url("settings.svg")];
@@ -660,6 +662,7 @@ export component WebsitesWindow inherits Window {
             padding-right: Theme.page-inset;
             spacing: 10px;
             SegmentedTabs {
+                horizontal-stretch: 0;
                 labels: root.dashboard-section ? ["Overview", "Block Lists", "Statistics"]
                     : ["Websites", "Applications", "Allowances"];
                 current-index: root.dashboard-section ? (root.page == 1 ? 1 : root.dashboard-tab == 1 ? 2 : 0)
@@ -693,7 +696,7 @@ export component WebsitesWindow inherits Window {
             }
         }
         Rectangle {
-            horizontal-stretch: 1;
+            vertical-stretch: 1;
             background: Theme.desktop-acrylic
                 ? @linear-gradient(135deg, #182032d8 0%, #0b0b11a6 38%, #0d1218b0 100%)
                 : @linear-gradient(135deg, #181f2c 0%, Theme.canvas 38%, #0d1218 100%);

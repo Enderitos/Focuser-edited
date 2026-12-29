@@ -87,7 +87,9 @@ export component ApplicationsPage inherits Rectangle {
             min-height: 44px;
             for row in root.rows: Card {
                 height: 46px;
-                init => { root.request-icon(row.icon-key); }
+                private property <string> icon-key: row.icon-key;
+                init => { root.request-icon(self.icon-key); }
+                changed icon-key => { root.request-icon(self.icon-key); }
                 HorizontalLayout {
                     padding: 5px; spacing: 7px;
                     ExecutableIcon { artwork: row.icon; }
@@ -119,7 +121,9 @@ export component ApplicationsPage inherits Rectangle {
             min-height: 44px;
             for row in root.discovered: Card {
                 height: 46px;
-                init => { root.request-icon(row.path); }
+                private property <string> icon-key: row.path;
+                init => { root.request-icon(self.icon-key); }
+                changed icon-key => { root.request-icon(self.icon-key); }
                 HorizontalLayout {
                     padding: 5px; spacing: 7px;
                     ExecutableIcon { artwork: row.icon; }

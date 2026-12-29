@@ -6,7 +6,7 @@ use focuser_common::{
     types::{AppMatchType, AppRule},
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     os::windows::fs::MetadataExt,
     path::{Component, Path, Prefix},
     sync::{
@@ -19,7 +19,13 @@ use std::{
 const MAX_ICONS: usize = 48;
 const MAX_RESULTS: usize = 256;
 type Scan = Result<Vec<String>, &'static str>;
-type IconReplies = Arc<Mutex<Vec<(String, Option<Icon>)>>>;
+type IconReplies = Arc<Mutex<Vec<(String, ExecutableMetadata)>>>;
+
+#[derive(Default)]
+struct ExecutableMetadata {
+    description: Option<String>,
+    icon: Option<Icon>,
+}
 
 #[derive(Default)]
 pub(super) struct Applications {
@@ -27,6 +33,7 @@ pub(super) struct Applications {
     rows: Rc<VecModel<ApplicationRow>>,
     discovery_rows: Rc<VecModel<DiscoveredApp>>,
     icons: HashMap<String, slint::Image>,
+    descriptions: HashMap<String, String>,
     icon_requests: Option<mpsc::Sender<String>>,
     icons_ready: IconReplies,
     discovered: Vec<String>,
@@ -65,9 +72,6 @@ impl Applications {
             .iter()
             .filter_map(|rule| {
                 let (mode, target) = describe(&rule.match_type);
-                if !target.to_lowercase().contains(&self.query) {
-                    return None;
-                }
                 let name = match rule.match_type {
                     AppMatchType::ExecutablePath(_) | AppMatchType::ExecutableName(_) => {
                         display_name(target)
@@ -86,6 +90,13 @@ impl Applications {
                     }
                     _ => String::new(),
                 };
+                let name = self.descriptions.get(&key).map_or(name, String::as_str);
+                if !self.query.is_empty()
+                    && !target.to_lowercase().contains(&self.query)
+                    && !name.to_lowercase().contains(&self.query)
+                {
+                    return None;
+                }
                 Some(ApplicationRow {
                     id: rule.id.to_string().into(),
                     target: target.into(),
@@ -101,26 +112,55 @@ impl Applications {
             })
             .collect();
         super::sync_rows(&self.rows, rows, |a, b| a.id == b.id);
-        let discovery =
-            self.discovered
-                .iter()
-                .filter(|path| path.to_lowercase().contains(&self.discovery_query))
-                .map(|path| {
-                    let name = Path::new(path)
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("");
-                    DiscoveredApp {
-                        path: path.as_str().into(),
-                        name: display_name(path).into(),
-                        covered: self.rules.iter().any(|rule| {
-                            rule.enabled && rule.matches_process(name, Some(path), None)
-                        }),
-                        duplicate: self.has_rule(&AppMatchType::ExecutablePath(path.clone())),
-                        icon: self.icons.get(path).cloned().unwrap_or_default(),
-                    }
+        if self.discovered.is_empty() {
+            if self.discovery_rows.row_count() > 0 {
+                self.discovery_rows.set_vec(Vec::new());
+            }
+            return;
+        }
+        let mut paths = HashMap::new();
+        let mut names = HashSet::new();
+        for rule in &self.rules {
+            match &rule.match_type {
+                AppMatchType::ExecutablePath(path) => {
+                    *paths.entry(path.to_lowercase()).or_insert(false) |= rule.enabled;
+                }
+                AppMatchType::ExecutableName(name) if rule.enabled => {
+                    names.insert(focuser_common::process::running_name(name).to_lowercase());
+                }
+                _ => {}
+            }
+        }
+        let discovery = self
+            .discovered
+            .iter()
+            .filter_map(|path| {
+                let folded_path = path.to_lowercase();
+                let name = self
+                    .descriptions
+                    .get(path)
+                    .map_or_else(|| display_name(path), String::as_str);
+                if !self.discovery_query.is_empty()
+                    && !folded_path.contains(&self.discovery_query)
+                    && !name.to_lowercase().contains(&self.discovery_query)
+                {
+                    return None;
+                }
+                let exe_name = Path::new(path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("");
+                let path_rule = paths.get(&folded_path);
+                Some(DiscoveredApp {
+                    path: path.as_str().into(),
+                    name: name.into(),
+                    covered: path_rule.copied().unwrap_or(false)
+                        || names.contains(&exe_name.to_lowercase()),
+                    duplicate: path_rule.is_some(),
+                    icon: self.icons.get(path).cloned().unwrap_or_default(),
                 })
-                .collect();
+            })
+            .collect();
         super::sync_rows(&self.discovery_rows, discovery, |a, b| a.path == b.path);
         // Keep the view's status and result model independent of rule filtering.
         debug_assert!(view.get_discovered_apps().row_count() <= MAX_RESULTS);
@@ -226,10 +266,9 @@ impl Applications {
                         if cancelled.load(Ordering::Relaxed) {
                             break;
                         }
-                        let icon = verified_local_path(Path::new(&key), false)
-                            .and_then(|path| Loader::local_executable_pixels(&path));
+                        let metadata = executable_metadata(Path::new(&key)).unwrap_or_default();
                         let mut messages = ready.lock().unwrap_or_else(|error| error.into_inner());
-                        messages.push((key, icon));
+                        messages.push((key, metadata));
                         if messages.len() == 1 {
                             let _ =
                                 weak.upgrade_in_event_loop(|view| view.invoke_app_icons_ready());
@@ -260,8 +299,12 @@ impl Applications {
                 .unwrap_or_else(|error| error.into_inner()),
         );
         let mut changed = false;
-        for (key, icon) in messages {
-            if let Some(icon) = icon {
+        for (key, metadata) in messages {
+            if let Some(description) = metadata.description {
+                self.descriptions.insert(key.clone(), description);
+                changed = true;
+            }
+            if let Some(icon) = metadata.icon {
                 let pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
                     &icon.rgba,
                     icon.width,
@@ -367,6 +410,112 @@ fn verified_local_path(path: &Path, directory: bool) -> Option<PathBuf> {
         metadata.is_file() && local.extension()?.eq_ignore_ascii_case("exe")
     })
     .then_some(local)
+}
+
+fn executable_metadata(path: &Path) -> Option<ExecutableMetadata> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let path = verified_local_path(path, false)?;
+    // Pin the directory entries while the resource APIs use the validated path.
+    // Open reparse points themselves and fail closed if any entry changed.
+    let mut handles = Vec::new();
+    for entry in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        let file = std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES.0)
+            .share_mode(if entry == path {
+                FILE_SHARE_READ.0
+            } else {
+                (FILE_SHARE_READ | FILE_SHARE_WRITE).0
+            })
+            .custom_flags((FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS).0)
+            .open(entry)
+            .ok()?;
+        let metadata = file.metadata().ok()?;
+        if metadata.file_attributes() & 0x400 != 0 || (entry == path && !metadata.is_file()) {
+            return None;
+        }
+        handles.push(file);
+    }
+    Some(ExecutableMetadata {
+        description: file_description(&path),
+        icon: Loader::local_executable_pixels(&path),
+    })
+}
+
+fn file_description(path: &Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_VER_GET_NEUTRAL, GetFileVersionInfoExW, GetFileVersionInfoSizeExW, VerQueryValueW,
+    };
+    use windows::core::{PCWSTR, w};
+    let filename: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut unused = 0;
+    // SAFETY: The local filename is NUL terminated. Only resources in this
+    // file are requested. The second call writes to a sized, aligned buffer.
+    let size = unsafe {
+        GetFileVersionInfoSizeExW(FILE_VER_GET_NEUTRAL, PCWSTR(filename.as_ptr()), &mut unused)
+    };
+    if !(1..=64 * 1024).contains(&size) {
+        return None;
+    }
+    let mut buffer = vec![0u32; (size as usize).div_ceil(4)];
+    unsafe {
+        GetFileVersionInfoExW(
+            FILE_VER_GET_NEUTRAL,
+            PCWSTR(filename.as_ptr()),
+            0,
+            size,
+            buffer.as_mut_ptr().cast(),
+        )
+    }
+    .ok()?;
+    let query = |key: PCWSTR, unit_size: usize| {
+        let mut pointer = std::ptr::null_mut();
+        let mut length = 0;
+        // SAFETY: The version buffer and terminated key live through the call.
+        let ok = unsafe { VerQueryValueW(buffer.as_ptr().cast(), key, &mut pointer, &mut length) };
+        let start = pointer as usize;
+        let byte_count = (length as usize).checked_mul(unit_size)?;
+        let base = buffer.as_ptr() as usize;
+        if !ok.as_bool() || start < base || start.checked_add(byte_count)? > base + size as usize {
+            return None;
+        }
+        // SAFETY: The reported byte range was checked against the live buffer.
+        Some(unsafe { std::slice::from_raw_parts(pointer.cast::<u8>(), byte_count) })
+    };
+    let translations = query(w!(r"\VarFileInfo\Translation"), 1).unwrap_or_default();
+    translations
+        .chunks_exact(4)
+        .take(4)
+        .map(|pair| {
+            (
+                u16::from_le_bytes([pair[0], pair[1]]),
+                u16::from_le_bytes([pair[2], pair[3]]),
+            )
+        })
+        .chain([(0x0409, 0x04b0)])
+        .find_map(|(language, codepage)| {
+            let key: Vec<_> =
+                format!(r"\StringFileInfo\{language:04x}{codepage:04x}\FileDescription")
+                    .encode_utf16()
+                    .chain([0])
+                    .collect();
+            let text = query(PCWSTR(key.as_ptr()), 2)?;
+            let units = text
+                .chunks_exact(2)
+                .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+                .take_while(|&unit| unit != 0)
+                .take(128);
+            let text: String = char::decode_utf16(units)
+                .flatten()
+                .filter(|ch| !ch.is_control())
+                .collect();
+            let text = text.trim();
+            (!text.is_empty()).then(|| text.to_owned())
+        })
 }
 
 fn describe(rule: &AppMatchType) -> (&'static str, &str) {

@@ -1095,6 +1095,7 @@ impl Page {
 
     fn cancel(&mut self, view: &WebsitesWindow) {
         self.pending = None;
+        view.set_app_clear_confirm(false);
         self.schedule.paint = None;
         self.close_protection(view);
         self.close_schedule_dialog(view);
@@ -2827,6 +2828,29 @@ mod tests {
             .map(|list| list.name.as_str())
             .collect();
         assert_eq!(stored, ["Disabled", "Inactive", "Active", "Active 2"]);
+    }
+
+    #[test]
+    fn rapid_navigation_resolves_immediately_and_motion_stops_when_hidden() {
+        use super::super::Theme;
+        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        let view = WebsitesWindow::new().unwrap();
+        let theme = view.global::<Theme>();
+        theme.set_visuals_visible(true);
+        view.set_page(navigation::DASHBOARD);
+        assert_eq!(view.get_navigation_pill_position(), 0.0);
+        view.invoke_navigate_page(navigation::APPLICATIONS);
+        view.invoke_navigate_page(navigation::SETTINGS);
+        assert_eq!(view.get_page(), navigation::SETTINGS);
+        // Turning off visual motion snaps an in-progress slide to the target.
+        theme.set_reduced_motion(true);
+        assert_eq!(view.get_navigation_pill_position(), 3.0);
+        view.invoke_navigate_page(navigation::BLOCK_LISTS);
+        assert_eq!(view.get_navigation_pill_position(), 0.0);
+        theme.set_reduced_motion(false);
+        theme.set_visuals_visible(false);
+        view.invoke_navigate_page(navigation::ALLOWANCES);
+        assert_eq!(view.get_navigation_pill_position(), 1.0);
     }
 
     #[test]
