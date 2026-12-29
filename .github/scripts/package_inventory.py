@@ -12,7 +12,7 @@ import zipfile
 
 from slint_payload import BINARIES, digest, check_digest, check_inventory, zip_inventory
 
-INSTALLER = "Focuser-Slint-Websites-Block-Lists-x64-setup.exe"
+INSTALLER = "Focuser_1.0.0_x64-setup.exe"
 DOCUMENTS = (
     "Focuser-LICENSE.txt", "Inter-OFL.txt", "Lucide-LICENSE.txt",
     "Slint-Royalty-free-2.0.md", "native-dependencies.txt", "Third-party-notices.txt",

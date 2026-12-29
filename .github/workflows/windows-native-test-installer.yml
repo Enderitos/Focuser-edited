@@ -325,7 +325,7 @@ jobs:
           Expand-Archive $nsisZip -DestinationPath $env:RUNNER_TEMP
 
           $stage = (New-Item -ItemType Directory native-test-output).FullName
-          $installerName = if ($preview) { 'Focuser-Slint-Websites-Block-Lists-x64-setup.exe' } else { 'Focuser-Native-Prototype-x64-setup.exe' }
+          $installerName = if ($env:STRICT_PERSONAL_INVENTORY -ceq 'true') { 'Focuser_1.0.0_x64-setup.exe' } elseif ($preview) { 'Focuser-Slint-Websites-Block-Lists-x64-setup.exe' } else { 'Focuser-Native-Prototype-x64-setup.exe' }
           if ($preview) {
             $deps | Set-Content (Join-Path $stage 'native-dependencies.txt') -Encoding utf8
             Copy-Item LICENSE (Join-Path $stage 'Focuser-LICENSE.txt')
