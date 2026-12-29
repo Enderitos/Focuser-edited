@@ -2,7 +2,7 @@ name: Stage 6D attested Slint payload
 
 on:
   push:
-    branches: [codex/stage-6d-personal-packaging]
+    branches: [codex/focuser-1.0-payload]
   workflow_dispatch:
 
 concurrency:
@@ -13,8 +13,8 @@ permissions:
   contents: read
 
 env:
-  SOURCE_SHA: c44c89024165982b3bdb7cbeee0fa587bce6d55b
-  SOURCE_BRANCH: codex/stage-6d-personal-packaging
+  SOURCE_SHA: 1327e90760c01468747eca163a3735f9f252a4eb
+  SOURCE_BRANCH: codex/focuser-1.0-packaging
   PAYLOAD_WORKFLOW: .github/workflows/windows-stage-6d-payload.yml
   PAYLOAD_WORKFLOW_SHA: ${{ github.sha }}
   PREVIEW_CI: ${{ github.run_id }}
@@ -45,6 +45,9 @@ jobs:
         with:
           toolchain: 1.100.1
           targets: x86_64-pc-windows-msvc
+      - name: Verify Defender is active
+        shell: powershell
+        run: ./.github/scripts/require_test_defender.ps1
       # Cache dependencies only on upstream pushes. Manual validation is cache-free.
       - name: Cache Slint preview dependencies
         if: github.repository == 'Enderitos/Focuser-edited' && github.event_name == 'push'
@@ -102,6 +105,8 @@ jobs:
         if: ${{ !cancelled() }}
         # Match the host and CLI build's features while running only host tests.
         run: cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-native -p focuser-cli --bin focuser-native --test native_messaging
+      - name: Test shared rules, policy and CLI
+        run: cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-common -p focuser-core -p focuser-app -p focuser-cli
       - name: Test startup settings, maintenance guards, and exit recovery
         if: ${{ !cancelled() }}
         shell: powershell
@@ -117,14 +122,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $run = gh api repos/Enderitos/Focuser-edited/actions/runs/52117041259 | ConvertFrom-Json
+          $run = gh api repos/Enderitos/Focuser-edited/actions/runs/52494705918 | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $run.head_sha -cne $env:SOURCE_SHA -or $run.conclusion -cne 'success' -or $run.run_attempt -ne 1) { throw 'Exact-source Slint CI evidence is missing.' }
-          $jobs = gh api repos/Enderitos/Focuser-edited/actions/runs/52117041259/attempts/1/jobs | ConvertFrom-Json
+          $jobs = gh api repos/Enderitos/Focuser-edited/actions/runs/52494705918/attempts/1/jobs | ConvertFrom-Json
           $preview = @($jobs.jobs | Where-Object { $_.name -ceq 'preview' -and $_.conclusion -ceq 'success' })
           if ($preview.Count -ne 1 -or @($preview[0].steps | Where-Object { $_.name -ceq 'Check scheduled Slint runtime validation and report hosted shell limits' -and $_.conclusion -ceq 'success' }).Count -ne 1) { throw 'Exact-source hosted Slint check is missing.' }
           Write-Output 'Personal strict runtime was separately reported passed for this exact application source.'
       - name: Test payload rejection paths
         run: python -B -m unittest discover -s validation-tools/.github/scripts -v
+      - name: Confirm Defender stayed active
+        shell: powershell
+        run: |
+          $status = Get-MpComputerStatus
+          if (!$status.AMServiceEnabled -or !$status.AntivirusEnabled -or !$status.RealTimeProtectionEnabled) {
+            throw 'Microsoft Defender and real-time protection must remain enabled.'
+          }
       - name: Upload the validated Slint payload
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
