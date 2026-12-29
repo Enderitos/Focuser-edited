@@ -147,20 +147,24 @@ fn bind_timed(
     });
     on!(on_app_remove, |page, view, id| {
         if let (Some(list_id), Ok(rule_id)) = (page.selected, id.parse()) {
-            let message = execute(&page.state, Command::RemoveAppRule { list_id, rule_id })
-                .map(|_| "Rule removed.".to_owned())
-                .unwrap_or_else(|e| e.to_string());
-            view.set_app_notice(message.into());
-            page.applications.refresh(&view, &page.state, page.selected);
+            match execute(&page.state, Command::RemoveAppRule { list_id, rule_id }) {
+                Ok(_) => {
+                    view.set_app_notice("Rule removed.".into());
+                    page.applications.refresh(&view, &page.state, page.selected);
+                }
+                Err(error) => view.set_app_notice(error.to_string().into()),
+            }
         }
     });
     on!(on_app_clear, |page, view| {
         if view.get_app_clear_confirm() {
-            let message = execute(&page.state, Command::ClearAllApps)
-                .map(|_| "Unprotected application rules cleared.".to_owned())
-                .unwrap_or_else(|e| e.to_string());
-            view.set_app_notice(message.into());
-            page.applications.refresh(&view, &page.state, page.selected);
+            match execute(&page.state, Command::ClearAllApps) {
+                Ok(_) => {
+                    view.set_app_notice("Unprotected application rules cleared.".into());
+                    page.applications.refresh(&view, &page.state, page.selected);
+                }
+                Err(error) => view.set_app_notice(error.to_string().into()),
+            }
         }
     });
     page.borrow().allowances.bind_model(view);
@@ -2786,7 +2790,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let enabled = BlockList::new("Enabled");
         let mut disabled = BlockList::new("Disabled");
-        disabled.created_at = enabled.created_at + chrono::Duration::seconds(1);
+        disabled.created_at = enabled.created_at - chrono::Duration::seconds(1);
         disabled.enabled = false;
         disabled
             .applications
@@ -2855,12 +2859,14 @@ mod tests {
         view.invoke_open_schedule(enabled.id.to_string().into());
         assert_eq!(title(&view), "Enabled");
         assert_eq!(navigation::saved_list(&path), Some(enabled.id));
-        view.invoke_delete_list(enabled.id.to_string().into());
         let new_list = view
             .get_block_lists()
-            .row_data(view.get_selected() as usize)
+            .iter()
+            .find(|row| row.title == "New")
             .unwrap();
         view.invoke_toggle_list(new_list.id.clone());
+        assert_eq!(title(&view), "Enabled");
+        view.invoke_delete_list(enabled.id.to_string().into());
         view.invoke_select_list(-1);
         assert_eq!(title(&view), "New");
         assert_eq!(title(&open(3)), "New");
