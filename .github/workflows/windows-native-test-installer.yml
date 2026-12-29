@@ -118,7 +118,7 @@ jobs:
           $trayRunId = $null
           $trayJob = 'compile'
           if ($final) {
-            $previewRunId = 52495974212
+            $previewRunId = 52497116079
             $trayRunId = 52494705903
             $traySteps += @('Verify Defender is active', 'Inspect and compile the native desktop and messaging host',
               'Test native NSIS upgrade safety', 'Test shared Mindful Unlock protection',
@@ -147,7 +147,7 @@ jobs:
             if ($final) {
               $env:SOURCE_BRANCH = 'codex/focuser-1.0-packaging'
               $previewWorkflow = 'windows-stage-6d-payload.yml'
-              $previewSha = '4bcac5ecedc323fb0405365a21a99005d01c6f72'
+              $previewSha = 'dfe58703ded3c3ee991a4ffa1886e6bcc783b168'
               $requiredPreview += @('Verify Defender is active', 'Test HTTP wire bytes and allocation limits',
                 'Test shared rules, policy and CLI', 'Confirm Defender stayed active')
             } else {
