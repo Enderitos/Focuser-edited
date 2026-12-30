@@ -135,7 +135,7 @@ impl AllowanceTracker {
         path: Option<&str>,
         title: Option<&str>,
     ) -> Result<()> {
-        self.ingest_at(db, tick, path, title, local_now(), true)
+        self.ingest_at(db, tick, path, title, local_now(), cfg!(windows))
     }
 
     fn ingest_at<T: TimeZone>(
@@ -169,7 +169,7 @@ impl AllowanceTracker {
         }
         if let Some(exe) = tick.app_exe.as_deref() {
             let statuses = db.app_allowance_statuses_on(day)?;
-            if let Some(status) = Self::winning_app_budget(&statuses, exe, path, title)
+            if let Some(status) = Self::winning_app_budget(&statuses, exe, path, title.into_iter())
                 && !status.exhausted
                 && (!status.allowance.strict_mode || tick.active)
                 && (!foreground_only || status.allowance.strict_mode)
@@ -195,20 +195,21 @@ impl AllowanceTracker {
 
     /// A process can spend only one budget. The least remaining time wins,
     /// including zero. Break ties by match specificity and ID.
-    pub fn winning_app_budget<'a>(
+    pub fn winning_app_budget<'a, 'title>(
         statuses: &'a [AllowanceStatus],
         exe: &str,
         path: Option<&str>,
-        title: Option<&str>,
+        titles: impl Iterator<Item = &'title str> + Clone,
     ) -> Option<&'a AllowanceStatus> {
         statuses
             .iter()
             .filter(|status| {
-                status
-                    .allowance
-                    .target
-                    .app_match()
-                    .is_some_and(|rule| rule.matches_process(exe, path, title))
+                status.allowance.target.app_match().is_some_and(|rule| {
+                    rule.matches_process(exe, path, None)
+                        || titles
+                            .clone()
+                            .any(|title| rule.matches_process(exe, path, Some(title)))
+                })
             })
             .min_by_key(|status| {
                 let priority = match status.allowance.target {
@@ -232,9 +233,14 @@ impl AllowanceTracker {
         day: NaiveDate,
         seconds: u32,
     ) -> Result<()> {
-        if seconds > 0
-            && let Some(used) = db.record_app_allowance_usage(day, seconds, allowance)?
+        if seconds == 0 {
+            return Ok(());
+        }
         {
+            let mut inner = self.inner.lock().expect("tracker mutex poisoned");
+            self.sync_day(&mut inner, db, day, false)?;
+        }
+        if let Some(used) = db.record_app_allowance_usage(day, seconds, allowance)? {
             self.check_thresholds(allowance, used);
         }
         Ok(())
@@ -806,6 +812,57 @@ mod tests {
             2
         );
         assert_eq!(db.get_allowance_used_on(path.id, day).unwrap(), 60);
+    }
+
+    #[test]
+    fn folder_executables_share_remaining_budget_and_background_is_opt_in() {
+        let db = Database::open_in_memory().unwrap();
+        let folder = Allowance::new(
+            AllowanceMatch::AppFolder {
+                path: r"C:\Games".into(),
+                include_subfolders: true,
+            },
+            60,
+            false,
+        );
+        db.create_allowance(&folder).unwrap();
+        let tracker = AllowanceTracker::new();
+        let now = local_now();
+        let day = now.date_naive();
+        let candidates = db.app_allowance_statuses_on(day).unwrap();
+        assert!(std::sync::Arc::ptr_eq(
+            &candidates,
+            &db.app_allowance_statuses_on(day).unwrap()
+        ));
+        for (name, path) in [
+            ("first.exe", r"C:\Games\First\first.exe"),
+            ("second.exe", r"C:\Games\Second\second.exe"),
+        ] {
+            let candidate = AllowanceTracker::winning_app_budget(
+                &candidates,
+                name,
+                Some(path),
+                std::iter::empty(),
+            )
+            .unwrap();
+            assert_eq!(candidate.allowance.id, folder.id);
+            tracker
+                .credit_app_budget(&db, &candidate.allowance, day, 35)
+                .unwrap();
+        }
+        let exhausted = db.app_allowance_statuses_on(day).unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&candidates, &exhausted));
+        assert!(exhausted[0].exhausted);
+        assert_eq!(exhausted[0].used_today_secs, 60);
+        assert!(
+            AllowanceTracker::winning_app_budget(
+                &exhausted,
+                "other.exe",
+                Some(r"C:\Games2\other.exe"),
+                std::iter::empty(),
+            )
+            .is_none()
+        );
     }
 
     #[test]

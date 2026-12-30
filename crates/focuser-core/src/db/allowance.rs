@@ -346,11 +346,14 @@ impl Database {
             )
             .map_err(db_error)?;
         stmt.query_map(params![day.to_string(), apps_only], |row| {
-            Ok(AllowanceStatus::new(row_to_allowance(row)?, row.get(7)?))
+            let used: i64 = row.get(7)?;
+            Ok(AllowanceStatus::new(
+                row_to_allowance(row)?,
+                used.clamp(0, u32::MAX as i64) as u32,
+            ))
         })
-        .map_err(db_error)?
-        .collect::<rusqlite::Result<_>>()
         .map_err(db_error)
+        .map(|rows| rows.filter_map(std::result::Result::ok).collect())
     }
 
     pub(crate) fn record_app_allowance_usage(

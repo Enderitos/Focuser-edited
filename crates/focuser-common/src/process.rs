@@ -176,22 +176,30 @@ mod imp {
         use windows::Win32::System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImageNameW};
         use windows::core::PWSTR;
 
-        let mut buf = [0u16; 1024];
+        let mut buffer = [0u16; 1024];
+        let mut long = Vec::new();
+        let mut buf: &mut [u16] = &mut buffer;
         let mut len = buf.len() as u32;
-        // SAFETY: the handle is only used when OpenProcess succeeded and is
-        // closed before returning; the call writes at most `len` units.
+        // SAFETY: the handle is closed before returning, and each query has
+        // a live buffer with the capacity supplied to Windows.
         unsafe {
             let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-            let read = QueryFullProcessImageNameW(
-                handle,
-                PROCESS_NAME_WIN32,
-                PWSTR(buf.as_mut_ptr()),
-                &mut len,
-            );
+            let query = |buf: &mut [u16], len: &mut u32| {
+                QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), len)
+            };
+            let mut result = query(buf, &mut len);
+            if result.as_ref().is_err_and(|error| {
+                error.code() == windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER.to_hresult()
+            }) {
+                long.resize(32768, 0);
+                buf = &mut long;
+                len = buf.len() as u32;
+                result = query(buf, &mut len);
+            }
             let _ = CloseHandle(handle);
-            read.ok()?;
+            result.ok()?;
         }
-        Some(String::from_utf16_lossy(&buf[..len as usize]))
+        (len != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
     }
 
     pub fn window_titles() -> std::collections::HashMap<u32, Vec<String>> {

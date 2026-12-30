@@ -7,6 +7,7 @@ export struct AllowanceRow {
     target: string,
     name: string,
     app: bool,
+    kind: int,
     tint: color,
     minutes: int,
     focused: bool,
@@ -281,6 +282,7 @@ export component AllowancesPage inherits Rectangle {
     in-out property <bool> subfolders;
     in-out property <int> minutes: 30;
     in-out property <string> edit-id;
+    in property <bool> edit-protected;
     in-out property <int> filter: 0;
 
     Timer { interval: 5s; running: root.refreshing; triggered => { root.refresh(); } }
@@ -378,7 +380,7 @@ export component AllowancesPage inherits Rectangle {
                                 label: root.edit-id == "" ? "Add" : "Save";
                                 icon: @image-url("plus.svg");
                                 primary: true;
-                                enabled: !root.locked && root.load-error == "" && root.target != "";
+                                enabled: !root.locked && !(root.edit-id != "" && root.edit-protected) && root.load-error == "" && root.target != "";
                                 if root.locked: Tooltip { text: @markdown("Unlock the block list before adding an allowance."); }
                                 clicked => { root.add(root.kind == 4 && root.subfolders ? 5 : root.kind, root.target, limit.amount, root.focused); }
                             }
@@ -396,7 +398,8 @@ export component AllowancesPage inherits Rectangle {
                     }
                     Caption {
                         text: root.locked ? "Allowances can't be added, changed or reset while a block list is locked."
-                            : "A block list with set hours still blocks during those hours, whatever is left here. Allowances cover the time outside them.";
+                            : root.kind == 4 ? "Matching executables share one daily budget. Active scheduled blocks still apply."
+                            : "A block list with set hours still blocks during those hours.";
                         wrap: word-wrap;
                     }
                 }

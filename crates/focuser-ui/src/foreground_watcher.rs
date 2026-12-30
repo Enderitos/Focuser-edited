@@ -1,13 +1,5 @@
-//! Foreground-window watcher → app allowance ticks.
-//!
-//! The browser extension feeds *domain* ticks (active tab hostname) into
-//! the AllowanceTracker. Apps don't have a corresponding feeder — without
-//! this watcher, app allowances can never count down or trigger blocking.
-//!
-//! Strategy: every `TICK_INTERVAL` seconds resolve the OS-level foreground
-//! window's owning process executable and submit it as an `AllowanceTick`
-//! with `app_exe = Some(name)`. Idle users (no input for IDLE_THRESHOLD)
-//! are skipped so the quota doesn't drain on an unattended machine.
+//! Feed focused app allowances from the existing foreground sampler.
+//! Daily budgets that count an open application use the blocker snapshot.
 
 use std::sync::Arc;
 use std::thread;
@@ -165,12 +157,8 @@ fn user_idle_seconds() -> Option<u32> {
 #[cfg(windows)]
 mod win {
     use super::ForegroundSample;
-    use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::SystemInformation::GetTickCount;
-    use windows::Win32::System::Threading::{
-        GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-        QueryFullProcessImageNameW,
-    };
+    use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     use windows::Win32::UI::WindowsAndMessaging::{
         GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
@@ -196,7 +184,7 @@ mod win {
             let window = hwnd.0 as usize;
             let path = match prior.filter(|prior| prior.pid == pid) {
                 Some(prior) => prior.path.clone()?,
-                None => process_image_path(pid)?,
+                None => focuser_common::process::exe_path(pid)?,
             };
             let length = GetWindowTextLengthW(hwnd).clamp(0, 32767) as usize;
             let title = if length > 0 {
@@ -217,37 +205,6 @@ mod win {
                 path: Some(path),
                 title,
             })
-        }
-    }
-
-    fn process_image_path(pid: u32) -> Option<String> {
-        // SAFETY: The process handle and buffers are private and the handle is closed below.
-        unsafe {
-            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-            let mut buffer = [0u16; 1024];
-            let mut long_buffer = Vec::new();
-            let mut buf: &mut [u16] = &mut buffer;
-            let mut len = buf.len() as u32;
-            let query = |buf: &mut [u16], len: &mut u32| {
-                QueryFullProcessImageNameW(
-                    handle,
-                    PROCESS_NAME_WIN32,
-                    windows::core::PWSTR(buf.as_mut_ptr()),
-                    len,
-                )
-            };
-            let mut result = query(buf, &mut len);
-            if result.as_ref().is_err_and(|error| {
-                error.code() == windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER.to_hresult()
-            }) {
-                long_buffer.resize(32768, 0);
-                buf = &mut long_buffer;
-                len = buf.len() as u32;
-                result = query(buf, &mut len);
-            }
-            let _ = CloseHandle(handle);
-            result.ok()?;
-            (len != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
         }
     }
 

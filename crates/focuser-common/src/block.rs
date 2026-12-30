@@ -154,7 +154,7 @@ pub fn normalized_windows_path(value: &str) -> Option<String> {
         let (server, share) = (parts.next()?, parts.next()?);
         if [server, share]
             .iter()
-            .any(|part| part.contains([':', '*', '?']) || matches!(*part, "." | ".."))
+            .any(|part| part.contains(['\0', ':', '*', '?']) || matches!(*part, "." | ".."))
         {
             return None;
         }
@@ -164,7 +164,7 @@ pub fn normalized_windows_path(value: &str) -> Option<String> {
         let bytes = drive.as_bytes();
         if !bytes.first()?.is_ascii_alphabetic()
             || bytes.get(1) != Some(&b':')
-            || (bytes.len() > 2 && bytes.get(2) != Some(&b'\\'))
+            || bytes.get(2) != Some(&b'\\')
         {
             return None;
         }
@@ -254,6 +254,8 @@ mod tests {
             false
         ));
         assert!(normalized_windows_path("C:Editor").is_none());
+        assert!(normalized_windows_path("C:").is_none());
+        assert!(matches_windows_folder(r"C:\", r"C:\one.exe", false));
     }
 
     #[test]

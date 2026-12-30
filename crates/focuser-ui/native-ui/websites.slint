@@ -492,6 +492,7 @@ export component WebsitesWindow inherits Window {
     in-out property <int> allowance-minutes: 30;
     in-out property <bool> allowance-focused: true;
     in-out property <string> allowance-edit-id;
+    in property <bool> allowance-edit-protected;
     in-out property <int> allowance-filter: 0;
     callback allowance-filter-changed();
     callback open-allowance(int, string);
@@ -1126,6 +1127,7 @@ export component WebsitesWindow inherits Window {
                     minutes <=> root.allowance-minutes;
                     focused <=> root.allowance-focused;
                     edit-id <=> root.allowance-edit-id;
+                    edit-protected: root.allowance-edit-protected;
                     filter <=> root.allowance-filter;
                     refresh => { root.refresh-allowances(); }
                     add(kind, value, minutes, focused) => { root.add-allowance(kind, value, minutes, focused); }
@@ -1404,6 +1406,9 @@ export component OverrideDialog inherits Window {
 export component DropdownTestWindow inherits Window {
     background: Theme.canvas;
     in property <int> list-index: 1;
+    in property <[string]> labels: ["Work", "Reading", "Paused"];
+    out property <length> popup-width: picker.menu-width;
+    changed width => { Theme.viewport-width = root.width; }
     out property <bool> popup-open: picker.popup-open;
     out property <float> popup-progress: picker.popup-progress;
     out property <int> current-index: picker.current-index;
@@ -1412,7 +1417,7 @@ export component DropdownTestWindow inherits Window {
     public function close-picker() { picker.close-menu(); }
     picker := BlockListPicker {
         x: 12px; y: 12px; width: 170px;
-        model: ["Work", "Reading", "Paused"];
+        model: root.labels;
         list-index: root.list-index;
         selected => { root.selections += 1; }
     }

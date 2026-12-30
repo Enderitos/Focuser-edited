@@ -244,23 +244,26 @@ impl Page {
         view.set_allowance_edit_id("".into());
         view.set_allowance_minutes(30);
         view.set_allowance_focused(true);
-        let result = (|| {
-            let target = allowance_target(kind, value.trim().into())?;
-            if let Some(row) = self.daily_allowances()?.into_iter().find(|row| {
-                row.allowance.target.kind_str() == target.kind_str()
-                    && row
-                        .allowance
-                        .target
-                        .value_str()
-                        .eq_ignore_ascii_case(target.value_str())
-            }) {
-                view.set_allowance_edit_id(row.allowance.id.to_string().into());
-                view.set_allowance_minutes(row.allowance.daily_limit_secs.div_ceil(60) as i32);
-                view.set_allowance_focused(row.allowance.strict_mode);
-            }
-            Ok(())
-        })();
-        self.finish_allowance_action(view, result);
+        view.set_allowance_action_error("".into());
+        self.load_allowances(view);
+        let rows = self.allowances.all_rows.borrow();
+        if let Some(row) = rows.iter().find(|row| {
+            row.kind == kind
+                && if matches!(kind, 2 | 4 | 5) {
+                    focuser_common::block::normalized_windows_path(&row.target)
+                        .zip(focuser_common::block::normalized_windows_path(value))
+                        .is_some_and(|(a, b)| a == b)
+                } else {
+                    row.target.eq_ignore_ascii_case(value.trim())
+                }
+        }) {
+            view.set_allowance_edit_id(row.id.clone());
+            view.set_allowance_minutes(row.minutes);
+            view.set_allowance_focused(row.focused);
+            view.set_allowance_edit_protected(row.protected);
+        } else {
+            view.set_allowance_edit_protected(false);
+        }
     }
 
     pub(super) fn edit_allowance(&self, view: &WebsitesWindow, id: &str, edit: Edit) {
@@ -362,6 +365,20 @@ fn daily_row(row: &AllowanceStatus, scope: Option<&AllowanceProtectionStatus>) -
         }
         .into(),
         app: !matches!(allowance.target, AllowanceMatch::Domain(_)),
+        kind: match allowance.target {
+            AllowanceMatch::Domain(_) => 0,
+            AllowanceMatch::AppExecutable(_) => 1,
+            AllowanceMatch::AppPath(_) => 2,
+            AllowanceMatch::AppWindowTitle(_) => 3,
+            AllowanceMatch::AppFolder {
+                include_subfolders: false,
+                ..
+            } => 4,
+            AllowanceMatch::AppFolder {
+                include_subfolders: true,
+                ..
+            } => 5,
+        },
         tint: tile_tint(target),
         minutes: (limit.saturating_add(30) / 60) as i32,
         focused: allowance.strict_mode,

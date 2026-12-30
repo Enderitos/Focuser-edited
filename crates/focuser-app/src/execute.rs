@@ -4394,7 +4394,10 @@ mod tests {
         let CommandResult::Allowance(app) = execute(
             &ctx,
             Command::AllowanceCreate {
-                target: AllowanceMatch::AppExecutable("steam.exe".into()),
+                target: AllowanceMatch::AppFolder {
+                    path: r"C:\Games".into(),
+                    include_subfolders: true,
+                },
                 daily_limit_secs: 120,
                 strict_mode: false,
             },

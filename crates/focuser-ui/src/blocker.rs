@@ -178,7 +178,11 @@ pub fn run_blocking_loop(
             let by_lists = blocked_applications_with_usage(
                 &eng,
                 snapshot,
-                Some((&state.allowance_tracker, &mut background_usage, reconcile)),
+                cfg!(windows).then_some((
+                    &state.allowance_tracker,
+                    &mut background_usage,
+                    reconcile,
+                )),
             );
             let blocked: Vec<(u32, String)> = by_lists
                 .iter()
@@ -427,7 +431,6 @@ fn blocked_applications_with_usage<'a>(
 ) -> Vec<(u32, String, String)> {
     use focuser_core::allowance::{AllowanceTracker, seconds_in_current_day};
     let now = focuser_common::blocking_time::local_now();
-    let measurable = focuser_common::session::app_usage_measurable();
     let statuses = eng
         .db()
         .app_allowance_statuses_on(now.date_naive())
@@ -441,10 +444,10 @@ fn blocked_applications_with_usage<'a>(
         && statuses
             .iter()
             .any(|status| !status.exhausted && !status.allowance.strict_mode);
-    if (!measurable
-        || matches!(eng.db().get_active_pomodoro_session(),
-        Ok(Some(session)) if session.current_phase.is_work() && !session.is_paused()))
-        && budgets.iter().any(|(_, exhausted)| !exhausted)
+    if budgets.iter().any(|(_, exhausted)| !exhausted)
+        && (!focuser_common::session::app_usage_measurable()
+            || matches!(eng.db().get_active_pomodoro_session(),
+                Ok(Some(session)) if session.current_phase.is_work() && !session.is_paused()))
     {
         budgets.retain(|(_, exhausted)| *exhausted);
     }
@@ -460,7 +463,13 @@ fn blocked_applications_with_usage<'a>(
     let titles = if active_app_rules(eng)
         .chain(budgets.iter().map(|(rule, _)| rule))
         .any(|rule| matches!(rule, AppMatchType::WindowTitle(_)))
-    {
+        || (has_background
+            && statuses.iter().any(|status| {
+                matches!(
+                    status.allowance.target,
+                    focuser_common::allowance::AllowanceMatch::AppWindowTitle(_)
+                )
+            })) {
         process::window_titles()
     } else {
         HashMap::new()
@@ -484,42 +493,39 @@ fn blocked_applications_with_usage<'a>(
         }
         let mut current = HashSet::new();
         if has_background {
-            let wants_paths = budgets.iter().any(|(rule, _)| rule.needs_executable_path());
+            let wants_paths = statuses.iter().any(|status| {
+                matches!(
+                    status.allowance.target,
+                    focuser_common::allowance::AllowanceMatch::AppPath(_)
+                        | focuser_common::allowance::AllowanceMatch::AppFolder { .. }
+                )
+            });
             for app in processes.iter().filter(|app| app.is_killable()) {
                 let executable = wants_paths.then(|| path(app.pid)).flatten();
                 let process_titles = titles
                     .get(&app.pid)
                     .filter(|_| identify_browser(&app.name).is_none());
-                let mut collect = |title| {
-                    if let Some(status) = AllowanceTracker::winning_app_budget(
-                        &statuses,
-                        &app.name,
-                        executable.as_deref(),
-                        title,
-                    ) && !status.exhausted
-                        && !status.allowance.strict_mode
-                        && !eng.shared_covers_app(&app.name)
-                        && current.insert(status.allowance.id)
-                        && usage.previous.contains(&status.allowance.id)
-                    {
-                        let seconds = seconds_in_current_day(&now, elapsed as u32);
-                        if let Err(error) = tracker.credit_app_budget(
-                            eng.db(),
-                            &status.allowance,
-                            now.date_naive(),
-                            seconds,
-                        ) {
-                            tracing::warn!(%error, "Could not account for open applications");
-                        }
+                let titles = process_titles.into_iter().flatten().map(String::as_str);
+                if let Some(status) = AllowanceTracker::winning_app_budget(
+                    &statuses,
+                    &app.name,
+                    executable.as_deref(),
+                    titles,
+                ) && !status.exhausted
+                    && !status.allowance.strict_mode
+                    && !eng.shared_covers_app(&app.name)
+                    && current.insert(status.allowance.id)
+                    && usage.previous.contains(&status.allowance.id)
+                {
+                    let seconds = seconds_in_current_day(&now, elapsed as u32);
+                    if let Err(error) = tracker.credit_app_budget(
+                        eng.db(),
+                        &status.allowance,
+                        now.date_naive(),
+                        seconds,
+                    ) {
+                        tracing::warn!(%error, "Could not account for open applications");
                     }
-                };
-                match process_titles {
-                    Some(titles) if !titles.is_empty() => {
-                        for title in titles {
-                            collect(Some(title.as_str()));
-                        }
-                    }
-                    _ => collect(None),
                 }
             }
         }

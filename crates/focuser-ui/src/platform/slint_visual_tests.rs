@@ -265,6 +265,36 @@ fn sidebar_labels_have_contrast_over_bright_acrylic() {
 }
 
 #[test]
+fn dropdown_measures_long_labels_at_windows_scale_factors() {
+    use super::DropdownTestWindow;
+    let (surface, tick) = setup();
+    let view = DropdownTestWindow::new().unwrap();
+    view.global::<Theme>().set_reduced_motion(true);
+    view.set_labels(slint::ModelRc::new(slint::VecModel::from(vec![
+        "Executable name".into(),
+        "Full executable path".into(),
+        "Window title contains".into(),
+        "Executable folder and subfolders".into(),
+    ])));
+    view.show().unwrap();
+    for (step, scale_factor) in [1.0_f32, 1.25, 1.5, 2.0].into_iter().enumerate() {
+        view.window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+        let width = (360.0 * scale_factor) as usize;
+        let height = (280.0 * scale_factor) as usize;
+        surface.set_size(PhysicalSize::new(width as u32, height as u32));
+        tick((step * 50) as u64);
+        let popup_width = view.get_popup_width();
+        assert!((170.0..=344.0).contains(&popup_width) && popup_width > 200.0);
+        view.invoke_open_picker();
+        assert!(view.get_popup_open());
+        draw(&surface, width, height);
+        view.invoke_close_picker();
+        assert!(!view.get_popup_open());
+    }
+}
+
+#[test]
 fn dropdown_animates_and_accepts_keys_before_opening_finishes() {
     use super::DropdownTestWindow;
     use slint::platform::Key;

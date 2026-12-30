@@ -56,6 +56,8 @@ jobs:
           cargo test @cargoArgs platform::blocker::tests::
           cargo test @cargoArgs foreground_watcher
           cargo test --locked --target x86_64-pc-windows-msvc -p focuser-core --lib allowance
+          cargo test --locked --target x86_64-pc-windows-msvc -p focuser-common --lib windows_folder
+          cargo test --locked --target x86_64-pc-windows-msvc -p focuser-app --lib daily_allowance_lock
           cargo test @cargoArgs platform::slint_websites::tests::
           cargo test @cargoArgs platform::slint_process::tests::repeated_opens_during_cleanup_wait_for_one_fresh_worker
           cargo test @cargoArgs platform::slint_process::tests::official_http_rules_survive_an_unresponsive_and_terminated_ui
