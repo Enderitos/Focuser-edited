@@ -1462,6 +1462,13 @@ export component DropdownTestWindow inherits Window {
     out property <float> popup-progress: picker.popup-progress;
     out property <int> current-index: picker.current-index;
     out property <int> selections;
+    out property <int> other-activations;
+    ActionButton {
+        x: 12px; y: 142px;
+        width: parent.width - 24px;
+        label: "Other control";
+        clicked => { root.other-activations += 1; }
+    }
     public function open-picker() { picker.open-menu(); }
     public function close-picker() { picker.close-menu(); }
     picker := BlockListPicker {

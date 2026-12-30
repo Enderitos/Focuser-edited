@@ -467,26 +467,22 @@ fn dropdown_animates_and_accepts_keys_before_opening_finishes() {
     assert_eq!(view.get_current_index(), 2);
     assert_eq!(view.get_selections(), 1);
     view.invoke_close_picker();
-    tick(110);
-    let fading = view.get_popup_progress();
-    assert!((0.0..in_flight).contains(&fading));
+    assert!(!view.get_popup_open());
     view.invoke_open_picker();
-    assert_eq!(view.get_popup_progress(), fading);
-    // Slint can start a retargeted binding on the next rendered frame.
+    assert!(view.get_popup_open());
+    assert_eq!(view.get_popup_progress(), 0.0);
     tick(126);
     draw(&surface, 360, 260);
     tick(210);
-    assert!(view.get_popup_progress() > fading);
+    assert!((0.0..1.0).contains(&view.get_popup_progress()));
     tick(385);
     assert_eq!(view.get_popup_progress(), 1.0);
     assert!(slint::platform::duration_until_next_timer_update().is_none());
+    assert!(view.get_popup_open(), "no delayed close survives reopening");
     view.window().dispatch_event(WindowEvent::KeyPressed {
         text: Key::Escape.into(),
     });
-    assert!(view.get_popup_open(), "the closing popup is still drawing");
-    tick(540);
     assert!(!view.get_popup_open());
-    assert!(slint::platform::duration_until_next_timer_update().is_none());
     view.invoke_open_picker();
 
     // Dismiss with a click outside and make sure the shared picker can reopen
@@ -510,7 +506,7 @@ fn dropdown_animates_and_accepts_keys_before_opening_finishes() {
     assert_eq!(view.get_current_index(), 0);
     assert_eq!(view.get_selections(), 1);
     view.invoke_close_picker();
-    tick(468);
+    tick(543);
     assert!(!view.get_popup_open());
     assert_eq!(view.get_popup_progress(), 0.0);
     let click = |x, y| {
@@ -527,14 +523,14 @@ fn dropdown_animates_and_accepts_keys_before_opening_finishes() {
     click(24.0, 32.0);
     assert!(view.get_popup_open());
     click(24.0, 32.0);
-    tick(469);
+    tick(544);
     assert!(
         !view.get_popup_open(),
         "clicking the selector dismisses without reopening"
     );
     click(24.0, 32.0);
     click(30.0, 150.0);
-    tick(470);
+    tick(545);
     assert_eq!(view.get_current_index(), 2);
     assert_eq!(view.get_selections(), 2);
     assert!(!view.get_popup_open());
@@ -542,7 +538,127 @@ fn dropdown_animates_and_accepts_keys_before_opening_finishes() {
     view.global::<Theme>().set_reduced_motion(false);
     view.invoke_open_picker();
     view.global::<Theme>().set_visuals_visible(false);
-    tick(471);
+    tick(546);
     assert!(!view.get_popup_open());
+    assert!(slint::platform::duration_until_next_timer_update().is_none());
+}
+
+#[test]
+fn dropdown_dismissal_releases_pointer_and_restores_keyboard_focus() {
+    use super::DropdownTestWindow;
+    use slint::platform::Key;
+
+    let (surface, tick) = setup();
+    let view = DropdownTestWindow::new().unwrap();
+    view.set_labels(slint::ModelRc::new(slint::VecModel::from(vec![
+        "Website".into(),
+        "Executable name".into(),
+        "Full executable path".into(),
+        "Window title contains".into(),
+        "Executable folder".into(),
+    ])));
+    view.set_branch_index(1);
+    view.show().unwrap();
+    surface.set_size(PhysicalSize::new(640, 320));
+    let key = |text: Key| {
+        view.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.into() });
+    };
+    let click = |x, y| {
+        let position = LogicalPosition::new(x, y);
+        view.window().dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+        view.window().dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
+    };
+
+    for (i, picker_x, click_x, reduced) in [
+        (0, 12.0, 204.0, false),
+        (1, 450.0, 424.0, false),
+        (2, 450.0, 424.0, true),
+    ] {
+        let start = i * 1_000;
+        view.set_picker_x(picker_x);
+        view.global::<Theme>().set_reduced_motion(reduced);
+        tick(start);
+        view.invoke_open_picker();
+        key(Key::RightArrow);
+        tick(start + 300);
+        assert!(view.get_submenu_open());
+        key(Key::Escape);
+        assert!(!view.get_submenu_open());
+        assert!(view.get_popup_open());
+        key(Key::Escape);
+        assert!(!view.get_popup_open());
+        key(Key::Return);
+        assert!(
+            view.get_popup_open(),
+            "the selector regained keyboard focus"
+        );
+        key(Key::Escape);
+
+        // No clock advance: this lands within the old popup's submenu bounds.
+        click(click_x, 154.0);
+        assert_eq!(view.get_other_activations(), i as i32 * 2 + 1);
+        key(Key::Space);
+        assert_eq!(view.get_other_activations(), i as i32 * 2 + 2);
+        assert!(!view.get_popup_open());
+        assert_eq!(view.get_selections(), 0);
+    }
+}
+
+#[test]
+fn dropdown_window_shutdown_cancels_pending_submenu_grace() {
+    use super::DropdownTestWindow;
+
+    let (surface, tick) = setup();
+    let view = DropdownTestWindow::new().unwrap();
+    view.set_labels(slint::ModelRc::new(slint::VecModel::from(vec![
+        "Website".into(),
+        "Executable name".into(),
+        "Full executable path".into(),
+        "Window title contains".into(),
+        "Executable folder".into(),
+    ])));
+    view.set_branch_index(1);
+    view.show().unwrap();
+    surface.set_size(PhysicalSize::new(640, 320));
+    let weak = view.as_weak();
+    view.window().on_close_requested(move || {
+        if let Some(view) = weak.upgrade() {
+            view.global::<Theme>().set_visuals_visible(false);
+        }
+        slint::CloseRequestResponse::HideWindow
+    });
+    tick(0);
+    view.invoke_open_picker();
+    tick(251);
+    let hover = |x, y| {
+        view.window().dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(x, y),
+        });
+    };
+    hover(45., 112.);
+    hover(155., 100.);
+    tick(252);
+    assert!(view.get_submenu_open());
+    assert!(slint::platform::duration_until_next_timer_update().is_some());
+    view.window().dispatch_event(WindowEvent::CloseRequested);
+    tick(253);
+    assert!(!view.window().is_visible());
+    assert!(!view.get_popup_open());
+    assert!(!view.get_submenu_open());
+    assert!(slint::platform::duration_until_next_timer_update().is_none());
+    view.invoke_open_picker();
+    assert!(
+        !view.get_popup_open(),
+        "hidden window cannot recreate a popup"
+    );
+    drop(view);
+    tick(600);
     assert!(slint::platform::duration_until_next_timer_update().is_none());
 }

@@ -414,18 +414,18 @@ export component ComboBox inherits Rectangle {
     private property <bool> anchor-valid;
     private property <length> anchor-pointer-x;
     private property <length> anchor-pointer-y;
-    private property <float> primary-scale-target: root.expanded ? 1 : root.closing ? 0.99 : 0.97;
+    private property <float> primary-scale-target: root.expanded ? 1 : 0.97;
     private property <float> animated-primary-scale: root.primary-scale-target;
     private property <float> primary-scale: root.motion ? root.animated-primary-scale : 1;
     animate animated-primary-scale {
-        duration: !root.motion || !menu.is-open ? 0ms : root.expanded ? 250ms : 150ms;
+        duration: root.motion && root.expanded ? 250ms : 0ms;
         easing: cubic-bezier(0.22, 1, 0.36, 1);
     }
-    private property <float> child-scale-target: root.branch-open ? 1 : root.child-visible ? 0.99 : 0.97;
+    private property <float> child-scale-target: root.branch-open ? 1 : 0.97;
     private property <float> animated-child-scale: root.child-scale-target;
     private property <float> child-scale: root.motion ? root.animated-child-scale : 1;
     animate animated-child-scale {
-        duration: !root.motion || !root.child-visible ? 0ms : root.branch-open ? 250ms : 150ms;
+        duration: root.motion && root.branch-open ? 250ms : 0ms;
         easing: cubic-bezier(0.22, 1, 0.36, 1);
     }
 
@@ -477,10 +477,9 @@ export component ComboBox inherits Rectangle {
     out property <bool> submenu-open: root.branch-open && menu.is-open;
     private property <float> submenu-progress: root.branch-open ? 1 : 0;
     animate submenu-progress {
-        duration: !root.motion ? 0ms : root.branch-open ? 250ms : 150ms;
+        duration: root.motion && root.branch-open ? 250ms : 0ms;
         easing: cubic-bezier(0.22, 1, 0.36, 1);
     }
-    private property <bool> child-visible: root.submenu-open || root.submenu-progress > 0;
     in property <bool> enabled: true;
     in-out property <int> current-index: 0;
     out property <string> current-value: root.model[root.current-index];
@@ -503,13 +502,11 @@ export component ComboBox inherits Rectangle {
     private property <bool> surface-visible: Theme.visuals-visible;
     private property <bool> motion: !Theme.reduced-motion && root.surface-visible;
     private property <bool> expanded;
-    private property <bool> closing;
     private property <bool> pressed-while-open;
-    private property <duration> close-duration: 150ms;
     private property <float> animated-progress: root.expanded ? 1 : 0;
     out property <float> popup-progress: root.motion ? root.animated-progress : root.expanded ? 1 : 0;
     animate animated-progress {
-        duration: !root.motion ? 0ms : root.expanded ? 250ms : root.close-duration;
+        duration: root.motion && root.expanded ? 250ms : 0ms;
         easing: cubic-bezier(0.22, 1, 0.36, 1);
     }
 
@@ -531,36 +528,31 @@ export component ComboBox inherits Rectangle {
     accessible-action-expand => { root.open-menu(); }
 
     public function open-menu() {
-        if !root.enabled || !Theme.visuals-visible || root.model.length == 0 || (root.expanded && menu.is-open) {
+        if !root.enabled || !root.surface-visible || root.model.length == 0 || menu.is-open {
             return;
         }
-        if !menu.is-open { root.expanded = false; }
-        // Read the animated value before changing the target so a new popup
-        // starts at zero and reopening can retarget an in-flight close.
-        if root.popup-progress < 1 || !root.expanded {
-            let scale = root.primary-scale;
-            root.closing = false;
-            if !menu.is-open {
-                root.primary-index = clamp(root.current-index, 0, root.primary-count - 1);
-                root.branch-open = false;
-                keys.focus();
-                menu.show();
-            }
-            root.expanded = true;
-        }
+        root.expanded = false;
+        // Resolve the closed geometry before starting the next opening animation,
+        // including a close and reopen between rendered frames.
+        let scale = root.primary-scale;
+        let progress = root.popup-progress;
+        root.primary-index = clamp(root.current-index, 0, root.primary-count - 1);
+        root.dismiss-branch();
+        keys.focus();
+        menu.show();
+        root.expanded = true;
     }
 
     public function close-menu() {
-        if root.expanded && menu.is-open {
-            root.expanded = false;
-            root.dismiss-branch();
-            if root.motion { root.closing = true; }
-            else { menu.close(); }
-        }
+        root.expanded = false;
+        root.dismiss-branch();
+        // Slint dispatches input to the popup's bounds and restores parent focus
+        // only when the popup closes. Keeping it alive to fade traps input.
+        if menu.is-open { menu.close(); }
     }
 
     function select(index: int) {
-        if root.enabled && !root.closing && index >= 0 && index < root.model.length {
+        if root.enabled && index >= 0 && index < root.model.length {
             root.current-index = index;
             root.selected(root.model[index]);
         }
@@ -594,7 +586,6 @@ export component ComboBox inherits Rectangle {
     changed popup-open => {
         if !root.popup-open {
             root.expanded = false;
-            root.closing = false;
             root.dismiss-branch();
         }
     }
@@ -602,16 +593,10 @@ export component ComboBox inherits Rectangle {
         if root.current-index >= root.model.length {
             root.current-index = root.model.length - 1;
         }
-        if root.model.length == 0 && menu.is-open { menu.close(); }
+        if root.model.length == 0 { root.close-menu(); }
     }
-    changed motion => { if !root.motion && root.closing && menu.is-open { menu.close(); } }
-    changed enabled => { if !root.enabled && menu.is-open { menu.close(); } }
-    changed surface-visible => { if !root.surface-visible && menu.is-open { menu.close(); } }
-    Timer {
-        interval: root.close-duration;
-        running: root.closing && menu.is-open;
-        triggered => { root.closing = false; menu.close(); }
-    }
+    changed enabled => { if !root.enabled { root.close-menu(); } }
+    changed surface-visible => { if !root.surface-visible { root.close-menu(); } }
 
     // The popup selects on Up/Down, matching the prior Fluent control.
     keys := FocusScope {
@@ -706,8 +691,7 @@ export component ComboBox inherits Rectangle {
                     return accept;
                 }
                 if event.text == Key.Return || event.text == Key.Space {
-                    if root.closing { root.open-menu(); }
-                    else if root.submenu-open {
+                    if root.submenu-open {
                         root.select(root.branch-index + root.child-index);
                         root.close-menu();
                     } else if root.cascading { root.choose-primary(root.primary-index); }
@@ -730,7 +714,7 @@ export component ComboBox inherits Rectangle {
                     return accept;
                 }
                 if event.text == Key.Tab && root.cascading {
-                    menu.close();
+                    root.close-menu();
                     return reject;
                 }
                 return reject;
@@ -783,7 +767,6 @@ export component ComboBox inherits Rectangle {
                             branch: root.cascading && index == root.branch-index;
                             expanded: self.branch && root.submenu-open;
                             highlighted: index == scroll.selected-index;
-                            interactive: !root.closing;
                             chosen => { root.choose-primary(index); }
                             hovered => { if self.branch { root.open-branch(); } }
                             moved(x, y) => { root.track-pointer(index, x, y, primary-panel.absolute-position.x, primary-panel.absolute-position.y); }
@@ -791,7 +774,9 @@ export component ComboBox inherits Rectangle {
                     }
                 }
             }
-            if root.child-visible: Rectangle {
+            // Drop the subtree on dismissal so even its ScrollView stops
+            // handling events. The remaining popup treats this as backdrop.
+            if root.submenu-open: Rectangle {
                 x: root.submenu-opens-left ? root.child-width - self.width : root.menu-width;
                 y: 6px + root.child-top;
                 width: root.child-width * root.child-scale;
@@ -823,7 +808,6 @@ export component ComboBox inherits Rectangle {
                         if index >= root.branch-index: DropdownRow {
                             label: label;
                             highlighted: index == root.branch-index + root.child-index;
-                            interactive: root.submenu-open && !root.closing;
                             hovered => { root.cancel-grace(); root.child-index = index - root.branch-index; }
                             chosen => {
                                 root.select(index);
