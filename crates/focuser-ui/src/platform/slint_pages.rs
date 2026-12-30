@@ -1891,6 +1891,7 @@ mod tests {
                     view.window().dispatch_event(WindowEvent::KeyPressed {
                         text: slint::platform::Key::RightArrow.into(),
                     });
+                    view.window().request_redraw();
                     at += 100;
                     tick(at);
                     save_frame(

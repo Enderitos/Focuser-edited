@@ -449,10 +449,11 @@ export component ComboBox inherits Rectangle {
     }
 
     menu := PopupWindow {
+        // Reserve both panels so hover never moves the primary menu or its hit area.
         x: root.cascading ? root.primary-x - root.absolute-position.x
-            - (root.child-visible && root.submenu-opens-left ? root.child-width : 0px) : 0px;
+            - (root.submenu-opens-left ? root.child-width : 0px) : 0px;
         y: root.height + 4px;
-        width: root.menu-width + (root.child-visible ? root.child-width : 0px);
+        width: root.menu-width + (root.cascading ? root.child-width : 0px);
         height: root.cascading ? max(root.primary-height, 6px + root.child-top + root.child-height)
             : root.primary-height;
         close-policy: close-on-click-outside;
@@ -498,7 +499,7 @@ export component ComboBox inherits Rectangle {
             init => { self.focus(); }
             if root.cascading: TouchArea { clicked => { root.close-menu(); } }
             Rectangle {
-                x: root.child-visible && root.submenu-opens-left ? root.child-width : 0px;
+                x: root.submenu-opens-left ? root.child-width : 0px;
                 y: root.motion ? root.popup-progress * 6px : 6px;
                 width: root.menu-width;
                 height: root.primary-height - 6px;
