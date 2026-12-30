@@ -260,7 +260,6 @@ export component DashboardPage inherits VerticalLayout {
     private property <int> chart-replay;
     changed dashboard-range => { root.chart-replay += 1; }
     changed dashboard-chart => { root.chart-replay += 1; }
-    changed dashboard-target-index => { root.chart-replay += 1; }
     in-out property <int> dashboard-chart: 0;
     in property <int> dashboard-focus-list: -1;
     in-out property <int> dashboard-focus-preset: 0;
@@ -557,14 +556,16 @@ export component DashboardPage inherits VerticalLayout {
                                 width: min(220px, root.width * 0.33);
                                 model: root.dashboard-targets;
                                 current-index: root.dashboard-target-index;
-                                selected => { root.dashboard-target-selected(self.current-index); }
+                                selected => {
+                                    root.chart-replay += 1;
+                                    root.dashboard-target-selected(self.current-index);
+                                }
                             }
-                            Copy {
+                            MetricValue {
                                 text: root.dashboard-chart-summary;
                                 vertical-alignment: center;
-                                color: Theme.muted;
+                                tint: Theme.muted;
                                 font-size: Theme.caption-size;
-                                overflow: elide;
                             }
                         }
                         if root.dashboard-chart == 2 && root.dashboard-target-count > 0: Rectangle {

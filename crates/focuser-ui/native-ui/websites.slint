@@ -1,4 +1,3 @@
-import { RowExit } from "theme.slint";
 import { ApplicationsPage, ApplicationRow, DiscoveredApp } from "applications.slint";
 export { ApplicationRow, DiscoveredApp }
 import { Modal } from "modal.slint";
@@ -9,7 +8,7 @@ export { SettingsValues, SettingsBrowser }
 import { DashboardPage, DashboardStat, DashboardRank, ChartDay, ChartLine } from "dashboard.slint";
 export { DashboardStat, DashboardRank, ChartDay, ChartLine }
 
-import { Theme, Card, Copy, ActionButton, HoldAction, Toggle, SelectionPill, SegmentedTabs, UnderlineTabs, Confetti, EmptyState, ComboBox, BlockListPicker, LineEdit } from "theme.slint";
+import { Theme, Card, Copy, ActionButton, HoldAction, Toggle, SelectionPill, SegmentedTabs, UnderlineTabs, Confetti, EmptyState, ComboBox, BlockListPicker, LineEdit, RowExit } from "theme.slint";
 export { Theme }
 import { MindfulUnlock } from "mindful.slint";
 import { TimedProtection } from "protection.slint";
@@ -331,6 +330,7 @@ export component WebsitesWindow inherits Window {
     callback app-icons-ready();
     callback page-changed(int);
     changed page => {
+        root.cancel-row-motion();
         if (root.dashboard-section) { root.remembered-dashboard-page = root.page; }
         if (root.rules-section) { root.remembered-rules-page = root.page; }
         root.page-changed(root.page);

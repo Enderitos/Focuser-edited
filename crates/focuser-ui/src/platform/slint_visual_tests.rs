@@ -424,9 +424,10 @@ fn dropdown_safe_triangle_expires_without_leaving_a_timer() {
         assert!(view.get_submenu_open());
         hover(diagonal_x, 100.0);
         assert!(view.get_submenu_open());
+        tick(start + 1);
         tick(start + 299);
         assert!(view.get_submenu_open());
-        tick(start + 301);
+        tick(start + 305);
         assert!(!view.get_submenu_open());
         view.invoke_close_picker();
         assert!(slint::platform::duration_until_next_timer_update().is_none());

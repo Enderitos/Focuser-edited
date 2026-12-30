@@ -389,7 +389,11 @@ component DropdownRow inherits Rectangle {
     pointer := TouchArea {
         enabled: root.interactive;
         changed has-hover => { if self.has-hover { root.hovered(); } }
-        moved => { root.moved(root.absolute-position.x + self.mouse-x, root.absolute-position.y + self.mouse-y); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.move && event.touch-finger-id == 0 {
+                root.moved(root.absolute-position.x + self.mouse-x, root.absolute-position.y + self.mouse-y);
+            }
+        }
         clicked => { root.chosen(); }
     }
 }
@@ -425,8 +429,13 @@ export component ComboBox inherits Rectangle {
         easing: cubic-bezier(0.22, 1, 0.36, 1);
     }
 
-    function dismiss-branch() {
+    function cancel-grace() {
         root.grace = false;
+        grace-timer.stop();
+    }
+
+    function dismiss-branch() {
+        root.cancel-grace();
         root.anchor-valid = false;
         root.branch-open = false;
     }
@@ -435,7 +444,7 @@ export component ComboBox inherits Rectangle {
         if !root.expanded || !root.cascading { return; }
         if index == root.branch-index {
             root.open-branch();
-            root.grace = false;
+            root.cancel-grace();
             root.anchor-valid = true;
             root.anchor-pointer-x = x;
             root.anchor-pointer-y = y;
@@ -447,7 +456,10 @@ export component ComboBox inherits Rectangle {
             let upper = root.anchor-pointer-y + (top - root.anchor-pointer-y) * ratio;
             let lower = root.anchor-pointer-y + ((top + root.child-height + 16px) - root.anchor-pointer-y) * ratio;
             if root.anchor-valid && ratio > 0 && ratio <= 1 && y >= upper && y <= lower {
-                root.grace = true;
+                if !root.grace {
+                    root.grace = true;
+                    grace-timer.start();
+                }
             } else {
                 root.dismiss-branch();
                 if index >= 0 { root.primary-index = index; }
@@ -457,9 +469,9 @@ export component ComboBox inherits Rectangle {
         }
     }
 
-    Timer {
+    grace-timer := Timer {
         interval: 300ms;
-        running: root.grace && root.expanded && root.submenu-open;
+        running: false;
         triggered => { root.dismiss-branch(); }
     }
     out property <bool> submenu-open: root.branch-open && menu.is-open;
@@ -726,7 +738,13 @@ export component ComboBox inherits Rectangle {
             init => { self.focus(); }
             if root.cascading: TouchArea {
                 enabled: root.expanded;
-                moved => { root.track-pointer(-1, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, primary-panel.absolute-position.x, primary-panel.absolute-position.y); }
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.move && event.touch-finger-id == 0 {
+                        root.track-pointer(-1, self.absolute-position.x + self.mouse-x,
+                            self.absolute-position.y + self.mouse-y,
+                            primary-panel.absolute-position.x, primary-panel.absolute-position.y);
+                    }
+                }
                 clicked => { root.close-menu(); }
             }
             primary-panel := Rectangle {
@@ -806,7 +824,7 @@ export component ComboBox inherits Rectangle {
                             label: label;
                             highlighted: index == root.branch-index + root.child-index;
                             interactive: root.submenu-open && !root.closing;
-                            hovered => { root.grace = false; root.child-index = index - root.branch-index; }
+                            hovered => { root.cancel-grace(); root.child-index = index - root.branch-index; }
                             chosen => {
                                 root.select(index);
                                 root.close-menu();

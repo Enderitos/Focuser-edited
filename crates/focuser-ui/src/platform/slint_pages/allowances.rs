@@ -281,6 +281,7 @@ impl Page {
     }
 
     pub(super) fn edit_allowance(&self, view: &WebsitesWindow, id: &str, edit: Edit) {
+        let deleting = matches!(&edit, Edit::Delete);
         let result = (|| {
             let id = id.parse()?;
             let command = match edit {
@@ -310,7 +311,7 @@ impl Page {
                 }
             };
             execute(&self.state, command)?;
-            if matches!(edit, Edit::Delete) {
+            if deleting {
                 view.global::<Theme>()
                     .set_removed_row(id.to_string().into());
             }
