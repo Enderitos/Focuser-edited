@@ -367,13 +367,15 @@ impl Database {
             "INSERT INTO allowance_usage (allowance_id, usage_date, used_secs)
              SELECT id, ?1, MIN(?2, daily_limit_secs) FROM allowances
              WHERE id = ?3 AND enabled != 0 AND match_type = ?4 AND match_value = ?5
+               AND strict_mode = ?6 AND daily_limit_secs = ?7
              ON CONFLICT(allowance_id, usage_date) DO UPDATE
              SET used_secs = MIN(used_secs + ?2, (SELECT daily_limit_secs FROM allowances WHERE id = ?3))
              WHERE used_secs < (SELECT daily_limit_secs FROM allowances WHERE id = ?3)
              RETURNING used_secs",
         ).map_err(db_error)?.query_row(
             params![day.to_string(), seconds, allowance.id.to_string(),
-                allowance.target.kind_str(), allowance.target.value_str()],
+                allowance.target.kind_str(), allowance.target.value_str(),
+                allowance.strict_mode, allowance.daily_limit_secs],
             |row| row.get(0),
         ).optional().map_err(db_error)
     }
