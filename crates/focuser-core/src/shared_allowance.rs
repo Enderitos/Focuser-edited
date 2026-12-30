@@ -271,6 +271,9 @@ impl Database {
                 .ok()
                 .flatten()
                 .is_some_and(|s| s.active && s.remaining_secs > 0)
+            // Older databases can already contain an individually locked
+            // budget shadowed by a shared one. Keep the scheduled block in force.
+            && matches!(self.shared_conflicts_with_protected_allowance(list), Ok(false))
     }
 
     /// Returns whether the individual allowance is suppressed, even on inactive
@@ -432,6 +435,69 @@ mod tests {
         }
         assert_eq!(remaining(db, &l, at(12, 0)), 600);
         l
+    }
+
+    #[test]
+    fn protected_shared_allowance_reduction_keeps_occurrence_and_usage() {
+        let db = Database::open_in_memory().unwrap();
+        let mut list = list();
+        list.shared_allowance.as_mut().unwrap().minutes = 3;
+        list.protection = Some(focuser_common::types::Protection::for_duration(60));
+        db.create_block_list(&list).unwrap();
+        let now = at(10, 5);
+        db.ingest_shared_at(&tick("youtube.com", 90), now).unwrap();
+        assert_eq!(remaining(&db, &list, now), 90);
+        let protection = list.protection.clone();
+
+        list.shared_allowance.as_mut().unwrap().minutes = 1;
+        let mut forged = list.clone();
+        forged.websites.clear();
+        assert!(matches!(
+            db.update_block_list_at(&forged, now),
+            Err(FocuserError::ProtectionActive(_))
+        ));
+        db.update_block_list_at(&list, now).unwrap();
+        let current = db.get_block_list(list.id).unwrap();
+        assert_eq!(current.protection, protection);
+        assert_eq!(remaining(&db, &current, now), 0);
+        let next = now + Duration::days(7);
+        assert_eq!(remaining(&db, &current, next), 60);
+    }
+
+    #[test]
+    fn shared_allowance_cannot_shadow_a_protected_daily_allowance() {
+        use crate::db::AllowanceProtection;
+        use focuser_common::types::new_id;
+
+        let db = Database::open_in_memory().unwrap();
+        let mut list = list();
+        db.create_block_list(&list).unwrap();
+        let daily = Allowance::new(AllowanceMatch::Domain("m.youtube.com".into()), 120, true);
+        db.create_allowance(&daily).unwrap();
+        let scope = AllowanceProtection {
+            challenge_id: new_id(),
+            started_at: Utc::now(),
+            expires_at: None,
+            lock: None,
+        };
+        assert!(matches!(
+            db.protect_allowance(daily.id, &scope),
+            Err(FocuserError::AllowanceConflict(_))
+        ));
+        list.shared_allowance = None;
+        db.update_block_list(&list).unwrap();
+        db.protect_allowance(daily.id, &scope).unwrap();
+        list.shared_allowance = Some(SharedAllowanceConfig { minutes: 1 });
+        assert!(matches!(
+            db.update_block_list(&list),
+            Err(FocuserError::AllowanceConflict(_))
+        ));
+        assert!(
+            db.get_block_list(list.id)
+                .unwrap()
+                .shared_allowance
+                .is_none()
+        );
     }
 
     #[test]

@@ -38,6 +38,9 @@ pub enum FocuserError {
     #[error("Protection is active — {0}")]
     ProtectionActive(String),
 
+    #[error("{0}")]
+    AllowanceConflict(String),
+
     #[error("Invalid configuration: {0}")]
     InvalidConfig(String),
 

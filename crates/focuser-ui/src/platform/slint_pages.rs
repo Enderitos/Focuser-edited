@@ -1808,6 +1808,23 @@ mod tests {
         else {
             return;
         };
+        let website = model.iter().find(|row| !row.app).unwrap();
+        view.invoke_open_allowance_protection(website.id.clone());
+        view.invoke_save_protection(
+            1,
+            "".into(),
+            "16".into(),
+            "preview".into(),
+            false,
+            false,
+            false,
+        );
+        view.invoke_set_allowance_minutes(website.id.clone(), 7);
+        assert!(
+            model
+                .iter()
+                .any(|row| !row.app && row.protected && row.spent)
+        );
         let mut at = 0;
         for (width, height) in [(1200, 850), (760, 700)] {
             surface.set_size(PhysicalSize::new(width as u32, height as u32));
@@ -1879,6 +1896,19 @@ mod tests {
                     frame,
                 );
                 if page == navigation::ALLOWANCES {
+                    view.invoke_open_allowance_protection(website.id.clone());
+                    assert_eq!(view.get_mindful_step(), "before");
+                    view.window().request_redraw();
+                    at += 100;
+                    tick(at);
+                    save_frame(
+                        &directory,
+                        &format!("allowance-mindful-{width}.ppm"),
+                        width,
+                        height,
+                        draw(&surface, width, height),
+                    );
+                    view.invoke_cancel_pending();
                     let position = LogicalPosition::new(92.0, 370.0);
                     view.window().dispatch_event(WindowEvent::PointerPressed {
                         position,
@@ -2059,7 +2089,6 @@ mod tests {
         view.invoke_unlock_protection("secret".into());
         assert_eq!(view.get_mindful_step(), "duration");
         view.invoke_navigate_page(navigation::ALLOWANCES);
-        assert!(view.get_allowances_locked());
         assert_eq!(view.get_protection_dialog(), 0);
         view.invoke_navigate_page(navigation::BLOCK_LISTS);
         view.invoke_open_protection(id.clone());
@@ -2233,20 +2262,15 @@ mod tests {
         assert!(view.get_modal_active());
         assert_eq!(view.get_page(), navigation::ALLOWANCES);
         assert_eq!(view.get_protection_dialog(), 1);
-        view.invoke_save_protection(
-            1,
-            "".into(),
-            "16".into(),
-            "secret".into(),
-            false,
-            false,
-            false,
-        );
+        view.invoke_save_protection(0, "".into(), "16".into(), "".into(), false, false, false);
         assert!(!view.get_modal_active());
         assert!(row().protected && row().can_unlock);
         assert_eq!(row().protection_status, "Locked until unlocked");
         view.invoke_set_allowance_minutes(row().id, 60);
         assert_eq!(row().minutes, 30);
+        view.invoke_set_allowance_minutes(row().id, 15);
+        assert_eq!(row().minutes, 15);
+        assert!(row().protected);
 
         view.invoke_open_allowance_protection(row().id);
         assert_eq!(view.get_protection_dialog(), 2);
@@ -2257,6 +2281,13 @@ mod tests {
 
         view.invoke_open_allowance_protection(row().id);
         view.invoke_mindful_action("rate".into(), 5);
+        clock.set(clock.get() + std::time::Duration::from_secs(15));
+        super::super::set_mindful_window_focus(&view, false);
+        assert_eq!(view.get_mindful_seconds(), 20);
+        clock.set(clock.get() + std::time::Duration::from_secs(60));
+        view.invoke_mindful_action("tick".into(), 0);
+        assert_eq!(view.get_mindful_step(), "reflect");
+        super::super::set_mindful_window_focus(&view, true);
         clock.set(clock.get() + std::time::Duration::from_secs(20));
         view.invoke_mindful_action("tick".into(), 0);
         view.invoke_mindful_action("step-away".into(), 0);
@@ -2264,7 +2295,17 @@ mod tests {
         view.invoke_mindful_action("tick".into(), 0);
         view.invoke_mindful_action("rate".into(), 2);
         view.invoke_mindful_action("continue".into(), 0);
-        view.invoke_unlock_protection("secret".into());
+        let challenge = view.get_protection_challenge();
+        let first = challenge.chars().next().unwrap().to_string();
+        view.invoke_type_protection_challenge(first.as_str().into());
+        assert_eq!(view.get_protection_response(), first.as_str());
+        view.invoke_type_protection_challenge("☃".into());
+        assert!(view.get_protection_response().is_empty());
+        assert!(row().protected);
+        for character in challenge.chars() {
+            view.invoke_type_protection_challenge(character.to_string().into());
+        }
+        view.invoke_unlock_protection(view.get_protection_response());
         assert_eq!(view.get_mindful_step(), "confirm");
         assert!(row().protected);
         view.invoke_confirm_unlock("".into(), true);
@@ -2394,15 +2435,19 @@ mod tests {
         view.invoke_reset_allowance(site.id);
         view.invoke_confirm_pending();
         assert!(view.get_failed());
-        assert!(view.get_allowances_locked());
         assert!(shared_row(work.id).locked);
         assert!(!shared_row(other.id).locked);
-        view.invoke_set_shared_allowance(work_id.into(), 20);
+        view.invoke_set_shared_allowance(work_id.as_str().into(), 20);
         assert_eq!(shared_row(work.id).minutes, 15);
-        view.invoke_add_allowance(0, "blocked.example".into(), 30, true);
+        view.invoke_set_shared_allowance(work_id.into(), 10);
+        assert_eq!(shared_row(work.id).minutes, 10);
+        view.invoke_add_allowance(0, "sub.example.com".into(), 30, true);
+        assert!(view.get_allowance_action_error().contains("Work"));
         assert_eq!(view.get_allowance_rows().row_count(), 2);
+        view.invoke_add_allowance(0, "unrelated.example".into(), 30, true);
+        assert_eq!(view.get_allowance_rows().row_count(), 3);
         view.invoke_delete_allowance(app.id);
-        assert_eq!(view.get_allowance_rows().row_count(), 1);
+        assert_eq!(view.get_allowance_rows().row_count(), 2);
     }
 
     #[test]

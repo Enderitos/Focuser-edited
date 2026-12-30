@@ -47,6 +47,9 @@ pub enum CommandError {
     #[error("this configuration is protected and cannot be modified")]
     Protected,
 
+    #[error("{0}")]
+    AllowanceConflict(String),
+
     #[error("that password or text did not match")]
     WrongUnlockResponse,
 
@@ -83,6 +86,7 @@ impl From<focuser_common::FocuserError> for CommandError {
                 }
             }
             E::LockActive(_) | E::ProtectionActive(_) => Self::Protected,
+            E::AllowanceConflict(message) => Self::AllowanceConflict(message),
             E::InvalidPattern(m) | E::InvalidConfig(m) => Self::Validation(m),
             other => Self::Core(other),
         }
@@ -96,7 +100,7 @@ impl CommandError {
             Self::BlockListNotFound(_) => "block_list_not_found",
             Self::RuleNotFound(_) => "rule_not_found",
             Self::AllowanceNotFound(_) => "allowance_not_found",
-            Self::Protected => "protected",
+            Self::Protected | Self::AllowanceConflict(_) => "protected",
             Self::WrongUnlockResponse => "wrong_unlock_response",
             Self::Validation(_) => "validation",
             Self::Unsupported => "unsupported",
@@ -109,7 +113,7 @@ impl CommandError {
     pub fn exit_code(&self) -> i32 {
         match self {
             Self::BlockListNotFound(_) | Self::RuleNotFound(_) | Self::AllowanceNotFound(_) => 4,
-            Self::Protected => 5,
+            Self::Protected | Self::AllowanceConflict(_) => 5,
             Self::WrongUnlockResponse => 3,
             Self::Validation(_) => 2,
             Self::Unsupported => 6,

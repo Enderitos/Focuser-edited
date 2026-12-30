@@ -1,4 +1,5 @@
 mod allowance;
+mod allowance_conflicts;
 pub use allowance::AllowanceProtection;
 mod configuration;
 pub use configuration::Configuration;
@@ -81,11 +82,14 @@ impl Database {
     // ─── Block List CRUD ────────────────────────────────────
 
     pub fn create_block_list(&self, list: &BlockList) -> Result<()> {
-        let conn = self
-            .conn
-            .lock()
+        let mut conn = self.conn_lock()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| FocuserError::Database(e.to_string()))?;
-        insert_block_list(&conn, list)?;
+        allowance::ensure_no_shared_conflict(&tx, None, list)?;
+        insert_block_list(&tx, list)?;
+        tx.commit()
+            .map_err(|e| FocuserError::Database(e.to_string()))?;
         self.block_lists_changed();
         Ok(())
     }
@@ -104,7 +108,7 @@ impl Database {
             .lock()
             .map_err(|e| FocuserError::Database(e.to_string()))?;
         let tx = conn
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| FocuserError::Database(e.to_string()))?;
         let old_json: String = tx
             .query_row(
@@ -126,10 +130,21 @@ impl Database {
                     session.block_list_id == old.id && session.locked_rounds_left() > 0
                 }))
         {
-            return Err(FocuserError::ProtectionActive(
-                "shared allowance is protected".into(),
-            ));
+            let mut expected = old.clone();
+            expected.updated_at = list.updated_at;
+            expected.shared_allowance.clone_from(&list.shared_allowance);
+            let reduces_limit = old
+                .shared_allowance
+                .as_ref()
+                .zip(list.shared_allowance.as_ref())
+                .is_some_and(|(old, new)| new.minutes < old.minutes && new.validate().is_ok());
+            if !reduces_limit || serde_json::to_value(&expected)? != serde_json::to_value(list)? {
+                return Err(FocuserError::ProtectionActive(
+                    "shared allowance is protected".into(),
+                ));
+            }
         }
+        allowance::ensure_no_shared_conflict(&tx, Some(&old), list)?;
         if old.intentional_override != list.intentional_override {
             tx.execute(
                 "DELETE FROM intentional_overrides WHERE list_id = ?1",

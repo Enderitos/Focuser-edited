@@ -75,7 +75,6 @@ impl Page {
         match self.publish_allowances(view) {
             Ok(()) => view.set_allowance_load_error("".into()),
             Err(error) => {
-                view.set_allowances_locked(true);
                 self.allowances.shared_rows.set_vec(Vec::new());
                 view.set_allowance_load_error(error.to_string().into());
             }
@@ -105,19 +104,17 @@ impl Page {
             .into_iter()
             .map(|scope| (scope.id, scope))
             .collect();
-        let (locked, mut shared, shared_sites, shared_apps) = {
+        let (mut shared, shared_sites, shared_apps) = {
             let lists: Vec<(BlockList, bool)> = self
                 .state
                 .call(Request::AllowanceLists)
                 .map_err(anyhow::Error::msg)?;
-            let mut locked = false;
             let mut websites = false;
             let mut applications = false;
             let shared: Vec<_> = lists
                 .iter()
                 .map(|(list, protected)| {
                     let protected = *protected;
-                    locked |= protected;
                     if list.shared_allowance.is_some() {
                         websites |= list.websites.iter().any(|rule| rule.enabled);
                         applications |= list.applications.iter().any(|rule| rule.enabled);
@@ -138,7 +135,7 @@ impl Page {
                     )
                 })
                 .collect();
-            (locked, shared, websites, applications)
+            (shared, websites, applications)
         };
         if shared.iter().any(|(_, row)| row.minutes > 0)
             && let CommandResult::SharedAllowanceStatus(statuses) =
@@ -188,7 +185,14 @@ impl Page {
             shared.into_iter().map(|(_, row)| row).collect(),
             |a, b| a.id == b.id,
         );
-        view.set_allowances_locked(locked);
+        view.set_allowance_protected_edit_limit(
+            self.allowances
+                .all_rows
+                .borrow()
+                .iter()
+                .find(|row| row.protected && row.id == view.get_allowance_edit_id())
+                .map_or(0, |row| row.minutes),
+        );
         view.set_allowance_website_warning(website_warning);
         view.set_allowance_app_warning(app_warning);
         Ok(())
@@ -260,9 +264,9 @@ impl Page {
             view.set_allowance_edit_id(row.id.clone());
             view.set_allowance_minutes(row.minutes);
             view.set_allowance_focused(row.focused);
-            view.set_allowance_edit_protected(row.protected);
+            view.set_allowance_protected_edit_limit(if row.protected { row.minutes } else { 0 });
         } else {
-            view.set_allowance_edit_protected(false);
+            view.set_allowance_protected_edit_limit(0);
         }
     }
 
@@ -380,7 +384,7 @@ fn daily_row(row: &AllowanceStatus, scope: Option<&AllowanceProtectionStatus>) -
             } => 5,
         },
         tint: tile_tint(target),
-        minutes: (limit.saturating_add(30) / 60) as i32,
+        minutes: limit.div_ceil(60) as i32,
         focused: allowance.strict_mode,
         enabled: allowance.enabled,
         spent: row.exhausted,

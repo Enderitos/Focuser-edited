@@ -6,7 +6,10 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 
-use super::Database;
+use super::{
+    Database,
+    allowance_conflicts::{domains_may_overlap, list_may_overlap, targets_may_overlap},
+};
 
 /// Stored with the allowance, outside its browser-facing representation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,12 +31,21 @@ pub(super) struct AppAllowanceSnapshot {
     day: NaiveDate,
     revision: (i64, u64),
     rows: Arc<[AllowanceStatus]>,
+    conflict_expires_at: Option<DateTime<Utc>>,
 }
 
 impl Database {
     pub fn create_allowance(&self, a: &Allowance) -> Result<()> {
-        let conn = self.conn_lock()?;
-        insert_allowance(&conn, a)
+        let mut conn = self.conn_lock()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        if a.enabled {
+            ensure_no_list_conflict(&tx, &a.target)?;
+            ensure_no_budget_conflict(&tx, a, false)?;
+        }
+        insert_allowance(&tx, a)?;
+        tx.commit().map_err(db_error)
     }
 
     pub fn update_allowance(&self, a: &Allowance) -> Result<()> {
@@ -41,7 +53,24 @@ impl Database {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
-        ensure_unprotected(&tx, a.id)?;
+        let old = read_allowance(&tx, a.id)?
+            .ok_or_else(|| FocuserError::Database(format!("allowance {} not found", a.id)))?;
+        let same_policy = a.target == old.target
+            && a.strict_mode == old.strict_mode
+            && a.enabled == old.enabled
+            && a.created_at == old.created_at;
+        let reduction = same_policy && a.daily_limit_secs < old.daily_limit_secs;
+        if read_protection(&tx, a.id)?.is_some_and(|scope| scope.is_active()) {
+            if !reduction || a.validate().is_err() {
+                return Err(protected());
+            }
+        } else if a.enabled
+            && !reduction
+            && (!same_policy || a.daily_limit_secs > old.daily_limit_secs)
+        {
+            ensure_no_list_conflict(&tx, &a.target)?;
+            ensure_no_budget_conflict(&tx, a, false)?;
+        }
         let rows = tx
             .execute(
                 "UPDATE allowances SET
@@ -125,6 +154,20 @@ impl Database {
         {
             return Err(protected());
         }
+        if let Some(allowance) = read_allowance(&tx, id)?.filter(|a| a.enabled) {
+            ensure_no_budget_conflict(&tx, &allowance, true)?;
+            if let Some(list) = super::configuration::read_lists(&tx)?
+                .into_iter()
+                .find(|list| {
+                    list.shared_allowance.is_some() && list_may_overlap(list, &allowance.target)
+                })
+            {
+                return Err(FocuserError::AllowanceConflict(format!(
+                    "The shared allowance for “{}” could overlap this target. Turn it off before locking this allowance.",
+                    list.name
+                )));
+            }
+        }
         let updated = tx
             .execute(
                 "UPDATE allowances SET protection = ?1 WHERE id = ?2 AND enabled != 0",
@@ -171,21 +214,64 @@ impl Database {
 
     /// Read both sides of the daily limit in one statement. Another process
     /// may spend or reset a budget without updating this process's tracker.
-    pub(crate) fn domain_budgets(&self, day: chrono::NaiveDate) -> Result<Vec<(String, bool)>> {
+    pub(crate) fn domain_budgets(&self, day: NaiveDate) -> Result<Vec<(String, bool)>> {
         let conn = self.conn_lock()?;
         let mut stmt = conn
             .prepare_cached(
-                "SELECT a.match_value, COALESCE(u.used_secs, 0) >= a.daily_limit_secs
+                "SELECT a.match_value, COALESCE(u.used_secs, 0) >= a.daily_limit_secs,
+                        a.protection
                  FROM allowances a LEFT JOIN allowance_usage u
                    ON u.allowance_id = a.id AND u.usage_date = ?1
                  WHERE a.enabled != 0 AND a.match_type = 'domain'
                  ORDER BY a.created_at",
             )
             .map_err(db_error)?;
-        stmt.query_map([day.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(db_error)?
-            .collect::<rusqlite::Result<_>>()
-            .map_err(db_error)
+        let rows = stmt
+            .query_map([day.to_string()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, bool>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .map_err(db_error)?;
+        let mut budgets = Vec::new();
+        let mut conflicts = Vec::new();
+        for row in rows {
+            let (domain, spent, raw) = row.map_err(db_error)?;
+            let active = raw
+                .map(|scope| serde_json::from_str::<AllowanceProtection>(&scope))
+                .transpose()?
+                .is_some_and(|scope| scope.is_active());
+            if active {
+                conflicts.push(budgets.len());
+            }
+            budgets.push((domain, spent));
+        }
+        // Legacy data can have overlaps predating the write guards. Withhold
+        // competing exemptions even from clients that only read flat rules.
+        conflicts.retain(|&i| {
+            budgets
+                .iter()
+                .enumerate()
+                .any(|(j, (domain, _))| i != j && domains_may_overlap(&budgets[i].0, domain))
+        });
+        if conflicts.is_empty() {
+            return Ok(budgets);
+        }
+        let mut enforce = Vec::with_capacity(budgets.len());
+        for (i, (domain, spent)) in budgets.iter().enumerate() {
+            let conflict = conflicts.contains(&i);
+            if conflict || *spent {
+                enforce.push((domain.clone(), true));
+            } else if !conflicts
+                .iter()
+                .any(|&j| domains_may_overlap(domain, &budgets[j].0))
+            {
+                enforce.push((domain.clone(), false));
+            }
+        }
+        Ok(enforce)
     }
 
     pub fn list_allowances(&self) -> Result<Vec<Allowance>> {
@@ -208,16 +294,7 @@ impl Database {
 
     pub fn get_allowance(&self, id: EntityId) -> Result<Option<Allowance>> {
         let conn = self.conn_lock()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, match_type, match_value, daily_limit_secs,
-                        strict_mode, enabled, created_at
-                 FROM allowances WHERE id = ?1",
-            )
-            .map_err(|e| FocuserError::Database(e.to_string()))?;
-        stmt.query_row(params![id.to_string()], row_to_allowance)
-            .optional()
-            .map_err(|e| FocuserError::Database(e.to_string()))
+        read_allowance(&conn, id)
     }
 
     /// Increment today's used_secs for an allowance. Upserts the row if needed.
@@ -282,6 +359,10 @@ impl Database {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
         ensure_unprotected(&tx, id)?;
+        if let Some(allowance) = read_allowance(&tx, id)?.filter(|a| a.enabled) {
+            ensure_no_list_conflict(&tx, &allowance.target)?;
+            ensure_no_budget_conflict(&tx, &allowance, false)?;
+        }
         let today = focuser_common::blocking_time::local_now()
             .date_naive()
             .to_string();
@@ -318,14 +399,43 @@ impl Database {
         if let Some(cached) = snapshot.as_ref()
             && cached.day == day
             && cached.revision == revision
+            && cached
+                .conflict_expires_at
+                .is_none_or(|end| focuser_common::blocking_time::utc_now() < end)
         {
             return Ok(cached.rows.clone());
         }
-        let rows: Arc<[AllowanceStatus]> = Self::allowance_statuses_on(&conn, day, true)?.into();
+        let mut rows = Self::allowance_statuses_on(&conn, day, true)?;
+        let mut conflict_expires_at = None;
+        if rows.len() > 1 {
+            for (id, scope) in read_protections(&conn)? {
+                if !scope.is_active() {
+                    continue;
+                }
+                let Some(index) = rows.iter().position(|row| row.allowance.id == id) else {
+                    continue;
+                };
+                if rows.iter().enumerate().any(|(other, row)| {
+                    index != other
+                        && targets_may_overlap(&rows[index].allowance.target, &row.allowance.target)
+                }) {
+                    rows[index].exhausted = true;
+                    rows[index].remaining_secs = 0;
+                    if let Some(end) = scope.expires_at {
+                        conflict_expires_at = Some(
+                            conflict_expires_at
+                                .map_or(end, |current: DateTime<Utc>| current.min(end)),
+                        );
+                    }
+                }
+            }
+        }
+        let rows: Arc<[AllowanceStatus]> = rows.into();
         *snapshot = Some(AppAllowanceSnapshot {
             day,
             revision,
             rows: rows.clone(),
+            conflict_expires_at,
         });
         Ok(rows)
     }
@@ -437,6 +547,130 @@ impl Database {
             .collect();
         Ok(rows)
     }
+}
+
+fn read_allowance(conn: &Connection, id: EntityId) -> Result<Option<Allowance>> {
+    conn.prepare_cached(
+        "SELECT id, match_type, match_value, daily_limit_secs,
+                strict_mode, enabled, created_at FROM allowances WHERE id = ?1",
+    )
+    .map_err(db_error)?
+    .query_row([id.to_string()], row_to_allowance)
+    .optional()
+    .map_err(db_error)
+}
+
+fn ensure_no_list_conflict(conn: &Connection, target: &AllowanceMatch) -> Result<()> {
+    let focus =
+        super::pomodoro::active_session(conn)?.filter(|session| session.locked_rounds_left() > 0);
+    for list in super::configuration::read_lists(conn)? {
+        // The native app engine gives effective protection precedence. A
+        // locked focus session can still move between work and break phases.
+        // Check intersections without relying on the current phase, browser
+        // connection, exception set, or scoped vs. flat browser projection.
+        if (list.is_modification_protected()
+            || list.has_active_protection()
+            || focus
+                .as_ref()
+                .is_some_and(|session| session.block_list_id == list.id))
+            && list_may_overlap(&list, target)
+        {
+            return Err(FocuserError::AllowanceConflict(format!(
+                "This allowance could overlap rules in the protected block list “{}”.",
+                list.name
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn ensure_no_shared_conflict(
+    conn: &Connection,
+    old: Option<&focuser_common::types::BlockList>,
+    list: &focuser_common::types::BlockList,
+) -> Result<()> {
+    if !list.enabled || list.shared_allowance.is_none() {
+        return Ok(());
+    }
+    // A pre-existing overlap must not prevent editing or unlocking its list.
+    let existing = old.filter(|old| old.enabled && old.shared_allowance.is_some());
+    if let Some(target) = protected_shared_overlap(conn, list, existing)? {
+        return Err(FocuserError::AllowanceConflict(format!(
+            "This shared allowance could overlap the protected allowance for “{}”.",
+            target.display()
+        )));
+    }
+    Ok(())
+}
+
+fn protected_shared_overlap(
+    conn: &Connection,
+    list: &focuser_common::types::BlockList,
+    existing: Option<&focuser_common::types::BlockList>,
+) -> Result<Option<AllowanceMatch>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, match_type, match_value, daily_limit_secs, strict_mode, enabled, created_at,
+                protection FROM allowances WHERE enabled != 0 AND protection IS NOT NULL",
+    ).map_err(db_error)?;
+    let mut rows = stmt.query([]).map_err(db_error)?;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        let raw: String = row.get(7).map_err(db_error)?;
+        if serde_json::from_str::<AllowanceProtection>(&raw)?.is_active() {
+            let target = row_to_allowance(row).map_err(db_error)?.target;
+            if list_may_overlap(list, &target)
+                && existing.is_none_or(|old| !list_may_overlap(old, &target))
+            {
+                return Ok(Some(target));
+            }
+        }
+    }
+    Ok(None)
+}
+
+impl Database {
+    pub(crate) fn shared_conflicts_with_protected_allowance(
+        &self,
+        list: &focuser_common::types::BlockList,
+    ) -> Result<bool> {
+        let conn = self.conn_lock()?;
+        Ok(protected_shared_overlap(&conn, list, None)?.is_some())
+    }
+}
+
+fn ensure_no_budget_conflict(
+    conn: &Connection,
+    candidate: &Allowance,
+    locking: bool,
+) -> Result<()> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, match_type, match_value, daily_limit_secs, strict_mode, enabled, created_at,
+                protection
+         FROM allowances WHERE id != ?1 AND enabled != 0 AND (?2 OR protection IS NOT NULL)",
+    ).map_err(db_error)?;
+    let mut rows = stmt
+        .query(params![candidate.id.to_string(), locking])
+        .map_err(db_error)?;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        if !locking {
+            let raw: String = row.get(7).map_err(db_error)?;
+            if !serde_json::from_str::<AllowanceProtection>(&raw)?.is_active() {
+                continue;
+            }
+        }
+        let other = row_to_allowance(row).map_err(db_error)?;
+        if targets_may_overlap(&candidate.target, &other.target) {
+            let message = if locking {
+                "Disable or remove the overlapping allowance before locking this one"
+            } else {
+                "This target could overlap a protected allowance"
+            };
+            return Err(FocuserError::AllowanceConflict(format!(
+                "{message} (“{}”).",
+                other.target.display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn read_protection(conn: &Connection, id: EntityId) -> Result<Option<AllowanceProtection>> {
@@ -561,4 +795,146 @@ pub(super) fn row_to_allowance(row: &rusqlite::Row<'_>) -> rusqlite::Result<Allo
         enabled: enabled != 0,
         created_at,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use focuser_common::types::new_id;
+
+    fn commitment() -> AllowanceProtection {
+        let started_at = focuser_common::blocking_time::utc_now();
+        AllowanceProtection {
+            challenge_id: new_id(),
+            started_at,
+            expires_at: Some(started_at + chrono::Duration::hours(6)),
+            lock: None,
+        }
+    }
+
+    #[test]
+    fn protected_allowance_reduction_keeps_usage_across_connections_and_days() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("focuser.db");
+        let db = Database::open(&file).unwrap();
+        for target in [
+            AllowanceMatch::Domain("example.com".into()),
+            AllowanceMatch::AppExecutable("reader.exe".into()),
+            AllowanceMatch::AppPath(r"C:\Games\game.exe".into()),
+            AllowanceMatch::AppWindowTitle("Project".into()),
+            AllowanceMatch::AppFolder {
+                path: r"C:\Games".into(),
+                include_subfolders: false,
+            },
+            AllowanceMatch::AppFolder {
+                path: r"C:\Games".into(),
+                include_subfolders: true,
+            },
+        ] {
+            let mut item = Allowance::new(target.clone(), 120, true);
+            db.create_allowance(&item).unwrap();
+            let scope = commitment();
+            db.protect_allowance(item.id, &scope).unwrap();
+            let day = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+            db.increment_allowance_usage_on(item.id, 85, day).unwrap();
+
+            let second = Database::open(&file).unwrap();
+            item.daily_limit_secs = 60;
+            second.update_allowance(&item).unwrap();
+            assert_eq!(db.get_allowance_used_on(item.id, day).unwrap(), 85);
+            assert_eq!(
+                db.get_allowance_used_on(item.id, day.succ_opt().unwrap())
+                    .unwrap(),
+                0
+            );
+            let stored = db.get_allowance(item.id).unwrap().unwrap();
+            assert!(AllowanceStatus::new(stored, 85).exhausted);
+            assert_eq!(
+                db.allowance_protection(item.id).unwrap(),
+                Some(scope.clone())
+            );
+            assert!(matches!(
+                second.delete_allowance(item.id),
+                Err(FocuserError::ProtectionActive(_))
+            ));
+            assert!(matches!(
+                second.reset_allowance_usage_today(item.id),
+                Err(FocuserError::ProtectionActive(_))
+            ));
+            assert!(matches!(
+                second.create_allowance(&Allowance::new(target, 600, false)),
+                Err(FocuserError::AllowanceConflict(_))
+            ));
+            db.unlock_allowance(item.id, &scope).unwrap();
+            db.delete_allowance(item.id).unwrap();
+        }
+    }
+
+    #[test]
+    fn legacy_allowance_overlaps_fail_closed_in_enforcement() {
+        let db = Database::open_in_memory().unwrap();
+        let domain = Allowance::new(AllowanceMatch::Domain("sub.example.com".into()), 120, false);
+        let parent = Allowance::new(AllowanceMatch::Domain("example.com".into()), 600, false);
+        let title = Allowance::new(AllowanceMatch::AppWindowTitle("Project".into()), 120, false);
+        let app = Allowance::new(AllowanceMatch::AppExecutable("reader.exe".into()), 60, true);
+        for allowance in [&domain, &parent, &title, &app] {
+            db.create_allowance(allowance).unwrap();
+        }
+        let scope = commitment();
+        // Versions before the overlap guard could persist these combinations.
+        {
+            let conn = db.conn_lock().unwrap();
+            for id in [domain.id, title.id] {
+                conn.execute(
+                    "UPDATE allowances SET protection = ?1 WHERE id = ?2",
+                    params![serde_json::to_string(&scope).unwrap(), id.to_string()],
+                )
+                .unwrap();
+            }
+        }
+        let day = focuser_common::blocking_time::local_now().date_naive();
+        assert_eq!(
+            db.domain_budgets(day).unwrap(),
+            [("sub.example.com".into(), true)]
+        );
+        let apps = db.app_allowance_statuses_on(day).unwrap();
+        assert!(
+            apps.iter()
+                .find(|row| row.allowance.id == title.id)
+                .unwrap()
+                .exhausted
+        );
+        assert_eq!(db.get_allowance_used_today(title.id).unwrap(), 0);
+
+        db.delete_allowance(parent.id).unwrap();
+        db.delete_allowance(app.id).unwrap();
+        assert_eq!(
+            db.domain_budgets(day).unwrap(),
+            [("sub.example.com".into(), false)]
+        );
+        assert!(!db.app_allowance_statuses_on(day).unwrap()[0].exhausted);
+    }
+
+    #[test]
+    fn allowance_overlap_is_checked_on_lock_and_reenable() {
+        let db = Database::open_in_memory().unwrap();
+        let parent = Allowance::new(AllowanceMatch::Domain("example.com".into()), 120, false);
+        let mut child =
+            Allowance::new(AllowanceMatch::Domain("sub.example.com".into()), 600, false);
+        db.create_allowance(&parent).unwrap();
+        db.create_allowance(&child).unwrap();
+        assert!(matches!(
+            db.protect_allowance(parent.id, &commitment()),
+            Err(FocuserError::AllowanceConflict(_))
+        ));
+        child.enabled = false;
+        db.update_allowance(&child).unwrap();
+        db.protect_allowance(parent.id, &commitment()).unwrap();
+        child.enabled = true;
+        assert!(matches!(
+            db.update_allowance(&child),
+            Err(FocuserError::AllowanceConflict(_))
+        ));
+        assert!(!db.get_allowance(child.id).unwrap().unwrap().enabled);
+    }
 }

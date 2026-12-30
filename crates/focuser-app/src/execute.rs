@@ -492,7 +492,6 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
         }
 
         Command::ConfigureSharedAllowance { list_id, minutes } => {
-            ensure_unprotected(&engine, list_id)?;
             let config =
                 minutes.map(|minutes| focuser_common::allowance::SharedAllowanceConfig { minutes });
             if let Some(config) = &config {
@@ -501,6 +500,9 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
             let mut list = engine.db().get_block_list(list_id)?;
             if config.is_some() {
                 ensure_schedule_ends(&list)?;
+            }
+            if list.shared_allowance == config {
+                ensure_unprotected(&engine, list_id)?;
             }
             list.shared_allowance = config;
             list.updated_at = chrono::Utc::now();
@@ -890,9 +892,6 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
             daily_limit_secs,
             strict_mode,
         } => {
-            // An allowance with time left exempts its target from every list,
-            // so adding, changing or resetting one could open a locked list.
-            ensure_nothing_protected(&engine)?;
             let allowance = Allowance::new(target, daily_limit_secs, strict_mode);
             allowance.validate().map_err(CommandError::Validation)?;
 
@@ -909,7 +908,6 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
             strict_mode,
             enabled,
         } => {
-            ensure_nothing_protected(&engine)?;
             let mut allowance = engine
                 .db()
                 .get_allowance(id)?
@@ -934,7 +932,6 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
         }
 
         Command::AllowanceResetToday { id } => {
-            ensure_nothing_protected(&engine)?;
             engine.db().reset_allowance_usage_today(id)?;
             // Rebuild clears the exhausted flag, so the target unblocks at once.
             ctx.allowance_tracker.rebuild_from_db(engine.db())?;
@@ -3360,8 +3357,6 @@ mod tests {
             Command::ConfigureScheduledProtection { list_id: list.id, enabled: true, lock: Some(LockSetup::Password { password: "changed".into() }) },
             Command::RemoveBlocks,
             Command::AllowanceCreate { target: AllowanceMatch::Domain("example.com".into()), daily_limit_secs: 600, strict_mode: false },
-            Command::AllowanceUpdate { id: list.id, daily_limit_secs: 600, strict_mode: false, enabled: false },
-            Command::AllowanceResetToday { id: list.id },
             Command::DeleteAllData, Command::ResetSettings,
             Command::SetSetting { key: SETTING_CLOSE_BROWSERS.into(), value: "false".into() },
             Command::ImportConfiguration { json: r#"{"version":1,"app":"Focuser","exported_at":"2026-07-27T00:00:00Z","block_lists":[]}"#.into() },
@@ -4323,53 +4318,105 @@ mod tests {
     }
 
     #[test]
-    fn a_lock_freezes_allowances_and_unblock_everything() {
-        // The same for a lock set by hand and for one that follows the schedule.
+    fn daily_allowance_lock_checks_actual_list_targets() {
         for scheduled in [false, true] {
             let ctx = ctx();
-            let allow_youtube = || {
+            let CommandResult::Allowance(conflicting) = execute(
+                &ctx,
+                Command::AllowanceCreate {
+                    target: AllowanceMatch::Domain("youtube.com".into()),
+                    daily_limit_secs: 600,
+                    strict_mode: false,
+                },
+            )
+            .unwrap() else {
+                panic!("expected an allowance");
+            };
+            let mut list = if scheduled {
+                scheduled_list(&ctx, None)
+            } else {
+                create(&ctx, "Deep Work")
+            };
+            // Seed the same rule for the manual and scheduled protection cases.
+            {
+                let mut engine = ctx.engine.lock().unwrap();
+                list = engine.db().get_block_list(list.id).unwrap();
+                list.websites.push(WebsiteRule::domain("youtube.com"));
+                list.applications.push(AppRule::executable("steam.exe"));
+                engine.db().update_block_list(&list).unwrap();
+                engine.refresh().unwrap();
+            }
+            if !scheduled {
+                protect(&ctx, list.id).unwrap();
+            }
+
+            for command in [
+                Command::AllowanceUpdate {
+                    id: conflicting.id,
+                    daily_limit_secs: 720,
+                    strict_mode: false,
+                    enabled: true,
+                },
+                Command::AllowanceResetToday { id: conflicting.id },
+            ] {
+                let error = execute(&ctx, command).unwrap_err();
+                assert_eq!(error.code(), "protected");
+                assert!(error.to_string().contains(&list.name));
+            }
+            execute(
+                &ctx,
+                Command::AllowanceUpdate {
+                    id: conflicting.id,
+                    daily_limit_secs: 300,
+                    strict_mode: false,
+                    enabled: true,
+                },
+            )
+            .unwrap();
+
+            let create_budget = |target| {
                 execute(
                     &ctx,
                     Command::AllowanceCreate {
-                        target: AllowanceMatch::Domain("youtube.com".into()),
+                        target,
                         daily_limit_secs: 600,
                         strict_mode: false,
                     },
                 )
             };
-            // Made before the lock, so there is one to change and reset.
-            let CommandResult::Allowance(existing) = allow_youtube().unwrap() else {
-                panic!("expected the created allowance back");
-            };
-            if scheduled {
-                scheduled_list(&ctx, None);
-            } else {
-                let list = create(&ctx, "Deep Work");
-                protect(&ctx, list.id).unwrap();
+            for target in [
+                AllowanceMatch::Domain("https://www.music.youtube.com/".into()),
+                AllowanceMatch::AppExecutable("STEAM.EXE".into()),
+                AllowanceMatch::AppWindowTitle("A title any app can use".into()),
+            ] {
+                let error = create_budget(target).unwrap_err();
+                assert_eq!(error.code(), "protected");
+                assert!(error.to_string().contains(&list.name));
             }
-
-            // An allowance with time left exempts its site from every list, so
-            // making one was a way straight through a lock.
-            let loosening = [
-                allow_youtube(),
+            for target in [
+                AllowanceMatch::Domain("docs.example.net".into()),
+                AllowanceMatch::AppExecutable("reader.exe".into()),
+            ] {
+                let CommandResult::Allowance(item) = create_budget(target).unwrap() else {
+                    panic!("expected an allowance");
+                };
                 execute(
                     &ctx,
                     Command::AllowanceUpdate {
-                        id: existing.id,
-                        daily_limit_secs: 86_400,
-                        strict_mode: false,
+                        id: item.id,
+                        daily_limit_secs: 720,
+                        strict_mode: true,
                         enabled: true,
                     },
-                ),
-                execute(&ctx, Command::AllowanceResetToday { id: existing.id }),
-                execute(&ctx, Command::RemoveBlocks),
-            ];
-            for attempt in loosening {
-                assert!(matches!(attempt, Err(CommandError::Protected)));
+                )
+                .unwrap();
+                execute(&ctx, Command::AllowanceResetToday { id: item.id }).unwrap();
+                execute(&ctx, Command::AllowanceDelete { id: item.id }).unwrap();
             }
-
-            // Deleting one only takes an exemption away.
-            execute(&ctx, Command::AllowanceDelete { id: existing.id }).unwrap();
+            assert!(matches!(
+                execute(&ctx, Command::RemoveBlocks),
+                Err(CommandError::Protected)
+            ));
         }
     }
 
@@ -4500,12 +4547,26 @@ mod tests {
         assert_eq!((status.used_today_secs, status.remaining_secs), (25, 65));
         {
             let engine = ctx.engine.lock().unwrap();
-            let mut changed = *site;
+            let mut changed = (*site).clone();
             changed.target = AllowanceMatch::Domain("elsewhere.test".into());
             assert!(matches!(
                 engine.db().update_allowance(&changed),
                 Err(focuser_common::FocuserError::ProtectionActive(_))
             ));
+        }
+        execute(
+            &ctx,
+            Command::AllowanceUpdate {
+                id: site.id,
+                daily_limit_secs: 60,
+                strict_mode: true,
+                enabled: true,
+            },
+        )
+        .unwrap();
+        {
+            let engine = ctx.engine.lock().unwrap();
+            assert_eq!(engine.db().get_allowance_used_today(site.id).unwrap(), 25);
         }
         let CommandResult::AllowanceProtectionStatus(scopes) =
             execute(&ctx, Command::GetAllowanceProtectionStatus).unwrap()

@@ -326,6 +326,13 @@ impl AllowanceTracker {
 
     /// Snapshot the blocked domain set (for extension rule compilation).
     pub fn blocked_domains(&self, db: &Database) -> Vec<String> {
+        if let Ok(budgets) = db.domain_budgets(local_now().date_naive()) {
+            return budgets
+                .into_iter()
+                .filter(|(_, spent)| *spent)
+                .flat_map(|(domain, _)| hosts_entries(&domain))
+                .collect();
+        }
         let mut inner = self.inner.lock().expect("tracker mutex poisoned");
         let _ = self.sync_day(&mut inner, db, local_now().date_naive(), false);
         inner
@@ -348,39 +355,20 @@ impl AllowanceTracker {
         if is_pomodoro_work_phase(db) {
             return Vec::new();
         }
-        let mut inner = self.inner.lock().expect("tracker mutex poisoned");
-        if self
-            .sync_day(&mut inner, db, local_now().date_naive(), false)
-            .is_err()
-        {
+        let Ok(budgets) = db.domain_budgets(local_now().date_naive()) else {
             return Vec::new();
-        }
-        let blocked = inner.blocked_domains.clone();
-        drop(inner);
-
-        let mut out = Vec::new();
-        let Ok(list) = db.list_allowances() else {
-            return out;
         };
-        for a in list {
-            if !a.enabled {
-                continue;
-            }
-            if let AllowanceMatch::Domain(d) = &a.target {
-                let host = canonical_host(d);
-                // Already exhausted → not an exception, it's blocked.
-                if blocked.contains(&host) || engine.scheduled_block_on_domain(&host) {
-                    continue;
-                }
-                let Ok(used) = db.get_allowance_used_today(a.id) else {
-                    continue;
-                };
-                if used < a.daily_limit_secs {
-                    out.push(host);
-                }
-            }
-        }
-        out
+        let spent: std::collections::HashSet<_> = budgets
+            .iter()
+            .filter(|(_, spent)| *spent)
+            .map(|(domain, _)| canonical_host(domain))
+            .collect();
+        budgets
+            .into_iter()
+            .filter(|(_, exhausted)| !exhausted)
+            .map(|(domain, _)| canonical_host(&domain))
+            .filter(|host| !spent.contains(host) && !engine.scheduled_block_on_domain(host))
+            .collect()
     }
 
     /// App executables with an active, non-exhausted allowance.

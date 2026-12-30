@@ -568,11 +568,11 @@ mod tests {
             enabled: true,
             time_slots: vec![TimeSlot::new(now.weekday(), NaiveTime::MIN, NaiveTime::MIN)],
         });
-        db.create_block_list(&overlap).unwrap();
         let allowance = Allowance::new(AllowanceMatch::Domain("spent.test".into()), 10, false);
         db.create_allowance(&allowance).unwrap();
         db.increment_allowance_usage_on(allowance.id, 10, now.date_naive())
             .unwrap();
+        db.create_block_list(&overlap).unwrap();
         let mut engine = BlockEngine::new(db).unwrap();
         let OverrideReply::Verified { ticket } = respond(
             &mut engine,
