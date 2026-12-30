@@ -269,11 +269,15 @@ impl Drop for Metrics {
     fn drop(&mut self) {
         // SAFETY: The controls and paint DCs are gone before their resources.
         unsafe {
-            let _ = DeleteObject(self.font);
-            let _ = DeleteObject(self.icons);
-            let _ = DeleteObject(self.highlight);
+            let deleted = [
+                DeleteObject(self.font),
+                DeleteObject(self.icons),
+                DeleteObject(self.highlight),
+            ];
             // Commit deferred GDI deletes before the resident goes idle.
-            let _ = GdiFlush();
+            if !GdiFlush().as_bool() || deleted.iter().any(|result| !result.as_bool()) {
+                tracing::debug!("A tray flyout GDI object could not be deleted");
+            }
         }
     }
 }
@@ -969,6 +973,14 @@ mod tests {
         // Production still requires the real DWM composition function.
         let create =
             || Session::create(HWND::default(), anchor, &rows, 0xff4282ce, |_| Ok(())).unwrap();
+        use windows::Win32::System::Threading::{
+            GR_GDIOBJECTS, GetCurrentProcess, GetGuiResources,
+        };
+        // Warm up the process's GDI caches; a deleted handle can still report its type.
+        drop(create());
+        // SAFETY: This queries the current process's resource accounting.
+        let gdi_objects = || unsafe { GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) };
+        let initial_gdi_objects = gdi_objects();
         for event in [WM_CLOSE, WM_ACTIVATE] {
             let mut popup = create();
             let window = popup.window.handle;
@@ -976,9 +988,6 @@ mod tests {
             let submenu = popup.buttons[1].1;
             assert_eq!(popup.buttons.len(), 3);
             let root_width = popup.data.pages[0].width;
-            let font = popup.data.metrics.font;
-            let icons = popup.data.metrics.icons;
-            let highlight = popup.data.metrics.highlight;
             assert!(popup.handle(&MSG {
                 hwnd: submenu,
                 message: WM_KEYDOWN,
@@ -1044,11 +1053,16 @@ mod tests {
                 drop(popup);
                 assert!(!IsWindow(item).as_bool());
                 assert!(!IsWindow(window).as_bool());
-                assert_eq!(GetObjectType(font), 0);
-                assert_eq!(GetObjectType(icons), 0);
-                assert_eq!(GetObjectType(highlight), 0);
             }
         }
+        for _ in 0..16 {
+            drop(create());
+        }
+        let final_gdi_objects = gdi_objects();
+        assert!(
+            final_gdi_objects <= initial_gdi_objects + 4,
+            "GDI objects accumulated across popup sessions: {initial_gdi_objects} → {final_gdi_objects}"
+        );
         let failed = Cell::new(HWND::default());
         assert!(
             Session::create(HWND::default(), anchor, &rows, 0xff4282ce, |window| {
