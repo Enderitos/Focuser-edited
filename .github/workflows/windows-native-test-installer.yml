@@ -420,11 +420,12 @@ jobs:
             if ($pe -lt 64 -or $pe -gt $bytes.Length - 6 -or
                 [BitConverter]::ToUInt32($bytes, $pe) -ne 0x4550 -or
                 [BitConverter]::ToUInt16($bytes, $pe + 4) -ne 0x8664) { throw 'Packaged UI is not a Windows x64 PE' }
+            $utf8 = [Text.Encoding]::UTF8.GetString($bytes)
             $utf16 = [Text.Encoding]::Unicode
             $even = $utf16.GetString($bytes)
             $odd = $utf16.GetString($bytes, 1, $bytes.Length - 1)
             foreach ($label in 'Open Focuser', 'Quit') {
-              if (-not ($even.Contains($label) -or $odd.Contains($label))) { throw "Missing tray label $label" }
+              if (-not ($utf8.Contains($label) -or $even.Contains($label) -or $odd.Contains($label))) { throw "Missing tray label $label" }
             }
           }
           $digest = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
