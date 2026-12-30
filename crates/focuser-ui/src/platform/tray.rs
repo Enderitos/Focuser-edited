@@ -37,6 +37,7 @@ const OPEN: usize = 1;
 const QUIT: usize = 2;
 // One pointer-sized slot on the hidden owner. Only its GUI thread accesses it,
 // including when Win32 dispatches synchronously inside TrackPopupMenuEx.
+const POPUP_STATE: WINDOW_LONG_PTR_INDEX = WINDOW_LONG_PTR_INDEX(0);
 const POPUP_IDLE: isize = 0;
 const POPUP_QUEUED: isize = 1;
 const POPUP_OPEN: isize = 2;
@@ -346,12 +347,12 @@ unsafe extern "system" fn default_window_proc(
         // SAFETY: The notification owner and its extra slot live on this thread.
         unsafe {
             match tray_notification(wparam, lparam) {
-                Some(TRAY_MENU) if GetWindowLongPtrW(window, 0) == POPUP_IDLE => {
-                    SetWindowLongPtrW(window, 0, POPUP_QUEUED);
+                Some(TRAY_MENU) if GetWindowLongPtrW(window, POPUP_STATE) == POPUP_IDLE => {
+                    SetWindowLongPtrW(window, POPUP_STATE, POPUP_QUEUED);
                     if let Err(error) =
                         PostMessageW(window, TRAY_ACTION, WPARAM(TRAY_MENU), LPARAM(0))
                     {
-                        SetWindowLongPtrW(window, 0, POPUP_IDLE);
+                        SetWindowLongPtrW(window, POPUP_STATE, POPUP_IDLE);
                         tracing::warn!(%error, "Could not queue the Focuser tray menu");
                     }
                 }
@@ -402,10 +403,10 @@ impl OpenPopup {
     fn begin(window: HWND) -> Option<Self> {
         // SAFETY: Only the owner thread changes this window's extra slot.
         unsafe {
-            if GetWindowLongPtrW(window, 0) != POPUP_QUEUED {
+            if GetWindowLongPtrW(window, POPUP_STATE) != POPUP_QUEUED {
                 return None;
             }
-            SetWindowLongPtrW(window, 0, POPUP_OPEN);
+            SetWindowLongPtrW(window, POPUP_STATE, POPUP_OPEN);
         }
         Some(Self(window))
     }
@@ -414,7 +415,7 @@ impl OpenPopup {
 impl Drop for OpenPopup {
     fn drop(&mut self) {
         // SAFETY: The owner outlives the popup, including native modal tracking.
-        unsafe { SetWindowLongPtrW(self.0, 0, POPUP_IDLE) };
+        unsafe { SetWindowLongPtrW(self.0, POPUP_STATE, POPUP_IDLE) };
     }
 }
 

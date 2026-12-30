@@ -14,6 +14,7 @@ concurrency:
 
 env:
   CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
 
 jobs:
   focused:
@@ -38,7 +39,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $cargoArgs = @('--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'focuser-ui', '--no-default-features', '--features', 'native-slint', '--bin', 'focuser-ui')
-          cargo test @cargoArgs platform::tray:: -- --skip native_tray_dispatches_shell_and_http_events --test-threads=1
+          cargo test @cargoArgs platform::tray:: -- --skip native_tray_dispatches_shell_and_http_events --test-threads=1 --show-output
+          cargo test @cargoArgs -- platform::tray::tests::native_tray_dispatches_shell_and_http_events --exact
           cargo test @cargoArgs dashboard
           cargo test @cargoArgs platform::slint_websites::tests::
           cargo test @cargoArgs platform::slint_process::tests::repeated_opens_during_cleanup_wait_for_one_fresh_worker

@@ -6,8 +6,8 @@ use windows::{
     UI::ViewManagement::{UIColorType, UISettings},
     Win32::{
         Foundation::{
-            BOOL, COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, RPC_E_CHANGED_MODE,
-            SIZE, WPARAM,
+            BOOL, COLORREF, E_FAIL, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT,
+            RPC_E_CHANGED_MODE, SIZE, WPARAM,
         },
         Graphics::{Dwm::*, Gdi::*},
         System::{
@@ -183,9 +183,7 @@ impl Metrics {
     fn measure_pages(&self, pages: &mut [Page], work: RECT) -> Result<()> {
         let available = work.right - work.left - self.px(12);
         if available < self.px(120) {
-            return Err(Error::from_hresult(windows::core::HRESULT(
-                0x80004005_u32 as i32,
-            )));
+            return Err(Error::from_hresult(E_FAIL));
         }
         // SAFETY: Select the live menu font for measurement and restore the
         // previous font before releasing the screen DC, including on failure.
@@ -332,7 +330,8 @@ struct WindowData {
 
 impl WindowData {
     fn enqueue(&self, event: Event) {
-        if self.event.get().is_none() || event == Event::Dismiss {
+        let pending = self.event.get();
+        if pending.is_none() || (event == Event::Dismiss && pending != Some(Event::Dismiss)) {
             self.event.set(Some(event));
             // SAFETY: Wake the existing tray loop after synchronous focus loss too.
             let _ = unsafe { PostMessageW(self.owner, WM_NULL, WPARAM(0), LPARAM(0)) };
@@ -351,7 +350,12 @@ impl Drop for Window {
         // SAFETY: The window, children and local window class belong to the tray thread.
         unsafe {
             if !self.handle.0.is_null() {
-                let _ = DestroyWindow(self.handle);
+                // Unpublish the borrowed pointer even if native destruction fails.
+                SetWindowLongPtrW(self.handle, GWLP_USERDATA, 0);
+                if let Err(error) = DestroyWindow(self.handle) {
+                    let _ = ShowWindow(self.handle, SW_HIDE);
+                    tracing::warn!(%error, "Could not destroy the tray flyout HWND");
+                }
             }
             let _ = UnregisterClassW(CLASS, self.instance);
             if self.paint_initialized {
@@ -696,21 +700,26 @@ fn compose(hwnd: HWND) -> Result<()> {
                 cyBottomHeight: -1,
             },
         )?;
-        let mut applied = DWMSBT_AUTO;
+    }
+    if backdrop_type(hwnd)? != DWMSBT_TRANSIENTWINDOW {
+        return Err(Error::from_hresult(E_FAIL));
+    }
+    tracing::debug!("DWM reported DWMSBT_TRANSIENTWINDOW for the tray flyout");
+    Ok(())
+}
+
+fn backdrop_type(hwnd: HWND) -> Result<DWM_SYSTEMBACKDROP_TYPE> {
+    let mut applied = DWMSBT_AUTO;
+    // SAFETY: The HWND is live and DWM writes the documented attribute type.
+    unsafe {
         DwmGetWindowAttribute(
             hwnd,
             DWMWA_SYSTEMBACKDROP_TYPE,
             (&raw mut applied).cast(),
             size_of_val(&applied) as u32,
         )?;
-        if applied != DWMSBT_TRANSIENTWINDOW {
-            return Err(Error::from_hresult(windows::core::HRESULT(
-                0x80004005_u32 as i32,
-            )));
-        }
     }
-    tracing::debug!("DWM reported DWMSBT_TRANSIENTWINDOW for the tray flyout");
-    Ok(())
+    Ok(applied)
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -1042,9 +1051,7 @@ mod tests {
         assert!(
             Session::create(HWND::default(), anchor, &rows, 0xff4282ce, |window| {
                 failed.set(window);
-                Err(Error::from_hresult(windows::core::HRESULT(
-                    0x80004005_u32 as i32,
-                )))
+                Err(Error::from_hresult(E_FAIL))
             })
             .is_err()
         );
@@ -1073,5 +1080,26 @@ mod tests {
             ..Default::default()
         }));
         assert!(matches!(popup.update(), Some(Outcome::Escape)));
+        drop(popup);
+
+        let Some(accent) = acrylic_accent() else {
+            println!("DWM tray smoke test: Windows preferences select the native menu");
+            return;
+        };
+        let support = Cell::new(false);
+        let _popup = Session::create(HWND::default(), anchor, &rows, accent, |window| {
+            support.set(backdrop_type(window).is_ok());
+            if support.get() {
+                compose(window)?;
+                assert_eq!(backdrop_type(window)?, DWMSBT_TRANSIENTWINDOW);
+            }
+            Ok(())
+        })
+        .unwrap();
+        if support.get() {
+            println!("DWM tray smoke test: Desktop Acrylic attribute applied and read back");
+        } else {
+            println!("DWM tray smoke test: transient system backdrop attribute unavailable");
+        }
     }
 }

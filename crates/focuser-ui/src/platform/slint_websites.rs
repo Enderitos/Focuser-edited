@@ -262,6 +262,7 @@ fn show_websites(state: Arc<Backend>, page_path: Option<std::path::PathBuf>) -> 
         if let Some(view) = weak.upgrade() {
             let startup_pending = view.get_startup_pending();
             view.set_startup_pending(false);
+            view.set_dashboard_ready(false);
             tracing::info!(
                 startup_pending,
                 "Websites window received a normal close request"

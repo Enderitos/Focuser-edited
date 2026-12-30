@@ -332,6 +332,11 @@ mod tests {
             );
             assert_eq!(GetMenuItemID(overrides, 1), FIRST_GRANT as u32 + 2);
             assert_eq!(GetMenuItemID(overrides, 3), CANCEL_ALL as u32);
+            let root = multiple.0;
+            drop(multiple);
+            assert!(!IsMenu(root).as_bool());
+            assert!(!IsMenu(overrides).as_bool());
+            assert!(!IsMenu(same_host).as_bool());
         }
     }
 }
