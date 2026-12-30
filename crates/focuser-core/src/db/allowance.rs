@@ -330,6 +330,20 @@ impl Database {
         Ok(rows)
     }
 
+    /// Keep known exhausted policies enforceable during a transient read failure.
+    pub fn last_app_allowance_statuses_on(&self, day: NaiveDate) -> Arc<[AllowanceStatus]> {
+        self.app_allowances
+            .lock()
+            .ok()
+            .and_then(|snapshot| {
+                snapshot
+                    .as_ref()
+                    .filter(|cached| cached.day == day)
+                    .map(|cached| cached.rows.clone())
+            })
+            .unwrap_or_default()
+    }
+
     fn allowance_statuses_on(
         conn: &Connection,
         day: NaiveDate,

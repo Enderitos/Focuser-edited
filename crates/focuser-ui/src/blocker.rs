@@ -431,16 +431,23 @@ fn blocked_applications_with_usage<'a>(
 ) -> Vec<(u32, String, String)> {
     use focuser_core::allowance::{AllowanceTracker, seconds_in_current_day};
     let now = focuser_common::blocking_time::local_now();
-    let statuses = eng
-        .db()
-        .app_allowance_statuses_on(now.date_naive())
-        .inspect_err(|error| tracing::warn!(%error, "Could not read application allowance policy"))
-        .unwrap_or_default();
+    let (statuses, current) = match eng.db().app_allowance_statuses_on(now.date_naive()) {
+        Ok(rows) => (rows, true),
+        Err(error) => {
+            tracing::warn!(%error, "Could not read application allowance policy");
+            (
+                eng.db().last_app_allowance_statuses_on(now.date_naive()),
+                false,
+            )
+        }
+    };
     let mut budgets: Vec<_> = statuses
         .iter()
+        .filter(|status| current || status.exhausted)
         .filter_map(|status| Some((status.allowance.target.app_match()?, status.exhausted)))
         .collect();
-    let has_background = accounting.is_some()
+    let has_background = current
+        && accounting.is_some()
         && statuses
             .iter()
             .any(|status| !status.exhausted && !status.allowance.strict_mode);
