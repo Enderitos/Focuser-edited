@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  SOURCE_SHA: 93ceeeebc3a1e4d6dbcfff434a36d63286ee5893
+  SOURCE_SHA: a343481a72f64bb792a7403661484e5be77126f8
   RUST_VERSION: 1.100.1
   TARGET: x86_64-pc-windows-msvc
   CARGO_INCREMENTAL: '0'
