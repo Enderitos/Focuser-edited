@@ -185,10 +185,10 @@ impl Metrics {
         if available < self.px(120) {
             return Err(Error::from_hresult(E_FAIL));
         }
-        // SAFETY: Select the live menu font for measurement and restore the
-        // previous font before releasing the screen DC, including on failure.
+        // SAFETY: The measurement DC is private to this call. Restore its font
+        // and destroy the DC even if text measurement fails.
         unsafe {
-            let dc = GetDC(None);
+            let dc = CreateCompatibleDC(None);
             if dc.0.is_null() {
                 return Err(Error::from_win32());
             }
@@ -209,7 +209,7 @@ impl Metrics {
                 Ok(())
             });
             SelectObject(dc, previous);
-            ReleaseDC(None, dc);
+            let _ = DeleteDC(dc);
             measured
         }
     }
@@ -272,6 +272,8 @@ impl Drop for Metrics {
             let _ = DeleteObject(self.font);
             let _ = DeleteObject(self.icons);
             let _ = DeleteObject(self.highlight);
+            // Commit deferred GDI deletes before the resident goes idle.
+            let _ = GdiFlush();
         }
     }
 }
@@ -1042,8 +1044,6 @@ mod tests {
                 drop(popup);
                 assert!(!IsWindow(item).as_bool());
                 assert!(!IsWindow(window).as_bool());
-                // GDI batches DeleteObject on this thread.
-                assert!(GdiFlush().as_bool());
                 assert_eq!(GetObjectType(font), 0);
                 assert_eq!(GetObjectType(icons), 0);
                 assert_eq!(GetObjectType(highlight), 0);
