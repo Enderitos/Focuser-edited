@@ -336,7 +336,7 @@ impl Page {
             .find(|list| Some(list.id) == self.selected);
         self.schedule.sync(list, false);
         self.publish_schedule_grid(view);
-        view.set_schedule_remaining(list.map(protection::remaining).unwrap_or_default().into());
+        super::set_schedule_countdown(view, list.map(protection::remaining).unwrap_or_default());
         let Some(list) = list else { return };
         view.set_schedule_locked(
             list.is_modification_protected() || self.focus_lock == Some(list.id),

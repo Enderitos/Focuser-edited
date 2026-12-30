@@ -199,7 +199,11 @@ impl Dashboard {
                     view.set_dashboard_focus_phase(
                         if status.paused { "Paused" } else { phase }.into(),
                     );
-                    view.set_dashboard_focus_time(countdown(status.remaining_secs.into()).into());
+                    let time = countdown(status.remaining_secs.into());
+                    super::publish_countdown(&time, view.get_dashboard_focus_digits(), |digits| {
+                        view.set_dashboard_focus_digits(digits)
+                    });
+                    view.set_dashboard_focus_time(time.into());
                     view.set_dashboard_focus_detail(
                         format!(
                             "{} · Round {} of {}",
@@ -385,7 +389,7 @@ impl Dashboard {
 
 // Attach the model lazily, then keep its existing rows when the rendered
 // values are unchanged. Stable-size updates notify only the affected rows.
-fn publish_rows<T: Clone + PartialEq + 'static>(
+pub(super) fn publish_rows<T: Clone + PartialEq + 'static>(
     current: ModelRc<T>,
     set: impl FnOnce(ModelRc<T>),
     rows: Vec<T>,

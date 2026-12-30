@@ -1,3 +1,4 @@
+import { RowExit } from "theme.slint";
 import { ApplicationsPage, ApplicationRow, DiscoveredApp } from "applications.slint";
 export { ApplicationRow, DiscoveredApp }
 import { Modal } from "modal.slint";
@@ -364,7 +365,31 @@ export component WebsitesWindow inherits Window {
     in property <bool> dashboard-focus-paused;
     in property <string> dashboard-focus-phase;
     in property <string> dashboard-focus-detail;
+    private property <string> added-motion-row: Theme.added-row;
+    private property <string> exiting-motion-row: Theme.exit-title;
+    private property <bool> row-motion-enabled: Theme.motion;
+    changed row-motion-enabled => { if !root.row-motion-enabled { root.cancel-row-motion(); } }
+    function cancel-row-motion() {
+        Theme.added-row = "";
+        Theme.removed-row = "";
+        Theme.exit-title = "";
+        row-motion-timer.stop();
+    }
+    changed added-motion-row => { if root.added-motion-row != "" { root.restart-row-motion(); } }
+    changed exiting-motion-row => { if root.exiting-motion-row != "" { root.restart-row-motion(); } }
+    function restart-row-motion() {
+        if Theme.motion {
+            row-motion-timer.start();
+            row-motion-timer.restart();
+        }
+    }
+    row-motion-timer := Timer {
+        running: false;
+        interval: 200ms;
+        triggered => { root.cancel-row-motion(); }
+    }
     in property <string> dashboard-focus-time;
+    in property <[string]> dashboard-focus-digits;
     in property <float> dashboard-focus-progress;
     in property <string> dashboard-focus-error;
     in property <string> dashboard-overview-error;
@@ -461,6 +486,7 @@ export component WebsitesWindow inherits Window {
     in property <string> schedule-setup-length;
     in property <int> schedule-setup-method;
     in property <string> schedule-remaining;
+    in property <[string]> schedule-remaining-digits;
     in property <SettingsValues> settings-values;
     in property <[SettingsBrowser]> settings-browsers;
     in property <string> settings-notice;
@@ -776,6 +802,7 @@ export component WebsitesWindow inherits Window {
                 setup-length: root.schedule-setup-length;
                 setup-method: root.schedule-setup-method;
                 remaining: root.schedule-remaining;
+                remaining-digits: root.schedule-remaining-digits;
                 select-list(index) => { root.select-list(index); }
                 mode(always) => { root.schedule-mode(always); }
                 preset(index) => { root.schedule-preset(index); }
@@ -833,6 +860,7 @@ export component WebsitesWindow inherits Window {
                 dashboard-focus-phase: root.dashboard-focus-phase;
                 dashboard-focus-detail: root.dashboard-focus-detail;
                 dashboard-focus-time: root.dashboard-focus-time;
+                dashboard-focus-digits: root.dashboard-focus-digits;
                 dashboard-focus-progress: root.dashboard-focus-progress;
                 dashboard-focus-error: root.dashboard-focus-error;
                 dashboard-overview-error: root.dashboard-overview-error;
@@ -1012,10 +1040,19 @@ export component WebsitesWindow inherits Window {
                         if root.rules.length == 0: EmptyState { heading: root.empty-message; }
                         if root.rules.length > 0: ListView {
                             vertical-stretch: 1;
-                            for entry in root.rules: RuleCard {
+                            for entry in root.rules: rule-card := RuleCard {
+                                motion-id: entry.id;
                                 rule: entry;
                                 exception: root.tab == 1;
-                                remove => { root.remove-rule(entry.id, entry.title); }
+                                remove => {
+                                    let bounds = rule-card.absolute-position;
+                                    let width = rule-card.width;
+                                    let height = rule-card.height;
+                                    let id = entry.id;
+                                    let title = entry.title;
+                                    root.remove-rule(id, title);
+                                    Theme.show-row-exit(id, title, bounds.x, bounds.y, width, height);
+                                }
                                 allowance(value) => { root.open-allowance(0, value); }
                             }
                         }
@@ -1081,7 +1118,8 @@ export component WebsitesWindow inherits Window {
                             vertical-stretch: 1;
                             for entry in root.sorted-block-lists: VerticalLayout {
                                 padding-bottom: 8px;
-                                ListCard {
+                                list-card := ListCard {
+                                    motion-id: entry.id;
                                     item: entry;
                                     editing: root.rename-target == entry.id;
                                     draft <=> root.list-name;
@@ -1089,7 +1127,15 @@ export component WebsitesWindow inherits Window {
                                     rules(page, tab) => { root.open-list-rules(entry.id, page, tab); }
                                     protection => { root.open-protection(entry.id); }
                                     toggle => { root.toggle-list(entry.id); }
-                                    remove => { root.delete-list(entry.id); }
+                                    remove => {
+                                        let bounds = list-card.absolute-position;
+                                        let width = list-card.width;
+                                        let height = list-card.height;
+                                        let id = entry.id;
+                                        let title = entry.title;
+                                        root.delete-list(id);
+                                        Theme.show-row-exit(id, title, bounds.x, bounds.y, width, height);
+                                    }
                                     start-rename => {
                                         root.list-name = entry.title;
                                         root.name-notice = "";
@@ -1254,6 +1300,7 @@ export component WebsitesWindow inherits Window {
             close => { root.cancel-pending(); }
         }
     }
+    if Theme.motion && Theme.exit-title != "": RowExit {}
 }
 
 export enum OverrideStage { site, answer, duration }

@@ -13,7 +13,7 @@ mod protection;
 mod schedule;
 #[path = "slint_pages/settings.rs"]
 mod settings;
-use super::{ListRow, RuleRow, WebsitesWindow, navigation};
+use super::{ListRow, RuleRow, Theme, WebsitesWindow, navigation};
 use crate::platform::{
     slint_backend::{Backend, ListRules, ListSnapshot, ListSummary, Request, execute},
     slint_commands::{self, EXCEPTION_KINDS, Starter, WEBSITE_KINDS},
@@ -163,6 +163,7 @@ fn bind_timed(
         if let (Some(list_id), Ok(rule_id)) = (page.selected, id.parse()) {
             match execute(&page.state, Command::RemoveAppRule { list_id, rule_id }) {
                 Ok(_) => {
+                    view.global::<Theme>().set_removed_row(id.clone());
                     application_feedback(&view, Ok(()), "Rule removed.");
                     page.applications.refresh(&view, &page.state, page.selected);
                 }
@@ -355,7 +356,7 @@ fn bind_timed(
             if remaining.is_empty() {
                 page.refresh(&view);
             } else {
-                view.set_schedule_remaining(remaining.into());
+                set_schedule_countdown(&view, remaining);
             }
         } else if page.load_list_status(&view, false) {
             page.publish_list_rows();
@@ -772,8 +773,13 @@ fn bind_timed(
         } else {
             Command::CreateBlockList { name: name.into() }
         };
+        let creating = matches!(&command, Command::CreateBlockList { .. });
         match execute(&page.state, command) {
-            Ok(_) => {
+            Ok(result) => {
+                if creating && let CommandResult::BlockList(list) = result {
+                    view.global::<Theme>()
+                        .set_added_row(list.id.to_string().into());
+                }
                 page.cancel(&view);
                 feedback(&view, "Block list saved.", false);
                 page.refresh(&view);
@@ -1037,7 +1043,12 @@ impl Page {
                     return Err("This rule already exists in the selected list.".into());
                 }
                 execute(&self.state, Command::AddAppRule { list_id, rule })
-                    .map(|_| ())
+                    .map(|result| {
+                        if let CommandResult::AppRule(rule) = result {
+                            view.global::<Theme>()
+                                .set_added_row(rule.id.to_string().into());
+                        }
+                    })
                     .map_err(|error| format!("Could not add application rule: {error}"))
             });
         let saved = result.is_ok();
@@ -1134,10 +1145,34 @@ impl Page {
     }
 
     fn apply(&mut self, view: &WebsitesWindow, command: Command, message: &str) -> bool {
+        let removed = match &command {
+            Command::RemoveWebsiteRule { rule_id, .. } => Some(*rule_id),
+            Command::RemoveException { exception_id, .. } => Some(*exception_id),
+            Command::DeleteBlockList { id } => Some(*id),
+            _ => None,
+        };
+        let added_rule = matches!(
+            &command,
+            Command::AddWebsiteRule { .. } | Command::AddException { .. }
+        );
         let result = execute(&self.state, command);
         let accepted = result.is_ok();
         match result {
             Ok(result) => {
+                let theme = view.global::<Theme>();
+                if let Some(id) = removed {
+                    theme.set_removed_row(id.to_string().into());
+                }
+                if added_rule {
+                    let id = match &result {
+                        CommandResult::WebsiteRule(rule) => Some(rule.id),
+                        CommandResult::Exception(rule) => Some(rule.id),
+                        _ => None,
+                    };
+                    if let Some(id) = id {
+                        theme.set_added_row(id.to_string().into());
+                    }
+                }
                 let status = match result {
                     CommandResult::BlockList(_) => {
                         view.set_list_name("".into());
@@ -1394,6 +1429,29 @@ fn rule_kinds(exceptions: bool) -> ModelRc<slint::SharedString> {
 fn feedback(view: &WebsitesWindow, message: &str, failed: bool) {
     view.set_status(message.into());
     view.set_failed(failed);
+}
+
+fn publish_countdown(
+    text: &str,
+    current: ModelRc<slint::SharedString>,
+    set: impl FnOnce(ModelRc<slint::SharedString>),
+) {
+    dashboard::publish_rows(
+        current,
+        set,
+        text.chars().map(|ch| ch.to_string().into()).collect(),
+    );
+}
+
+fn set_schedule_countdown(view: &WebsitesWindow, text: String) {
+    let time = text
+        .strip_prefix("Editing unlocked · ")
+        .and_then(|label| label.strip_suffix(" left"))
+        .unwrap_or_default();
+    publish_countdown(time, view.get_schedule_remaining_digits(), |digits| {
+        view.set_schedule_remaining_digits(digits);
+    });
+    view.set_schedule_remaining(text.into());
 }
 
 fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {

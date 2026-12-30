@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { GlassSurface, Theme } from "theme.slint";
+import { GlassSurface, Theme, ValueMotion } from "theme.slint";
 
 // Slint embeds this popup in its Winit parent window. The popup owns keyboard
 // traversal and restores the parent's previous focus when it closes.
@@ -19,12 +19,14 @@ export component Modal inherits PopupWindow {
             }
             return reject;
         }
+        entrance := ValueMotion { appear: true; duration: 220ms; }
         Rectangle {
             background: #000a;
             TouchArea { scroll-event => { return accept; } }
             GlassSurface {
-                width: min(root.panel-width, parent.width - 32px);
+                width: min(root.panel-width, parent.width - 32px) * (1 - 0.025 * entrance.distance);
                 height: min(body.preferred-height, parent.height - 32px);
+                opacity: 1 - entrance.distance;
                 ScrollView {
                     width: parent.width;
                     height: parent.height;

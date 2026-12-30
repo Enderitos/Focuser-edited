@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Card, Copy, ActionButton, HoldAction, Toggle, SegmentedTabs, ComboBox, BlockListPicker, LineEdit } from "theme.slint";
+import { Theme, Card, Copy, ActionButton, HoldAction, Toggle, SegmentedTabs, ComboBox, BlockListPicker, LineEdit, MetricValue, AnimatedFill, CountdownText } from "theme.slint";
 
 export struct DashboardStat { label: string, value: string, hint: string }
 export struct DashboardRank { rank: string, name: string, attempts: string, time: string, share: float }
@@ -51,12 +51,11 @@ component MetricGrid inherits HorizontalLayout {
                     vertical-alignment: center;
                 }
             }
-            Copy {
+            MetricValue {
                 text: metric.value;
                 font-size: root.compact ? 23px : 29px;
                 font-weight: 650;
-                color: index == 0 ? Theme.accent-text : Theme.ink;
-                overflow: elide;
+                tint: index == 0 ? Theme.accent-text : Theme.ink;
             }
             if metric.hint != "" && (!root.compact || index == 3): Copy {
                 text: metric.hint;
@@ -68,8 +67,9 @@ component MetricGrid inherits HorizontalLayout {
                 height: 4px;
                 border-radius: 2px;
                 background: #2a2939;
-                Rectangle {
-                    width: parent.width * root.share;
+                AnimatedFill {
+                    fraction: root.share;
+                    width: parent.width * self.displayed;
                     height: parent.height;
                     x: 0px;
                     border-radius: 2px;
@@ -113,7 +113,7 @@ component FocusDial inherits VerticalLayout {
             stroke: root.tint;
             stroke-width: 5px;
         }
-        Copy {
+        MetricValue {
             width: parent.width;
             y: 19px;
             text: root.value;
@@ -139,6 +139,7 @@ component InputMinutes inherits VerticalLayout {
 
 component DailyChart inherits VerticalLayout {
     in property <int> mode;
+    in property <int> replay;
     in property <[ChartDay]> days;
     in property <[ChartLine]> lines;
     in property <[string]> axis;
@@ -176,30 +177,42 @@ component DailyChart inherits VerticalLayout {
                 y: (parent.height - 1px) * index / 4;
                 background: Theme.border;
             }
-            for line in root.lines: Path {
-                width: parent.width;
-                height: parent.height;
-                viewbox-width: 1000;
-                viewbox-height: 200;
-                commands: line.area;
-                fill: @linear-gradient(180deg, Theme.accent.with-alpha(0.47), Theme.accent.with-alpha(0.04));
-            }
-            for line in root.lines: Path {
-                width: parent.width;
-                height: parent.height;
-                viewbox-width: 1000;
-                viewbox-height: 200;
-                commands: line.commands;
-                stroke: line.tint;
-                stroke-width: 2px;
+            AnimatedFill {
+                width: plot.width * self.displayed;
+                height: plot.height;
+                x: 0px; y: 0px;
+                clip: true;
+                duration: 650ms;
+                fraction: root.lines.length > 0 ? 1 : 0;
+                replay: root.replay;
+                for line in root.lines: Path {
+                    width: plot.width;
+                    height: parent.height;
+                    viewbox-width: 1000;
+                    viewbox-height: 200;
+                    commands: line.area;
+                    fill: @linear-gradient(180deg, Theme.accent.with-alpha(0.47), Theme.accent.with-alpha(0.04));
+                }
+                for line in root.lines: Path {
+                    width: plot.width;
+                    height: parent.height;
+                    viewbox-width: 1000;
+                    viewbox-height: 200;
+                    commands: line.commands;
+                    stroke: line.tint;
+                    stroke-width: 2px;
+                }
             }
             HorizontalLayout {
                 for day[index] in root.days: Rectangle {
                     horizontal-stretch: 1;
                     min-width: 0px;
-                    if root.mode == 0 && day.height > 0: Rectangle {
+                    if root.mode == 0 && day.height > 0: AnimatedFill {
+                        fraction: day.height;
+                        stagger: index * 35ms;
+                        replay: root.replay;
                         width: min(42px, parent.width * 0.70);
-                        height: max(2px, parent.height * day.height);
+                        height: parent.height * self.displayed;
                         x: (parent.width - self.width) / 2;
                         y: parent.height - self.height;
                         border-radius: 3px;
@@ -244,6 +257,10 @@ component DailyChart inherits VerticalLayout {
 
 export component DashboardPage inherits VerticalLayout {
     in-out property <int> dashboard-range: 1;
+    private property <int> chart-replay;
+    changed dashboard-range => { root.chart-replay += 1; }
+    changed dashboard-chart => { root.chart-replay += 1; }
+    changed dashboard-target-index => { root.chart-replay += 1; }
     in-out property <int> dashboard-chart: 0;
     in property <int> dashboard-focus-list: -1;
     in-out property <int> dashboard-focus-preset: 0;
@@ -276,6 +293,7 @@ export component DashboardPage inherits VerticalLayout {
     in property <string> dashboard-focus-phase;
     in property <string> dashboard-focus-detail;
     in property <string> dashboard-focus-time;
+    in property <[string]> dashboard-focus-digits;
     in property <float> dashboard-focus-progress;
     in property <string> dashboard-focus-error;
     in property <string> dashboard-overview-error;
@@ -441,7 +459,7 @@ export component DashboardPage inherits VerticalLayout {
                         HorizontalLayout {
                             spacing: 10px;
                             VerticalLayout {
-                                Copy { text: root.dashboard-focus-time; font-size: 42px; font-weight: 650; }
+                                CountdownText { label: root.dashboard-focus-time; characters: root.dashboard-focus-digits; font-size: 42px; font-weight: 650; }
                                 Copy { text: root.dashboard-focus-detail; color: Theme.muted; overflow: elide; }
                             }
                             if root.dashboard-focus-lock: Copy { text: "Session locked"; color: Theme.warning; vertical-alignment: center; }
@@ -459,6 +477,10 @@ export component DashboardPage inherits VerticalLayout {
                             background: #2a2939;
                             Rectangle {
                                 width: parent.width * root.dashboard-focus-progress;
+                                animate width {
+                                    duration: Theme.progress-duration;
+                                    easing: ease-out;
+                                }
                                 height: parent.height;
                                 x: 0px;
                                 border-radius: 2px;
@@ -560,6 +582,7 @@ export component DashboardPage inherits VerticalLayout {
                         }
                         if root.dashboard-chart == 0 || root.dashboard-target-count > 0: DailyChart {
                             mode: root.dashboard-chart;
+                            replay: root.chart-replay;
                             days: root.dashboard-days;
                             lines: root.dashboard-lines;
                             axis: root.dashboard-axis;
@@ -605,10 +628,19 @@ export component DashboardPage inherits VerticalLayout {
                                     y: (parent.height - self.height) / 2;
                                     border-radius: 2px;
                                     background: #2b2a38;
-                                    Rectangle { width: parent.width * row.share; height: parent.height; x: 0px; border-radius: 2px; background: Theme.accent; }
+                                    AnimatedFill {
+                                        fraction: row.share;
+                                        stagger: index * 30ms;
+                                        replay: root.dashboard-range;
+                                        width: parent.width * self.displayed;
+                                        height: parent.height;
+                                        x: 0px;
+                                        border-radius: 2px;
+                                        background: Theme.accent;
+                                    }
                                 }
-                                Copy { text: row.attempts; width: 60px; horizontal-alignment: right; vertical-alignment: center; font-size: Theme.secondary-size; }
-                                Copy { text: row.time; width: 70px; horizontal-alignment: right; vertical-alignment: center; color: Theme.muted; font-size: Theme.secondary-size; }
+                                MetricValue { text: row.attempts; width: 60px; horizontal-alignment: right; vertical-alignment: center; font-size: Theme.secondary-size; }
+                                MetricValue { text: row.time; width: 70px; horizontal-alignment: right; vertical-alignment: center; tint: Theme.muted; font-size: Theme.secondary-size; }
                             }
                         }
                     }

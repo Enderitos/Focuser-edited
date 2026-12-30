@@ -1,3 +1,4 @@
+import { CountdownText } from "theme.slint";
 import { Modal } from "modal.slint";
 import { ScrollView, TextEdit } from "std-widgets.slint";
 import { ActionButton as ScheduleButton, Card, Copy, Theme, Toggle, BlockListPicker, SegmentedTabs, EmptyState } from "theme.slint";
@@ -164,6 +165,7 @@ export component SchedulePage inherits Rectangle {
     in property <string> setup-length;
     in property <int> setup-method;
     in property <string> remaining;
+    in property <[string]> remaining-digits;
     callback select-list(int);
     callback mode(bool);
     callback preset(int);
@@ -460,7 +462,12 @@ export component SchedulePage inherits Rectangle {
                     }
                     if root.remaining != "": HorizontalLayout {
                         padding: 10px;
-                        Copy { text: root.remaining; color: Theme.accent-text; vertical-alignment: center; }
+                        if root.remaining-digits.length == 0: Copy { text: root.remaining; color: Theme.accent-text; vertical-alignment: center; }
+                        if root.remaining-digits.length > 0: HorizontalLayout {
+                            Copy { text: "Editing unlocked · "; color: Theme.accent-text; vertical-alignment: center; }
+                            CountdownText { label: root.remaining; characters: root.remaining-digits; tint: Theme.accent-text; }
+                            Copy { text: " left"; color: Theme.accent-text; vertical-alignment: center; }
+                        }
                         Rectangle { horizontal-stretch: 1; }
                         ScheduleButton { label: "Relock now"; outlined: true; enabled: root.editable; clicked => { root.relock(); } }
                     }

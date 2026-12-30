@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Card, Copy, Theme, ComboBox, LineEdit, HoldAction, SegmentedTabs } from "theme.slint";
+import { Card, Copy, Theme, ComboBox, LineEdit, HoldAction, SegmentedTabs, AnimatedFill } from "theme.slint";
 import { ScheduleButton, Toggle } from "schedule.slint";
 
 export struct AllowanceRow {
@@ -28,6 +28,7 @@ export struct SharedAllowanceRow {
     has-hours: bool,
     minutes: int,
     status: string,
+    progress: float,
 }
 
 component Caption inherits Copy {
@@ -241,9 +242,10 @@ component DailyCard inherits Card {
             accessible-role: progress-indicator;
             accessible-label: "Usage for " + root.item.target;
             accessible-value: root.item.usage;
-            Rectangle {
+            AnimatedFill {
                 x: 0px;
-                width: parent.width * root.item.progress;
+                fraction: root.item.progress;
+                width: parent.width * self.displayed;
                 height: parent.height;
                 border-radius: parent.border-radius;
                 background: root.item.spent ? #fb7185 : root.item.progress > 0.75 ? Theme.warning : Theme.success;
@@ -430,7 +432,8 @@ export component AllowancesPage inherits Rectangle {
             VerticalLayout {
                 spacing: 8px;
                 alignment: start;
-                for row in root.rows: DailyCard {
+                for row in root.rows: daily-card := DailyCard {
+                    motion-id: row.id;
                     item: row;
                     unavailable: root.load-error != "";
                     protection => { root.protection(row.id); }
@@ -438,7 +441,15 @@ export component AllowancesPage inherits Rectangle {
                     toggle-enabled => { root.set-enabled(row.id, !row.enabled); }
                     toggle-focused => { root.set-focused(row.id, !row.focused); }
                     reset => { root.reset(row.id); }
-                    remove => { root.remove(row.id); }
+                    remove => {
+                        let bounds = daily-card.absolute-position;
+                        let width = daily-card.width;
+                        let height = daily-card.height;
+                        let id = row.id;
+                        let title = row.target;
+                        root.remove(id);
+                        Theme.show-row-exit(id, title, bounds.x, bounds.y, width, height);
+                    }
                 }
             }
             Copy { text: "Shared allowances"; font-weight: Theme.heading-weight; font-size: Theme.section-title-size; }
@@ -483,6 +494,22 @@ export component AllowancesPage inherits Rectangle {
                             vertical-alignment: center;
                         }
                         Caption { text: row.status; color: Theme.accent-text; vertical-alignment: center; }
+                    }
+                    if row.minutes > 0: Rectangle {
+                        height: 4px;
+                        border-radius: 2px;
+                        background: #22222e;
+                        accessible-role: progress-indicator;
+                        accessible-label: "Usage for " + row.name;
+                        accessible-value: row.status;
+                        AnimatedFill {
+                            fraction: row.progress;
+                            width: parent.width * self.displayed;
+                            height: parent.height;
+                            x: 0px;
+                            border-radius: 2px;
+                            background: row.progress >= 1 ? Theme.error : row.progress > 0.75 ? Theme.warning : Theme.success;
+                        }
                     }
                     if row.locked || !row.has-hours: Caption {
                         text: row.locked ? "Protected by this block list. You can reduce the limit."

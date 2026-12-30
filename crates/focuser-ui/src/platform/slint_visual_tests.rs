@@ -391,6 +391,49 @@ fn dropdown_cascades_with_pointer_keys_and_window_edges() {
 }
 
 #[test]
+fn dropdown_safe_triangle_expires_without_leaving_a_timer() {
+    use super::DropdownTestWindow;
+
+    let (surface, tick) = setup();
+    let view = DropdownTestWindow::new().unwrap();
+    view.set_list_index(0);
+    view.set_branch_index(1);
+    view.set_labels(slint::ModelRc::new(slint::VecModel::from(vec![
+        "Website".into(),
+        "Executable name".into(),
+        "Full executable path".into(),
+        "Window title contains".into(),
+        "Executable folder".into(),
+    ])));
+    view.global::<Theme>().set_reduced_motion(true);
+    view.show().unwrap();
+    surface.set_size(PhysicalSize::new(640, 320));
+    tick(0);
+    let hover = |x, y| {
+        view.window().dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(x, y),
+        });
+    };
+    for (start, picker_x, anchor_x, diagonal_x) in
+        [(0, 12.0, 45.0, 155.0), (400, 450.0, 590.0, 475.0)]
+    {
+        view.set_picker_x(picker_x);
+        tick(start);
+        view.invoke_open_picker();
+        hover(anchor_x, 112.0);
+        assert!(view.get_submenu_open());
+        hover(diagonal_x, 100.0);
+        assert!(view.get_submenu_open());
+        tick(start + 299);
+        assert!(view.get_submenu_open());
+        tick(start + 301);
+        assert!(!view.get_submenu_open());
+        view.invoke_close_picker();
+        assert!(slint::platform::duration_until_next_timer_update().is_none());
+    }
+}
+
+#[test]
 fn dropdown_animates_and_accepts_keys_before_opening_finishes() {
     use super::DropdownTestWindow;
     use slint::platform::Key;
@@ -433,14 +476,14 @@ fn dropdown_animates_and_accepts_keys_before_opening_finishes() {
     draw(&surface, 360, 260);
     tick(210);
     assert!(view.get_popup_progress() > fading);
-    tick(320);
+    tick(385);
     assert_eq!(view.get_popup_progress(), 1.0);
     assert!(slint::platform::duration_until_next_timer_update().is_none());
     view.window().dispatch_event(WindowEvent::KeyPressed {
         text: Key::Escape.into(),
     });
     assert!(view.get_popup_open(), "the closing popup is still drawing");
-    tick(465);
+    tick(540);
     assert!(!view.get_popup_open());
     assert!(slint::platform::duration_until_next_timer_update().is_none());
     view.invoke_open_picker();
@@ -456,10 +499,10 @@ fn dropdown_animates_and_accepts_keys_before_opening_finishes() {
         position: outside,
         button: PointerEventButton::Left,
     });
-    tick(466);
+    tick(541);
     assert!(!view.get_popup_open());
     view.set_list_index(0);
-    tick(467);
+    tick(542);
     view.global::<Theme>().set_reduced_motion(true);
     view.invoke_open_picker();
     assert_eq!(view.get_popup_progress(), 1.0);

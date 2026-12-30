@@ -5,10 +5,10 @@ use focuser_common::{
     allowance::{AllowanceMatch, AllowanceStatus},
     types::{BlockList, EntityId},
 };
-use slint::{Model, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-use super::super::{AllowanceRow, SharedAllowanceRow};
+use super::super::{AllowanceRow, SharedAllowanceRow, Theme};
 
 #[derive(Default)]
 pub(super) struct PageState {
@@ -131,6 +131,7 @@ impl Page {
                                 .as_ref()
                                 .map_or(0, |cfg| cfg.minutes as i32),
                             status: "".into(),
+                            progress: 0.0,
                         },
                     )
                 })
@@ -148,6 +149,9 @@ impl Page {
                 .collect();
             for (id, row) in &mut shared {
                 if row.minutes > 0 {
+                    row.progress = remaining.get(id).map_or(0.0, |secs| {
+                        (1.0 - *secs as f32 / (row.minutes as f32 * 60.0)).clamp(0.0, 1.0)
+                    });
                     row.status = match remaining.get(id) {
                         Some(0) => "Used up".into(),
                         Some(secs) => format!("{} min left", secs.div_ceil(60)).into(),
@@ -230,7 +234,13 @@ impl Page {
                     enabled: existing.enabled,
                 }
             };
-            execute(&self.state, command)?;
+            let result = execute(&self.state, command)?;
+            if edit.is_empty()
+                && let CommandResult::Allowance(allowance) = result
+            {
+                view.global::<Theme>()
+                    .set_added_row(allowance.id.to_string().into());
+            }
             view.set_allowance_target("".into());
             view.set_allowance_edit_id("".into());
             view.set_allowance_minutes(30);
@@ -300,6 +310,10 @@ impl Page {
                 }
             };
             execute(&self.state, command)?;
+            if matches!(edit, Edit::Delete) {
+                view.global::<Theme>()
+                    .set_removed_row(id.to_string().into());
+            }
             Ok(())
         })();
         self.finish_allowance_action(view, result);

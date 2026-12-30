@@ -8,10 +8,11 @@ use windows::Win32::{
     Foundation::{BOOL, HWND, LPARAM, LRESULT, WPARAM},
     Graphics::Dwm::DwmGetColorizationColor,
     UI::{
+        Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            SPI_GETCLIENTAREAANIMATION, SPI_SETCLIENTAREAANIMATION,
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+            SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SPI_SETCLIENTAREAANIMATION,
+            SPI_SETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
             WM_DWMCOLORIZATIONCOLORCHANGED, WM_NCDESTROY, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE,
             WM_THEMECHANGED,
         },
@@ -61,7 +62,22 @@ impl Preferences {
         }
         .is_ok()
             && animations.as_bool();
-        Self::new(accent, allowed)
+        let mut contrast = HIGHCONTRASTW {
+            cbSize: std::mem::size_of::<HIGHCONTRASTW>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: SPI_GETHIGHCONTRAST fills the initialized HIGHCONTRASTW.
+        let can_animate = unsafe {
+            SystemParametersInfoW(
+                SPI_GETHIGHCONTRAST,
+                contrast.cbSize,
+                Some((&raw mut contrast).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS::default(),
+            )
+        }
+        .is_ok()
+            && !contrast.dwFlags.contains(HCF_HIGHCONTRASTON);
+        Self::new(accent, allowed && can_animate)
     }
 
     fn apply(self, theme: &Theme<'_>) {
@@ -99,7 +115,9 @@ fn appearance_changed(message: u32, setting: WPARAM) -> bool {
         message,
         WM_DWMCOLORIZATIONCOLORCHANGED | WM_SYSCOLORCHANGE | WM_THEMECHANGED
     ) || (message == WM_SETTINGCHANGE
-        && (setting.0 == SPI_SETCLIENTAREAANIMATION.0 as usize || setting.0 == 0))
+        && (setting.0 == SPI_SETCLIENTAREAANIMATION.0 as usize
+            || setting.0 == SPI_SETHIGHCONTRAST.0 as usize
+            || setting.0 == 0))
 }
 
 struct Listener {

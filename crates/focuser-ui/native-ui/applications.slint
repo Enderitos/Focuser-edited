@@ -95,7 +95,8 @@ export component ApplicationsPage inherits Rectangle {
             vertical-stretch: root.discovered.length > 0 ? 1 : 0;
             preferred-height: min(root.rows.length, 7) * 49px;
             min-height: 48px;
-            for row in root.rows: Card {
+            for row in root.rows: app-card := Card {
+                motion-id: row.id;
                 height: 46px;
                 private property <string> icon-key: row.icon-key;
                 init => { root.request-icon(self.icon-key); }
@@ -117,7 +118,15 @@ export component ApplicationsPage inherits Rectangle {
                         hint: "Set or edit allowance for " + row.name;
                         clicked => { root.allowance(row.allowance-kind, row.target); }
                     }
-                    HoldAction { label: "Remove"; control-height: Theme.compact-control-height; completed => { root.remove(row.id); } }
+                    HoldAction { label: "Remove"; control-height: Theme.compact-control-height; completed => {
+                        let bounds = app-card.absolute-position;
+                        let width = app-card.width;
+                        let height = app-card.height;
+                        let id = row.id;
+                        let title = row.name;
+                        root.remove(id);
+                        Theme.show-row-exit(id, title, bounds.x, bounds.y, width, height);
+                    } }
                 }
             }
         }
