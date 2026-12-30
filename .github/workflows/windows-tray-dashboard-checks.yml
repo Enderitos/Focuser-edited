@@ -53,7 +53,7 @@ jobs:
           cargo test @cargoArgs dashboard
           cargo test @cargoArgs allowance
           cargo test @cargoArgs dropdown
-          cargo test @cargoArgs platform::blocker::tests::
+          cargo test @cargoArgs blocker::tests::
           cargo test @cargoArgs foreground_watcher
           cargo test --locked --target x86_64-pc-windows-msvc -p focuser-core --lib allowance
           cargo test --locked --target x86_64-pc-windows-msvc -p focuser-common --lib windows_folder
