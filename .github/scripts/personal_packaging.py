@@ -239,13 +239,40 @@ def handoff():
                    env["GITHUB_RUN_ATTEMPT"], json.loads(env["NATIVE_EVIDENCE"] or "{}"), payload)
     jobs = api(f"actions/runs/{env['GITHUB_RUN_ID']}/attempts/{env['GITHUB_RUN_ATTEMPT']}/jobs?per_page=100")["jobs"]
     verify_jobs(jobs, env["GITHUB_WORKFLOW_SHA"], env["GITHUB_RUN_ATTEMPT"], PRODUCER_STEPS)
-    with open(env["GITHUB_ENV"], "a", encoding="utf-8") as stream:
+    write_handoff(env["GITHUB_WORKFLOW_SHA"], env["GITHUB_RUN_ID"], env["GITHUB_RUN_ATTEMPT"], payload)
+
+
+def stage6e_comparison():
+    env = os.environ
+    source = "a343481a72f64bb792a7403661484e5be77126f8"
+    workflow = "e72245126e0b1fe081991389530f7642b8d8c8c1"
+    run_id, attempt = "52691887769", "1"
+    payload = {"artifact_id": "18218060007",
+               "digest": "a320891a5735acf30ffaa7bd27525564020e4176a0462109207d2876bfb9dd1b"}
+    require(env["SOURCE_SHA"] == source and env["GITHUB_RUN_ATTEMPT"] == "1",
+            "Comparison requires the reviewed source and a fresh dispatch")
+    run = api(f"actions/runs/{run_id}")
+    require(run.get("id") == int(run_id) and run.get("run_attempt") == int(attempt)
+            and run.get("head_sha") == workflow and run.get("head_branch") == "codex/focuser-1.0-packaging"
+            and run.get("path") == ".github/workflows/windows-test-build.yml"
+            and run.get("event") == "workflow_dispatch"
+            and run.get("repository", {}).get("full_name") == REPO
+            and run.get("head_repository", {}).get("full_name") == REPO
+            and run.get("status") == "completed" and run.get("conclusion") == "success",
+            "Comparison producer run identity or status mismatch")
+    jobs = api(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")["jobs"]
+    verify_jobs(jobs, workflow, attempt, PRODUCER_STEPS)
+    write_handoff(workflow, run_id, attempt, payload)
+
+
+def write_handoff(workflow, run, attempt, payload):
+    with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as stream:
         print("STRICT_PERSONAL_INVENTORY=true",
               "SOURCE_BRANCH=codex/focuser-1.0-packaging",
               "PAYLOAD_WORKFLOW=.github/workflows/windows-stage-6d-payload.yml",
-              f"PAYLOAD_WORKFLOW_SHA={env['GITHUB_WORKFLOW_SHA']}",
-              f"PREVIEW_CI={env['GITHUB_RUN_ID']}", f"PREVIEW_ATTEMPT={env['GITHUB_RUN_ATTEMPT']}",
-              f"ORDINARY_CI={env['GITHUB_RUN_ID']}", f"UNINSTALL_CI={env['GITHUB_RUN_ID']}",
+              f"PAYLOAD_WORKFLOW_SHA={workflow}",
+              f"PREVIEW_CI={run}", f"PREVIEW_ATTEMPT={attempt}",
+              f"ORDINARY_CI={run}", f"UNINSTALL_CI={run}",
               f"EXPECTED_PAYLOAD_ID={payload['artifact_id']}", f"EXPECTED_PAYLOAD_SHA256={payload['digest']}",
               sep="\n", file=stream)
 
@@ -255,6 +282,8 @@ if __name__ == "__main__":
         verify_strict(Path(sys.argv[2]))
     elif sys.argv[1] == "stage7e":
         stage7e()
+    elif sys.argv[1] == "stage6e-comparison":
+        stage6e_comparison()
     elif sys.argv[1] == "handoff":
         handoff()
     else:

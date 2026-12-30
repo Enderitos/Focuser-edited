@@ -12,6 +12,10 @@ on:
         description: Full source SHA with successful Windows validation (native installers)
         type: string
         default: 92c060d73a51c00c66bfe11401fcdffb42f0f949
+      stage6e_comparison:
+        description: Controlled Stage 6E comparison for the approved tray candidate
+        type: boolean
+        default: false
       baseline_sha:
         description: Approved baseline source SHA
         required: true
@@ -76,6 +80,7 @@ jobs:
           echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
 
   native:
+    if: ${{ !inputs.stage6e_comparison }}
     needs: personal-approval
     permissions:
       contents: read
@@ -84,6 +89,7 @@ jobs:
       source_sha: ${{ needs.personal-approval.outputs.source_sha }}
 
   payload:
+    if: ${{ !inputs.stage6e_comparison }}
     needs: personal-approval
     permissions:
       contents: read
@@ -95,6 +101,7 @@ jobs:
       source_sha: ${{ needs.personal-approval.outputs.source_sha }}
 
   personal-installer:
+    if: ${{ !inputs.stage6e_comparison }}
     needs: [personal-approval, native, payload]
     permissions:
       contents: read
@@ -107,6 +114,20 @@ jobs:
       source_sha: ${{ needs.personal-approval.outputs.source_sha }}
       native_evidence: ${{ toJSON(needs.native.outputs) }}
       payload_evidence: ${{ toJSON(needs.payload.outputs) }}
+
+  stage6e-comparison:
+    if: inputs.stage6e_comparison && github.ref_name == 'codex/focuser-1.0-packaging'
+    needs: personal-approval
+    permissions:
+      contents: read
+      actions: write
+      attestations: write
+      id-token: write
+    uses: ./.github/workflows/windows-native-test-installer.yml
+    with:
+      variant: native-slint
+      source_sha: ${{ needs.personal-approval.outputs.source_sha }}
+      stage6e_comparison: true
 
   package:
     if: github.ref_name != 'codex/focuser-1.0-packaging' && inputs.variant != 'security-comparison'

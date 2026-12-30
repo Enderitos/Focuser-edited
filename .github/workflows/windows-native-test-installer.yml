@@ -9,6 +9,9 @@ on:
       source_sha:
         type: string
         required: true
+      stage6e_comparison:
+        type: boolean
+        default: false
       native_evidence:
         type: string
         required: false
@@ -19,6 +22,7 @@ on:
 env:
   PREVIEW_BUILD: ${{ inputs.variant == 'native-slint' }}
   SOURCE_SHA: ${{ inputs.source_sha }}
+  STAGE6E_COMPARISON: ${{ inputs.stage6e_comparison }}
   PACKAGING_WORKFLOW_SHA: ${{ github.workflow_sha }}
   SOURCE_BRANCH: native-win32-website-management
 
@@ -217,7 +221,8 @@ jobs:
         run: |
           python packaging-tools/.github/scripts/personal_packaging.py strict "$env:RUNNER_TEMP/strict-personal-evidence.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python packaging-tools/.github/scripts/personal_packaging.py handoff
+          $validation = if ($env:STAGE6E_COMPARISON -eq 'true') { 'stage6e-comparison' } else { 'handoff' }
+          python packaging-tools/.github/scripts/personal_packaging.py $validation
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "STRICT_EVIDENCE_PATH=$env:RUNNER_TEMP/strict-personal-evidence.json" >> $env:GITHUB_ENV
       - name: Verify Stage 8 source changes and Windows protection
@@ -243,7 +248,7 @@ jobs:
           $preview = $env:PREVIEW_BUILD -eq 'true'
           $feature = if ($preview) { 'native-slint' } else { 'native-tray' }
           $nativeFlags = @('--locked', '--target', $target, '-p', 'focuser-ui', '--no-default-features', '--features', $feature)
-          if ($env:EXPECTED_PAYLOAD_ID) {
+          if ($env:EXPECTED_PAYLOAD_ID -and $env:STAGE6E_COMPARISON -ne 'true') {
             $deps = Get-Content -LiteralPath "$env:RUNNER_TEMP/verified-slint/native-dependencies.txt"
           } else {
             $deps = cargo tree @nativeFlags --edges normal,build --prefix none
@@ -385,6 +390,8 @@ jobs:
             feature = $feature
             preview_ci = if ($preview) { $env:PREVIEW_CI } else { $null }
             preview_attempt = $env:PREVIEW_ATTEMPT
+            payload_workflow_sha = $env:PAYLOAD_WORKFLOW_SHA
+            stage6e_comparison = $env:STAGE6E_COMPARISON -eq 'true'
             strict_runtime_evidence_sha256 = if ($env:STRICT_EVIDENCE_PATH) { (Get-FileHash -Algorithm SHA256 $env:STRICT_EVIDENCE_PATH).Hash.ToLowerInvariant() }
             strict_runtime_evidence = if ($env:STRICT_EVIDENCE_PATH) { Get-Content -Raw $env:STRICT_EVIDENCE_PATH | ConvertFrom-Json }
             slint_artifact_id = $env:SLINT_ARTIFACT_ID
@@ -475,8 +482,21 @@ jobs:
         run: |
           'Focuser 1.0.0 Windows x64 personal validation build. This is not an official release.' >> $env:GITHUB_STEP_SUMMARY
 
+      - name: Hold an identical copy of the installer from the flagged ZIP
+        if: inputs.stage6e_comparison
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Get-Item -LiteralPath native-test-output/Focuser_1.0.0_x64-setup.exe
+          $hash = (Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ceq 'f4f93c1c082ed254b4a74c8a85febe641f3faeb5ae834dd8f14a50dce8088770') {
+            'Comparison installer is byte-identical to the installer in the Firefox-blocked ZIP. Artifact held.' >> $env:GITHUB_STEP_SUMMARY
+            "HOLD_COMPARISON=true" >> $env:GITHUB_ENV
+          }
+
       # Upload the staging contents so the downloaded ZIP has files at its root.
       - id: installer
+        if: env.HOLD_COMPARISON != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ${{ github.ref_name == 'codex/focuser-1.0-packaging' && 'Focuser-1.0.0-Windows-x64-Personal-Validation' || (env.PREVIEW_BUILD == 'true' && 'Focuser-Slint-Websites-Block-Lists-x64' || 'Focuser-Native-Websites-x64') }}
@@ -485,7 +505,7 @@ jobs:
           retention-days: 1
 
       - name: Verify the uploaded personal installer ZIP
-        if: env.STRICT_PERSONAL_INVENTORY == 'true'
+        if: env.STRICT_PERSONAL_INVENTORY == 'true' && env.HOLD_COMPARISON != 'true'
         shell: pwsh
         id: verify_published
         env:
