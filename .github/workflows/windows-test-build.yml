@@ -32,11 +32,87 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
-  package:
-    if: inputs.variant != 'security-comparison'
+  personal-approval:
+    if: github.ref_name == 'codex/focuser-1.0-packaging'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read
+      attestations: read
+    outputs:
+      source_sha: ${{ steps.approval.outputs.source_sha }}
+    env:
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Validate dispatch inputs
+        env:
+          VARIANT: ${{ inputs.variant }}
+        run: |
+          test "$GITHUB_REPOSITORY" = Enderitos/Focuser-edited
+          test "$VARIANT" = native-slint
+          [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: refs/heads/codex/focuser-1.0-corrective
+          fetch-depth: 0
+          path: application
+          persist-credentials: false
+      - name: Verify reviewed source and personal strict runtime
+        id: approval
+        working-directory: application
+        env:
+          PERSONAL_STRICT_APPROVAL: ${{ vars.PERSONAL_STRICT_APPROVAL }}
+        run: |
+          git merge-base --is-ancestor "$SOURCE_SHA" HEAD
+          git checkout --detach "$SOURCE_SHA"
+          python3 ../.github/scripts/personal_packaging.py strict "$RUNNER_TEMP/strict-personal-evidence.json"
+          python3 ../.github/scripts/verify_final_source.py "$RUNNER_TEMP/strict-personal-evidence.json"
+          echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+
+  native:
+    needs: personal-approval
+    permissions:
+      contents: read
+    uses: ./.github/workflows/windows-native-tray.yml
+    with:
+      source_sha: ${{ needs.personal-approval.outputs.source_sha }}
+
+  payload:
+    needs: personal-approval
+    permissions:
+      contents: read
+      actions: read
+      attestations: write
+      id-token: write
+    uses: ./.github/workflows/windows-stage-6d-payload.yml
+    with:
+      source_sha: ${{ needs.personal-approval.outputs.source_sha }}
+
+  personal-installer:
+    needs: [personal-approval, native, payload]
+    permissions:
+      contents: read
+      actions: write
+      attestations: write
+      id-token: write
+    uses: ./.github/workflows/windows-native-test-installer.yml
+    with:
+      variant: native-slint
+      source_sha: ${{ needs.personal-approval.outputs.source_sha }}
+      native_evidence: ${{ toJSON(needs.native.outputs) }}
+      payload_evidence: ${{ toJSON(needs.payload.outputs) }}
+
+  package:
+    if: github.ref_name != 'codex/focuser-1.0-packaging' && inputs.variant != 'security-comparison'
+    permissions:
+      contents: read
+      actions: write
       id-token: write
       attestations: write
     uses: ./.github/workflows/windows-native-test-installer.yml
@@ -45,7 +121,7 @@ jobs:
       source_sha: ${{ inputs.source_sha }}
 
   compare:
-    if: inputs.variant == 'security-comparison'
+    if: github.ref_name != 'codex/focuser-1.0-packaging' && inputs.variant == 'security-comparison'
     runs-on: windows-2025
     timeout-minutes: 45
     permissions:

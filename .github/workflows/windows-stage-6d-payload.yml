@@ -1,22 +1,34 @@
 name: Stage 6D attested Slint payload
 
 on:
-  push:
-    branches: [codex/focuser-1.0-payload]
-  workflow_dispatch:
-
-concurrency:
-  group: windows-slint-preview-${{ github.event_name == 'push' && github.run_attempt == '1' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'push' && github.run_attempt == '1' }}
+  workflow_call:
+    inputs:
+      source_sha:
+        description: Exact application source commit
+        type: string
+        required: true
+    outputs:
+      artifact_id:
+        value: ${{ jobs.provenance.outputs.artifact_id }}
+      digest:
+        value: ${{ jobs.provenance.outputs.digest }}
+      source_sha:
+        value: ${{ jobs.provenance.outputs.source_sha }}
+      workflow_sha:
+        value: ${{ jobs.provenance.outputs.workflow_sha }}
+      run:
+        value: ${{ jobs.provenance.outputs.run }}
+      attempt:
+        value: ${{ jobs.provenance.outputs.attempt }}
 
 permissions:
   contents: read
 
 env:
-  SOURCE_SHA: 93ceeeebc3a1e4d6dbcfff434a36d63286ee5893
-  SOURCE_BRANCH: codex/focuser-1.0-packaging
+  SOURCE_SHA: ${{ inputs.source_sha }}
+  SOURCE_BRANCH: ${{ github.ref_name }}
   PAYLOAD_WORKFLOW: .github/workflows/windows-stage-6d-payload.yml
-  PAYLOAD_WORKFLOW_SHA: ${{ github.sha }}
+  PAYLOAD_WORKFLOW_SHA: ${{ github.workflow_sha }}
   PREVIEW_CI: ${{ github.run_id }}
   PREVIEW_ATTEMPT: ${{ github.run_attempt }}
   CARGO_INCREMENTAL: '0'
@@ -30,6 +42,12 @@ jobs:
       digest: ${{ steps.upload.outputs.artifact-digest }}
       attempt: ${{ steps.stage.outputs.attempt }}
     steps:
+      - name: Validate application source input
+        shell: pwsh
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          if ($env:SOURCE_SHA -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Expected a full application commit SHA.' }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ env.SOURCE_SHA }}
@@ -37,10 +55,17 @@ jobs:
       - name: Checkout validation tools
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.workflow_sha }}
           path: validation-tools
           sparse-checkout: .github/scripts
           persist-credentials: false
+      - name: Check scheduled Slint runtime validation and report hosted shell limits
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python validation-tools/.github/scripts/personal_packaging.py stage7e
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
         with:
           toolchain: 1.100.1
@@ -48,27 +73,20 @@ jobs:
       - name: Verify Defender is active
         shell: powershell
         run: ./.github/scripts/require_test_defender.ps1
-      # Cache dependencies only on upstream pushes. Manual validation is cache-free.
-      - name: Cache Slint preview dependencies
-        if: github.repository == 'Enderitos/Focuser-edited' && github.event_name == 'push'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: slint-${{ github.ref_name }}-windows-2025-x86_64-pc-windows-msvc-release-native-slint-messaging-cli-${{ hashFiles('Cargo.lock') }}
-          env-vars: ImageOS ImageVersion
-          cache-bin: 'false'
-          cache-workspace-crates: 'false'
       - name: Check native runtime dependencies
         shell: pwsh
         run: |
-          $deps = cargo tree --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --edges normal --prefix none
+          $deps = cargo tree --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --edges normal,build --prefix none
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($deps -match '^(tauri(?:-| )|wry |webview2|wgpu |femtovg |skia-safe )') { throw 'Unexpected browser or GPU renderer dependency' }
+          $deps | Set-Content -LiteralPath "$env:RUNNER_TEMP/native-dependencies.txt" -Encoding utf8
+          python validation-tools/.github/scripts/slint_payload.py check-dependencies "$env:RUNNER_TEMP/native-dependencies.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build release Slint UI, native messaging host and CLI
         run: python validation-tools/.github/scripts/slint_payload.py build
       - name: Stage the release binaries and manifest
         id: stage
         run: |
-          python validation-tools/.github/scripts/slint_payload.py stage "$env:RUNNER_TEMP/slint-payload"
+          python validation-tools/.github/scripts/slint_payload.py stage "$env:RUNNER_TEMP/slint-payload" "$env:RUNNER_TEMP/native-dependencies.txt"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "attempt=$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
       - name: Test the native preview and backend
@@ -117,17 +135,6 @@ jobs:
       - name: Test installer shortcuts and completion
         shell: powershell
         run: ./crates/focuser-ui/nsis/native-setup-experience.test.ps1
-      - name: Check scheduled Slint runtime validation and report hosted shell limits
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $run = gh api repos/Enderitos/Focuser-edited/actions/runs/52587668412 | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $run.head_sha -cne $env:SOURCE_SHA -or $run.conclusion -cne 'success' -or $run.run_attempt -ne 1) { throw 'Exact-source Slint CI evidence is missing.' }
-          $jobs = gh api repos/Enderitos/Focuser-edited/actions/runs/52587668412/attempts/1/jobs | ConvertFrom-Json
-          $slint = @($jobs.jobs | Where-Object { $_.name -ceq 'slint' -and $_.conclusion -ceq 'success' })
-          if ($slint.Count -ne 1 -or @($slint[0].steps | Where-Object { $_.name -ceq 'Test native Slint and backend' -and $_.conclusion -ceq 'success' }).Count -ne 1) { throw 'Exact-source Slint test is missing.' }
-          Write-Output 'Personal strict runtime was reported passed for this exact application source.'
       - name: Test payload rejection paths
         run: python -B -m unittest discover -s validation-tools/.github/scripts -v
       - name: Confirm Defender stayed active
@@ -148,6 +155,13 @@ jobs:
 
   provenance:
     needs: preview
+    outputs:
+      artifact_id: ${{ needs.preview.outputs.artifact_id }}
+      digest: ${{ needs.preview.outputs.digest }}
+      source_sha: ${{ steps.verified.outputs.source_sha }}
+      workflow_sha: ${{ steps.verified.outputs.workflow_sha }}
+      run: ${{ steps.verified.outputs.run }}
+      attempt: ${{ steps.verified.outputs.attempt }}
     runs-on: windows-2025
     timeout-minutes: 10
     permissions:
@@ -174,7 +188,7 @@ jobs:
       - name: Checkout validation tools
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.workflow_sha }}
           path: validation-tools
           sparse-checkout: .github/scripts
           persist-credentials: false
@@ -183,6 +197,15 @@ jobs:
           toolchain: 1.100.1
           targets: x86_64-pc-windows-msvc
       - name: Verify published payload through the installer download path
+        id: verified
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python validation-tools/.github/scripts/slint_payload.py fetch "$env:RUNNER_TEMP/verified-slint"
+          EXPECTED_PAYLOAD_ID: ${{ needs.preview.outputs.artifact_id }}
+          EXPECTED_PAYLOAD_SHA256: ${{ needs.preview.outputs.digest }}
+        run: |
+          python validation-tools/.github/scripts/slint_payload.py fetch "$env:RUNNER_TEMP/verified-slint"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "source_sha=$env:SOURCE_SHA" >> $env:GITHUB_OUTPUT
+          "workflow_sha=$env:PAYLOAD_WORKFLOW_SHA" >> $env:GITHUB_OUTPUT
+          "run=$env:GITHUB_RUN_ID" >> $env:GITHUB_OUTPUT
+          "attempt=$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT

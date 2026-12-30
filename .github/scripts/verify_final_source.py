@@ -1,6 +1,9 @@
 """Check the Focuser 1.0 production delta against the Stage 8 runtime source."""
 
+import json
+from pathlib import Path
 import subprocess
+import sys
 import tomllib
 
 STAGE8 = "da18d7f5996021a9590e7654faf060d7e4e38652"
@@ -24,6 +27,7 @@ REVIEWED_PATHS = {
     'crates/focuser-ui/frontend/package-lock.json',
     'crates/focuser-ui/frontend/package.json',
     'crates/focuser-ui/frontend/src/routes/settings.tsx',
+    'crates/focuser-ui/native-ui/allowances.slint',
     'crates/focuser-ui/native-ui/applications.slint',
     'crates/focuser-ui/native-ui/chevron-down.svg',
     'crates/focuser-ui/native-ui/dashboard.slint',
@@ -49,6 +53,7 @@ REVIEWED_PATHS = {
     'crates/focuser-ui/src/platform/tray.rs',
     'crates/focuser-ui/src/platform/tray/countdown.rs',
     'crates/focuser-ui/src/platform/tray/menu.rs',
+    'crates/focuser-ui/src/platform/tray/menu/acrylic.rs',
     'crates/focuser-ui/src/platform/website_settings.rs',
     'crates/focuser-ui/src/platform/website_settings/policy/tests.rs',
 }
@@ -58,14 +63,21 @@ def git(*args):
     return subprocess.check_output(["git", *args]).decode("utf-8")
 
 
-def verify():
+def verify(evidence=None):
     subprocess.run(["git", "merge-base", "--is-ancestor", STAGE8, "HEAD"], check=True)
     paths = set(git("diff", "--name-only", "--no-renames", "-z", STAGE8, "HEAD", "--",
                     "Cargo.toml", "Cargo.lock", "crates", "assets", "extension").split("\0")) - {""}
     if unexpected := paths - REVIEWED_PATHS:
         raise ValueError(f"Additional production delta from Stage 8: {sorted(unexpected)}")
-    for path, tree in PRODUCTION_TREES.items():
-        if git("rev-parse", f"HEAD:{path}").strip() != tree:
+    if evidence is None:
+        for path, tree in PRODUCTION_TREES.items():
+            if git("rev-parse", f"HEAD:{path}").strip() != tree:
+                raise ValueError(f"The {path} tree differs from the reviewed 1.0 candidate")
+    elif (evidence["source_sha"] != git("rev-parse", "HEAD").strip()
+          or evidence["source_tree"] != git("rev-parse", "HEAD^{tree}").strip()):
+        raise ValueError("Production tree differs from verified personal approval")
+    for path in ("assets", "extension"):
+        if git("rev-parse", f"HEAD:{path}").strip() != PRODUCTION_TREES[path]:
             raise ValueError(f"The {path} tree differs from the reviewed 1.0 candidate")
 
     original = tomllib.loads(git("show", f"{STAGE8}:Cargo.toml"))
@@ -89,4 +101,4 @@ def verify():
 
 
 if __name__ == "__main__":
-    verify()
+    verify(json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")) if len(sys.argv) == 2 else None)

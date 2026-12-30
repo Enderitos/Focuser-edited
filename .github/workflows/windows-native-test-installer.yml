@@ -9,6 +9,12 @@ on:
       source_sha:
         type: string
         required: true
+      native_evidence:
+        type: string
+        required: false
+      payload_evidence:
+        type: string
+        required: false
 
 env:
   PREVIEW_BUILD: ${{ inputs.variant == 'native-slint' }}
@@ -25,7 +31,7 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
-      actions: read
+      actions: write
       id-token: write
       attestations: write
     steps:
@@ -49,54 +55,11 @@ jobs:
           )
           $final = $env:GITHUB_REF -ceq 'refs/heads/codex/focuser-1.0-packaging'
           if ($final) {
-            if ($env:GITHUB_REPOSITORY -cne 'Enderitos/Focuser-edited' -or
-                $env:NATIVE_VARIANT -cne 'native-slint' -or
-                $env:SOURCE_SHA -cne '93ceeeebc3a1e4d6dbcfff434a36d63286ee5893' -or
-                $env:GITHUB_SHA -cne $env:PACKAGING_WORKFLOW_SHA) {
-              throw 'Personal 1.0 setup requires the exact upstream Slint source and workflow revision.'
+            if ($env:NATIVE_VARIANT -cne 'native-slint' -or
+                $env:GITHUB_WORKFLOW_REF -cne 'Enderitos/Focuser-edited/.github/workflows/windows-test-build.yml@refs/heads/codex/focuser-1.0-packaging') {
+              throw 'Use the personal Windows packaging dispatch.'
             }
-            $strict = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/52597226218" | ConvertFrom-Json
-            if ($LASTEXITCODE -ne 0 -or $strict.head_sha -cne '76c2fd59ad581fe234289b6938112f66fd441249' -or
-                $strict.head_branch -cne 'codex/focuser-1.0-strict-runtime' -or $strict.run_attempt -ne 1 -or
-                $strict.status -cne 'completed' -or $strict.conclusion -cne 'success') { throw 'Strict runtime workflow identity mismatch.' }
-            $strictJobs = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/52597226218/attempts/1/jobs" | ConvertFrom-Json
-            foreach ($name in 'build', 'provenance') {
-              if (@($strictJobs.jobs | Where-Object { $_.name -ceq $name -and $_.conclusion -ceq 'success' -and $_.head_sha -ceq $strict.head_sha }).Count -ne 1) { throw "Missing strict $name job." }
-            }
-            $strictArchive = Join-Path $env:RUNNER_TEMP 'strict-runtime.zip'
-            gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/18177592795/zip" > $strictArchive
-            if ($LASTEXITCODE -ne 0 -or (Get-FileHash -Algorithm SHA256 $strictArchive).Hash -ine '5eb365063a8b1af8c1980e99451b0ed31fbc185d1c3735d8131388368744e461') { throw 'Strict runtime archive digest mismatch.' }
-            $proof = gh attestation verify $strictArchive --repo $env:GITHUB_REPOSITORY --signer-workflow "$env:GITHUB_REPOSITORY/.github/workflows/windows-slint-strict-runtime.yml" --signer-digest $strict.head_sha --source-digest $strict.head_sha --source-ref refs/heads/codex/focuser-1.0-strict-runtime --deny-self-hosted-runners --predicate-type 'https://slsa.dev/provenance/v1' --format json
-            if ($LASTEXITCODE -ne 0) { throw 'Strict runtime attestation verification failed.' }
-            $verified = ConvertFrom-Json -InputObject ($proof -join [Environment]::NewLine)
-            $matches = @($verified | Where-Object {
-              $_.verificationResult.signature.certificate.runInvocationURI -ceq 'https://github.com/Enderitos/Focuser-edited/actions/runs/52597226218/attempts/1' -and
-              @($_.verificationResult.statement.subject | Where-Object { $_.name -ceq 'focuser-slint-strict-52597226218-1-18177592795.zip' -and $_.digest.sha256 -ceq '5eb365063a8b1af8c1980e99451b0ed31fbc185d1c3735d8131388368744e461' }).Count -eq 1
-            })
-            if ($matches.Count -lt 1) { throw 'Strict runtime attestation does not identify the approved run and archive.' }
-            Add-Type -AssemblyName System.IO.Compression.FileSystem
-            $zip = [IO.Compression.ZipFile]::OpenRead($strictArchive)
-            try {
-              $entries = @($zip.Entries | ForEach-Object FullName | Sort-Object)
-              if (($entries -join ',') -cne 'focuser-slint-test.exe,manifest.json') { throw 'Strict runtime archive inventory mismatch.' }
-              $stream = $zip.GetEntry('manifest.json').Open()
-              try {
-                $reader = [IO.StreamReader]::new($stream)
-                $manifest = $reader.ReadToEnd() | ConvertFrom-Json
-              } finally { $stream.Dispose() }
-              if ($manifest.source_sha -cne $env:SOURCE_SHA -or $manifest.workflow_sha -cne $strict.head_sha -or
-                  $manifest.run_id -cne '52597226218' -or $manifest.run_attempt -cne '1' -or
-                  $manifest.executable.sha256 -cne '2aadae18c4bacb7020db74cb549afd24d5c03084b3b06d8da40fd464093bbe53') { throw 'Strict runtime manifest identity mismatch.' }
-              $stream = $zip.GetEntry('focuser-slint-test.exe').Open()
-              try {
-                $hasher = [Security.Cryptography.SHA256]::Create()
-                try { $actual = [Convert]::ToHexString($hasher.ComputeHash($stream)).ToLowerInvariant() }
-                finally { $hasher.Dispose() }
-              } finally { $stream.Dispose() }
-              if ($actual -cne $manifest.executable.sha256) { throw 'Strict runtime executable digest mismatch.' }
-            } finally { $zip.Dispose() }
-            $env:SOURCE_BRANCH = 'codex/focuser-1.0-packaging'
-            "SOURCE_BRANCH=$env:SOURCE_BRANCH" >> $env:GITHUB_ENV
+            return
           }
           if ($watchdog) {
             if ($env:GITHUB_REPOSITORY -cne 'Enderitos/Focuser-edited' -or
@@ -154,13 +117,6 @@ jobs:
           $previewRunId = $null
           $trayRunId = $null
           $trayJob = 'compile'
-          if ($final) {
-            $previewRunId = 52600782809
-            $trayRunId = 52600773196
-            $traySteps += @('Verify Defender is active', 'Inspect and compile the native desktop and messaging host',
-              'Test native NSIS upgrade safety', 'Test shared Mindful Unlock protection',
-              'Test classic Win32 browser synchronization')
-          }
           if ($watchdog) {
             $trayJob = 'uninstall'
             $traySteps = @(
@@ -181,49 +137,21 @@ jobs:
               'Check scheduled Slint runtime validation and report hosted shell limits',
               'Test payload rejection paths', 'Stage the release binaries and manifest', 'Upload the validated Slint payload'
             )
-            if ($final) {
-              $env:SOURCE_BRANCH = 'codex/focuser-1.0-packaging'
-              $previewWorkflow = 'windows-stage-6d-payload.yml'
-              $previewSha = 'c705fbac0837c05f8b1accd3f10b95e038b92d21'
-              $requiredPreview += @('Verify Defender is active', 'Test HTTP wire bytes and allocation limits',
-                'Test shared rules, policy and CLI', 'Confirm Defender stayed active')
-            } else {
-              $previewWorkflow = 'windows-stage-6d-payload.yml'
-              $previewSha = 'c34c571d6d4ca63f54e61f6df1b1ed5529eb9678'
-            }
+            $previewWorkflow = 'windows-stage-6d-payload.yml'
+            $previewSha = 'c34c571d6d4ca63f54e61f6df1b1ed5529eb9678'
             $preview = Find-ValidatedRun $previewWorkflow 'preview' $requiredPreview $previewSha $previewRunId
             if (-not $preview) { throw "No successful $previewWorkflow validation and authenticated payload for $env:SOURCE_SHA on $env:SOURCE_BRANCH" }
-            if ($final -and $preview.run_attempt -ne 1) { throw 'Expected the pinned payload attempt.' }
             $signedSteps = @('Attest immutable Slint payload', 'Verify published payload through the installer download path')
             $signed = Find-ValidatedRun $previewWorkflow 'provenance' $signedSteps $previewSha $preview.id
             if (-not $signed -or $signed.run_attempt -ne $preview.run_attempt) { throw 'Missing validated Slint provenance for this attempt' }
             "PREVIEW_ATTEMPT=$($preview.run_attempt)" >> $env:GITHUB_ENV
             "PREVIEW_CI=$($preview.id)" >> $env:GITHUB_ENV
-            if ($final) {
-              "SOURCE_BRANCH=codex/focuser-1.0-packaging" >> $env:GITHUB_ENV
-              "PAYLOAD_WORKFLOW=.github/workflows/windows-stage-6d-payload.yml" >> $env:GITHUB_ENV
-              "PAYLOAD_WORKFLOW_SHA=$previewSha" >> $env:GITHUB_ENV
-              $env:SOURCE_BRANCH = 'codex/focuser-1.0-packaging'
-            }
           }
 
           if ($watchdog) { $env:SOURCE_BRANCH = 'codex/stage-6d-scheduling-startup' }
-          $traySource = if ($final) { 'c705fbac0837c05f8b1accd3f10b95e038b92d21' } else { $env:SOURCE_SHA }
-          $tray = Find-ValidatedRun 'windows-native-tray.yml' $trayJob $traySteps $traySource $trayRunId
+          $tray = Find-ValidatedRun 'windows-native-tray.yml' $trayJob $traySteps $env:SOURCE_SHA $trayRunId
           if ($tray) {
-            if ($final) {
-              if ($tray.run_attempt -ne 1) { throw 'Expected the pinned native validation attempt.' }
-              $removalSteps = @('Verify Defender is active', 'Test native removal and account cleanup decisions',
-                'Test native NSIS journal replacement and Installed apps registration',
-                'Test safe application data deletion', 'Test preservation of unrelated hosts entries')
-              $removal = Find-ValidatedRun 'windows-native-tray.yml' 'uninstall' $removalSteps $traySource $tray.id
-              if (-not $removal -or $removal.run_attempt -ne $tray.run_attempt) {
-                throw 'Missing validated native uninstall evidence from the same run and attempt.'
-              }
-              "ORDINARY_CI=$($tray.id)" >> $env:GITHUB_ENV
-              "UNINSTALL_CI=$($removal.id)" >> $env:GITHUB_ENV
-              "STRICT_PERSONAL_INVENTORY=true" >> $env:GITHUB_ENV
-            } elseif ($watchdog) {
+            if ($watchdog) {
               $trayCompileSteps = @(
                 'Inspect and compile the native desktop and messaging host',
                 'Test Windows startup task settings',
@@ -278,11 +206,25 @@ jobs:
           path: packaging-tools
           sparse-checkout: .github/scripts
           persist-credentials: false
+      - name: Independently verify personal approval and producer handoffs
+        if: github.ref_name == 'codex/focuser-1.0-packaging'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PERSONAL_STRICT_APPROVAL: ${{ vars.PERSONAL_STRICT_APPROVAL }}
+          NATIVE_EVIDENCE: ${{ inputs.native_evidence }}
+          PAYLOAD_EVIDENCE: ${{ inputs.payload_evidence }}
+        run: |
+          python packaging-tools/.github/scripts/personal_packaging.py strict "$env:RUNNER_TEMP/strict-personal-evidence.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging-tools/.github/scripts/personal_packaging.py handoff
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "STRICT_EVIDENCE_PATH=$env:RUNNER_TEMP/strict-personal-evidence.json" >> $env:GITHUB_ENV
       - name: Verify Stage 8 source changes and Windows protection
         if: github.ref_name == 'codex/focuser-1.0-packaging'
         shell: powershell
         run: |
-          python packaging-tools/.github/scripts/verify_final_source.py
+          python packaging-tools/.github/scripts/verify_final_source.py "$env:STRICT_EVIDENCE_PATH"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./.github/scripts/require_test_defender.ps1
       - name: Test maintenance process detection
@@ -301,8 +243,12 @@ jobs:
           $preview = $env:PREVIEW_BUILD -eq 'true'
           $feature = if ($preview) { 'native-slint' } else { 'native-tray' }
           $nativeFlags = @('--locked', '--target', $target, '-p', 'focuser-ui', '--no-default-features', '--features', $feature)
-          $deps = cargo tree @nativeFlags --edges normal,build --prefix none
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:EXPECTED_PAYLOAD_ID) {
+            $deps = Get-Content -LiteralPath "$env:RUNNER_TEMP/verified-slint/native-dependencies.txt"
+          } else {
+            $deps = cargo tree @nativeFlags --edges normal,build --prefix none
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           if ($deps -match '^(tauri(?:-| )|wry |webview2|electron|cef(?:-| )|wgpu |femtovg |skia-safe )') { throw 'Unexpected browser or GPU renderer dependency' }
           if ($preview -and -not ($deps -match '^i-slint-renderer-software ')) { throw 'Slint software renderer is missing' }
           if (-not $preview -and ($deps -match '^(slint |i-slint-)')) { throw 'Slint selected for ordinary native tray' }
@@ -449,8 +395,8 @@ jobs:
             feature = $feature
             preview_ci = if ($preview) { $env:PREVIEW_CI } else { $null }
             preview_attempt = $env:PREVIEW_ATTEMPT
-            strict_runtime_evidence_sha256 = (Get-FileHash -Algorithm SHA256 packaging-tools/.github/scripts/strict_personal_evidence.json).Hash.ToLowerInvariant()
-            strict_runtime_evidence = (Get-Content -Raw packaging-tools/.github/scripts/strict_personal_evidence.json | ConvertFrom-Json)
+            strict_runtime_evidence_sha256 = if ($env:STRICT_EVIDENCE_PATH) { (Get-FileHash -Algorithm SHA256 $env:STRICT_EVIDENCE_PATH).Hash.ToLowerInvariant() }
+            strict_runtime_evidence = if ($env:STRICT_EVIDENCE_PATH) { Get-Content -Raw $env:STRICT_EVIDENCE_PATH | ConvertFrom-Json }
             slint_artifact_id = $env:SLINT_ARTIFACT_ID
             slint_archive_sha256 = $env:SLINT_ARCHIVE_SHA256
             ordinary_tray_ci = $env:ORDINARY_CI
@@ -515,11 +461,22 @@ jobs:
           if ($subjects.Count -ne 1) { throw 'Expected one installer to verify.' }
           $subjects += Get-Item -LiteralPath (Join-Path $stage 'build-evidence.json')
           foreach ($subject in $subjects) {
-            gh attestation verify $subject.FullName --repo $env:GITHUB_REPOSITORY `
+            $proof = gh attestation verify $subject.FullName --repo $env:GITHUB_REPOSITORY `
               --signer-workflow "$env:GITHUB_REPOSITORY/.github/workflows/windows-native-test-installer.yml" `
               --signer-digest $env:PACKAGING_WORKFLOW_SHA --source-digest $env:GITHUB_SHA `
-              --source-ref $env:GITHUB_REF --deny-self-hosted-runners
+              --source-ref $env:GITHUB_REF --deny-self-hosted-runners `
+              --predicate-type https://slsa.dev/provenance/v1 --format json
             if ($LASTEXITCODE -ne 0) { throw "Attestation verification failed for $($subject.Name)." }
+            $results = ConvertFrom-Json -InputObject ($proof -join [Environment]::NewLine)
+            $invocation = "https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/attempts/$env:GITHUB_RUN_ATTEMPT"
+            $hash = (Get-FileHash $subject.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $matches = @($results | Where-Object {
+              $_.verificationResult.signature.certificate.runInvocationURI -ceq $invocation -and
+              @($_.verificationResult.statement.subject | Where-Object {
+                $_.name -ceq $subject.Name -and $_.digest.sha256 -ceq $hash
+              }).Count -eq 1
+            })
+            if ($matches.Count -eq 0) { throw "Attestation does not bind $($subject.Name) to this run attempt." }
           }
 
       - name: Label personal validation build
@@ -540,6 +497,7 @@ jobs:
       - name: Verify the uploaded personal installer ZIP
         if: env.STRICT_PERSONAL_INVENTORY == 'true'
         shell: pwsh
+        id: verify_published
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_ID: ${{ steps.installer.outputs.artifact-id }}
@@ -557,3 +515,15 @@ jobs:
           }
           python packaging-tools/.github/scripts/package_inventory.py zip $archive native-test-output
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "Installer ZIP SHA-256: $env:ARTIFACT_DIGEST" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Remove the installer artifact if upload verification fails
+        if: always() && env.STRICT_PERSONAL_INVENTORY == 'true' && steps.installer.outputs.artifact-id != '' && steps.verify_published.outcome != 'success'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.installer.outputs.artifact-id }}
+        run: |
+          if ($env:ARTIFACT_ID -cnotmatch '\A[1-9][0-9]*\z') { throw 'Invalid installer artifact ID.' }
+          gh api --method DELETE "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$env:ARTIFACT_ID"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not remove the unverified installer artifact.' }

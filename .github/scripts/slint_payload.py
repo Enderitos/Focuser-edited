@@ -17,6 +17,7 @@ TARGET = "x86_64-pc-windows-msvc"
 TOOLCHAIN = "1.100.1"
 DEFAULT_WORKFLOW = ".github/workflows/windows-slint-preview.yml"
 BINARIES = ("focuser-ui.exe", "focuser-native.exe", "focuser-cli.exe")
+DEPENDENCIES = "native-dependencies.txt"
 COMMON = ["--release", "--locked", "--target", TARGET]
 BUILDS = [
     [*COMMON, "-p", "focuser-ui", "--no-default-features", "--features", "native-slint"],
@@ -122,7 +123,14 @@ def context():
     }
 
 
-def stage(destination):
+def check_dependencies(path):
+    entries = path.read_text(encoding="utf-8-sig").splitlines()
+    if (any(re.match(r"^(tauri(?:-| )|wry |webview2|electron|cef(?:-| )|wgpu |femtovg |skia-safe )", line)
+            for line in entries) or not any(line.startswith("i-slint-renderer-software ") for line in entries)):
+        raise ValueError("Unexpected native dependency inventory")
+
+
+def stage(destination, dependencies=None):
     manifest = context()
     subprocess.run(["git", "diff", "--exit-code", "HEAD", "--"], check=True)
     destination.mkdir()
@@ -130,6 +138,10 @@ def stage(destination):
     for name in BINARIES:
         shutil.copyfile(release / name, destination / name)
     manifest["binaries"] = {name: digest(destination / name) for name in BINARIES}
+    if dependencies is not None:
+        check_dependencies(dependencies)
+        shutil.copyfile(dependencies, destination / DEPENDENCIES)
+        manifest["dependency_inventory_sha256"] = digest(destination / DEPENDENCIES)
     (destination / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
 
@@ -147,6 +159,11 @@ def resolve_artifact(expected):
     if (artifact["name"] != name or artifact["expired"] is not False
             or type(artifact["id"]) is not int or artifact["id"] <= 0):
         raise ValueError("Invalid or expired payload artifact")
+    expected_id = os.getenv("EXPECTED_PAYLOAD_ID")
+    expected_digest = os.getenv("EXPECTED_PAYLOAD_SHA256")
+    if expected_id is not None or expected_digest is not None:
+        if str(artifact["id"]) != expected_id or artifact["digest"] != f"sha256:{expected_digest}":
+            raise ValueError("Payload artifact differs from the producer outputs")
     return artifact
 
 
@@ -176,11 +193,13 @@ def verify_attestation(archive, expected, artifact_id):
     raise ValueError("No verified attestation for this artifact ID and workflow attempt")
 
 
-def unpack(archive, expected, destination):
+def unpack(archive, expected, destination, require_dependencies=False):
     with zipfile.ZipFile(archive) as payload:
-        zip_inventory(payload, (*BINARIES, "manifest.json"))
+        entries = (*BINARIES, "manifest.json")
+        zip_inventory(payload, (*entries, DEPENDENCIES) if require_dependencies else entries)
         manifest = json.loads(payload.read("manifest.json"))
         hashes = manifest.pop("binaries")
+        inventory = manifest.pop("dependency_inventory_sha256") if require_dependencies else None
         if manifest != expected or set(hashes) != set(BINARIES):
             raise ValueError("Payload manifest differs from the approved build")
         # Publish the directory only after every binary passes verification.
@@ -192,6 +211,12 @@ def unpack(archive, expected, destination):
                 with payload.open(name) as src, path.open("xb") as dst:
                     shutil.copyfileobj(src, dst)
                 check_digest(path, hashes[name])
+            if require_dependencies:
+                dependencies = staged / DEPENDENCIES
+                with payload.open(DEPENDENCIES) as src, dependencies.open("xb") as dst:
+                    shutil.copyfileobj(src, dst)
+                check_digest(dependencies, inventory)
+                check_dependencies(dependencies)
             if destination.exists():
                 raise FileExistsError(destination)
             staged.rename(destination)
@@ -210,7 +235,7 @@ def fetch(destination):
         if artifact["digest"] != "sha256:" + checksum:
             raise ValueError("Downloaded archive differs from immutable artifact digest")
         verify_attestation(archive, expected, artifact["id"])
-        hashes = unpack(archive, expected, destination)
+        hashes = unpack(archive, expected, destination, require_dependencies=os.getenv("EXPECTED_PAYLOAD_ID") is not None)
     with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
         print(f"SLINT_ARTIFACT_ID={artifact['id']}", f"SLINT_ARCHIVE_SHA256={checksum}", sep="\n", file=env)
         print(f"SLINT_BINARY_SHA256={json.dumps(hashes)}", file=env)
@@ -219,4 +244,4 @@ def fetch(destination):
 
 if __name__ == "__main__":
     command, *args = sys.argv[1:]
-    {"build": build, "stage": stage, "fetch": fetch}[command](*map(Path, args))
+    {"build": build, "stage": stage, "fetch": fetch, "check-dependencies": check_dependencies}[command](*map(Path, args))
