@@ -1,5 +1,6 @@
 """Check the Focuser 1.0 production delta against the Stage 8 runtime source."""
 
+import argparse
 import subprocess
 import tomllib
 
@@ -37,15 +38,24 @@ def git(*args):
     return subprocess.check_output(["git", *args]).decode("utf-8")
 
 
-def verify():
+PERSONAL_SOURCE = "4833de2eeb8aacff2d6e17ab04693a1869e900b6"
+
+
+def verify(personal=False):
     subprocess.run(["git", "merge-base", "--is-ancestor", STAGE8, "HEAD"], check=True)
-    paths = set(git("diff", "--name-only", "--no-renames", "-z", STAGE8, "HEAD", "--",
-                    "Cargo.toml", "Cargo.lock", "crates", "assets", "extension").split("\0")) - {""}
-    if unexpected := paths - REVIEWED_PATHS:
-        raise ValueError(f"Additional production delta from Stage 8: {sorted(unexpected)}")
-    for path, tree in PRODUCTION_TREES.items():
-        if git("rev-parse", f"HEAD:{path}").strip() != tree:
-            raise ValueError(f"The {path} tree differs from the reviewed 1.0 candidate")
+    if personal:
+        if git("rev-parse", "HEAD").strip() != PERSONAL_SOURCE:
+            raise ValueError("Expected the exact reviewed personal-validation source")
+        if git("diff", "--name-only", "HEAD", "--"):
+            raise ValueError("Expected the exact reviewed personal-validation source and a clean checkout")
+    else:
+        paths = set(git("diff", "--name-only", "--no-renames", "-z", STAGE8, "HEAD", "--",
+                        "Cargo.toml", "Cargo.lock", "crates", "assets", "extension").split("\0")) - {""}
+        if unexpected := paths - REVIEWED_PATHS:
+            raise ValueError(f"Additional production delta from Stage 8: {sorted(unexpected)}")
+        for path, tree in PRODUCTION_TREES.items():
+            if git("rev-parse", f"HEAD:{path}").strip() != tree:
+                raise ValueError(f"The {path} tree differs from the reviewed 1.0 candidate")
 
     original = tomllib.loads(git("show", f"{STAGE8}:Cargo.toml"))
     old_version = original["workspace"]["package"]["version"]
@@ -63,9 +73,11 @@ def verify():
     if original_lock != tomllib.loads(git("show", "HEAD:Cargo.lock")):
         raise ValueError("Dependency resolution changed from Stage 8")
 
-    print("Stage 8 ancestry, reviewed production paths, and unchanged dependency resolution verified.")
+    print("Stage 8 ancestry, approved source, and unchanged dependency resolution verified.")
     print("The Stage 8 physical runtime result is historical evidence.")
 
 
 if __name__ == "__main__":
-    verify()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--personal-4833de2", action="store_true")
+    verify(parser.parse_args().personal_4833de2)

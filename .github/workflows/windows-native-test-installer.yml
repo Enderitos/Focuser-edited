@@ -15,6 +15,7 @@ env:
   SOURCE_SHA: ${{ inputs.source_sha }}
   PACKAGING_WORKFLOW_SHA: ${{ github.workflow_sha }}
   SOURCE_BRANCH: native-win32-website-management
+  PERSONAL_EXCEPTION: ${{ github.repository == 'Enderitos/Focuser-edited' && github.ref_name == 'codex/focuser-1.0-personal-4833de2' && github.event_name == 'workflow_dispatch' }}
 
 permissions:
   contents: read
@@ -48,20 +49,29 @@ jobs:
             'refs/heads/codex/stage-6d-personal-packaging',
             'refs/heads/codex/stage-6e-packaging-hardening'
           )
-          $final = $env:GITHUB_REF -ceq 'refs/heads/codex/focuser-1.0-final'
+          $personalException = $env:PERSONAL_EXCEPTION -ceq 'true'
+          $final = $personalException -or $env:GITHUB_REF -ceq 'refs/heads/codex/focuser-1.0-final'
           if ($final) {
             if ($env:GITHUB_REPOSITORY -cne 'Enderitos/Focuser-edited' -or
                 $env:NATIVE_VARIANT -cne 'native-slint' -or
-                $env:SOURCE_SHA -cne $env:GITHUB_SHA -or
+                ($personalException -and $env:SOURCE_SHA -cne '4833de2eeb8aacff2d6e17ab04693a1869e900b6') -or
+                (!$personalException -and $env:SOURCE_SHA -cne $env:GITHUB_SHA) -or
                 $env:GITHUB_SHA -cne $env:PACKAGING_WORKFLOW_SHA) {
               throw 'Personal 1.0 setup requires the exact upstream Slint source and workflow revision.'
             }
-            if ($env:FINAL_STRICT_APPROVAL -cnotmatch "\A$($env:SOURCE_SHA):([0-9a-f]{64})\z") {
-              throw 'Missing the reviewed exact-source strict Windows runtime transcript digest. Stage 8 evidence is historical.'
-            }
-            "FINAL_STRICT_TRANSCRIPT_SHA256=$($Matches[1])" >> $env:GITHUB_ENV
-            if ('${{ github.event.repository.visibility }}' -ne 'private') {
-              throw 'The 1.0 installer requires private artifact delivery. Public Actions artifacts are disabled for this candidate.'
+            if ($personalException) {
+              # Approval covers functional runtime equivalence only. The
+              # corrected binary has no exact-source personal-PC transcript.
+              "INHERITED_RUNTIME_SOURCE=978c79a3c673c3c8ceb343db2d70ce69b3e71040" >> $env:GITHUB_ENV
+              "INHERITED_RUNTIME_RUN=52804675228" >> $env:GITHUB_ENV
+            } else {
+              if ($env:FINAL_STRICT_APPROVAL -cnotmatch "\A$($env:SOURCE_SHA):([0-9a-f]{64})\z") {
+                throw 'Missing the reviewed exact-source strict Windows runtime transcript digest. Stage 8 evidence is historical.'
+              }
+              "FINAL_STRICT_TRANSCRIPT_SHA256=$($Matches[1])" >> $env:GITHUB_ENV
+              if ('${{ github.event.repository.visibility }}' -ne 'private') {
+                throw 'The 1.0 installer requires private artifact delivery. Public Actions artifacts are disabled for this candidate.'
+              }
             }
             $env:SOURCE_BRANCH = 'codex/focuser-1.0-final'
             "SOURCE_BRANCH=$env:SOURCE_BRANCH" >> $env:GITHUB_ENV
@@ -156,11 +166,24 @@ jobs:
               $previewWorkflow = 'windows-stage-6d-payload.yml'
               $previewSha = 'c34c571d6d4ca63f54e61f6df1b1ed5529eb9678'
             }
+            if ($personalException) {
+              # The payload workflow checks out the separately pinned application
+              # SHA. The signed manifest binds its source tree and each binary.
+              $env:SOURCE_BRANCH = $env:GITHUB_REF_NAME
+              $previewSha = $env:PACKAGING_WORKFLOW_SHA
+              $requiredPreview += 'Scan the personal payload before upload'
+            }
             $preview = Find-ValidatedRun $previewWorkflow 'preview' $requiredPreview $previewSha $previewRunId
             if (-not $preview) { throw "No successful $previewWorkflow validation and authenticated payload for $env:SOURCE_SHA on $env:SOURCE_BRANCH" }
             $signedSteps = @('Attest immutable Slint payload', 'Verify published payload through the installer download path')
             $signed = Find-ValidatedRun $previewWorkflow 'provenance' $signedSteps $previewSha $preview.id
             if (-not $signed -or $signed.run_attempt -ne $preview.run_attempt) { throw 'Missing validated Slint provenance for this attempt' }
+            if ($personalException) {
+              "PAYLOAD_SOURCE_BRANCH=$env:SOURCE_BRANCH" >> $env:GITHUB_ENV
+              "PAYLOAD_WORKFLOW=.github/workflows/windows-slint-preview.yml" >> $env:GITHUB_ENV
+              "PAYLOAD_WORKFLOW_SHA=$env:PACKAGING_WORKFLOW_SHA" >> $env:GITHUB_ENV
+              $env:SOURCE_BRANCH = 'codex/focuser-1.0-final'
+            }
             "PREVIEW_ATTEMPT=$($preview.run_attempt)" >> $env:GITHUB_ENV
             "PREVIEW_CI=$($preview.id)" >> $env:GITHUB_ENV
           }
@@ -213,7 +236,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ inputs.source_sha }}
-          fetch-depth: ${{ github.ref_name == 'codex/focuser-1.0-final' && '0' || '1' }}
+          fetch-depth: ${{ (github.ref_name == 'codex/focuser-1.0-final' || env.PERSONAL_EXCEPTION == 'true') && '0' || '1' }}
           persist-credentials: false
       - name: Verify packaged source
         shell: pwsh
@@ -244,11 +267,22 @@ jobs:
           path: packaging-tools
           sparse-checkout: .github/scripts
           persist-credentials: false
+      - name: Verify reviewed exact source and Windows protection
+        if: env.PERSONAL_EXCEPTION == 'true'
+        shell: powershell
+        run: |
+          python packaging-tools/.github/scripts/verify_final_source.py --personal-4833de2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./.github/scripts/require_test_defender.ps1
       - name: Fetch and verify the validated Slint payload
         if: inputs.variant == 'native-slint'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python packaging-tools/.github/scripts/slint_payload.py fetch "$env:RUNNER_TEMP/verified-slint"
+        shell: pwsh
+        run: |
+          if ($env:PERSONAL_EXCEPTION -ceq 'true') { $env:SOURCE_BRANCH = $env:PAYLOAD_SOURCE_BRANCH }
+          python packaging-tools/.github/scripts/slint_payload.py fetch "$env:RUNNER_TEMP/verified-slint"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package native payload and inspect the NSIS installer
         shell: pwsh
         run: |
@@ -405,6 +439,8 @@ jobs:
             feature = $feature
             preview_ci = if ($preview) { $env:PREVIEW_CI } else { $null }
             preview_attempt = $env:PREVIEW_ATTEMPT
+            inherited_functional_runtime_source = $env:INHERITED_RUNTIME_SOURCE
+            inherited_functional_runtime_run = $env:INHERITED_RUNTIME_RUN
             strict_runtime_transcript_sha256 = $env:FINAL_STRICT_TRANSCRIPT_SHA256
             slint_artifact_id = $env:SLINT_ARTIFACT_ID
             slint_archive_sha256 = $env:SLINT_ARCHIVE_SHA256
@@ -431,7 +467,7 @@ jobs:
           }
 
       - name: Check Defender and scan final setup before attestation
-        if: github.ref_name == 'codex/focuser-1.0-final'
+        if: (github.ref_name == 'codex/focuser-1.0-final' || env.PERSONAL_EXCEPTION == 'true')
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -451,7 +487,7 @@ jobs:
           }
 
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
-        if: ${{ github.event.repository.visibility == 'public' || github.ref_name == 'codex/focuser-1.0-final' }}
+        if: ${{ github.event.repository.visibility == 'public' || (github.ref_name == 'codex/focuser-1.0-final' || env.PERSONAL_EXCEPTION == 'true') }}
         with:
           subject-path: |
             native-test-output/*.exe
@@ -484,7 +520,7 @@ jobs:
           name: ${{ env.PREVIEW_BUILD == 'true' && 'Focuser-Slint-Websites-Block-Lists-x64' || 'Focuser-Native-Websites-x64' }}
           path: native-test-output/*
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ env.PERSONAL_EXCEPTION == 'true' && 1 || 14 }}
 
       - name: Verify the uploaded personal installer ZIP
         if: env.STRICT_PERSONAL_INVENTORY == 'true'

@@ -13,7 +13,8 @@ permissions:
   contents: read
 
 env:
-  SOURCE_SHA: ${{ github.sha }}
+  SOURCE_SHA: ${{ github.repository == 'Enderitos/Focuser-edited' && github.ref_name == 'codex/focuser-1.0-personal-4833de2' && github.event_name == 'workflow_dispatch' && '4833de2eeb8aacff2d6e17ab04693a1869e900b6' || github.sha }}
+  PERSONAL_EXCEPTION: ${{ github.repository == 'Enderitos/Focuser-edited' && github.ref_name == 'codex/focuser-1.0-personal-4833de2' && github.event_name == 'workflow_dispatch' }}
   SOURCE_BRANCH: ${{ github.ref_name }}
   PREVIEW_CI: ${{ github.run_id }}
   PREVIEW_ATTEMPT: ${{ github.run_attempt }}
@@ -31,13 +32,14 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: ${{ env.SOURCE_SHA }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
         with:
           toolchain: 1.100.1
           targets: x86_64-pc-windows-msvc
       - name: Verify Defender is active
-        if: github.ref_name == 'codex/focuser-1.0-final'
+        if: (github.ref_name == 'codex/focuser-1.0-final' || env.PERSONAL_EXCEPTION == 'true')
         shell: powershell
         run: ./.github/scripts/require_test_defender.ps1
       # Cache dependencies only on upstream pushes. Manual validation is cache-free.
@@ -49,6 +51,13 @@ jobs:
           env-vars: ImageOS ImageVersion
           cache-bin: 'false'
           cache-workspace-crates: 'false'
+      - name: Pin the approved payload signer
+        if: env.PERSONAL_EXCEPTION == 'true'
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_SHA -cne $env:GITHUB_WORKFLOW_SHA) { throw 'Unexpected payload workflow revision.' }
+          "PAYLOAD_WORKFLOW=.github/workflows/windows-slint-preview.yml" >> $env:GITHUB_ENV
+          "PAYLOAD_WORKFLOW_SHA=$env:GITHUB_WORKFLOW_SHA" >> $env:GITHUB_ENV
       - name: Check native runtime dependencies
         shell: pwsh
         run: |
@@ -58,7 +67,7 @@ jobs:
       - name: Build release Slint UI, native messaging host and CLI
         run: python .github/scripts/slint_payload.py build
       - name: Apply the 1.0 artifact distribution hold
-        if: env.PUBLISH_PAYLOAD == 'true' && github.event.repository.visibility != 'private'
+        if: env.PERSONAL_EXCEPTION != 'true' && env.PUBLISH_PAYLOAD == 'true' && github.event.repository.visibility != 'private'
         shell: pwsh
         run: |
           $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
@@ -108,7 +117,7 @@ jobs:
         # Match the host and CLI build's features while running only host tests.
         run: cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-native -p focuser-cli --bin focuser-native --test native_messaging
       - name: Test shared rules, policy and CLI
-        if: github.ref_name == 'codex/focuser-1.0-final'
+        if: (github.ref_name == 'codex/focuser-1.0-final' || env.PERSONAL_EXCEPTION == 'true')
         run: cargo test --locked --release --target x86_64-pc-windows-msvc -p focuser-common -p focuser-core -p focuser-app -p focuser-cli
       - name: Test startup settings, maintenance guards, and exit recovery
         if: ${{ !cancelled() }}
@@ -126,13 +135,33 @@ jobs:
       - name: Test payload rejection paths
         run: python .github/scripts/test_slint_payload.py
       - name: Confirm Defender stayed active
-        if: ${{ !cancelled() && github.ref_name == 'codex/focuser-1.0-final' }}
+        if: ${{ !cancelled() && (github.ref_name == 'codex/focuser-1.0-final' || env.PERSONAL_EXCEPTION == 'true') }}
         shell: powershell
         run: |
           $status = Get-MpComputerStatus
           if (!$status.AMServiceEnabled -or !$status.AntivirusEnabled -or !$status.RealTimeProtectionEnabled) {
             throw 'Microsoft Defender and real-time protection must remain enabled.'
           }
+      - name: Scan the personal payload before upload
+        if: env.PERSONAL_EXCEPTION == 'true'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./.github/scripts/require_test_defender.ps1
+          $dir = Join-Path $env:RUNNER_TEMP 'slint-payload'
+          $manifest = Get-Content (Join-Path $dir 'manifest.json') -Raw | ConvertFrom-Json
+          $files = @(Get-ChildItem -LiteralPath $dir -File -Filter '*.exe')
+          if ($files.Count -ne 3) { throw 'Unexpected Slint payload inventory.' }
+          foreach ($file in $files) {
+            Start-MpScan -ScanType CustomScan -ScanPath $file.FullName
+            if ((Get-MpThreatDetection | ForEach-Object Resources) -match [regex]::Escape($file.FullName)) {
+              throw 'Defender reported the payload. Hold it for investigation.'
+            }
+            if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ine $manifest.binaries.($file.Name)) {
+              throw 'Payload digest differs from the staged manifest.'
+            }
+          }
+          ./.github/scripts/require_test_defender.ps1
       - name: Upload the validated Slint payload
         if: env.PUBLISH_PAYLOAD == 'true'
         id: upload
@@ -141,7 +170,7 @@ jobs:
           name: focuser-slint-v1-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/slint-payload/*
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ env.PERSONAL_EXCEPTION == 'true' && 1 || 14 }}
 
   provenance:
     if: needs.preview.outputs.artifact_id != ''
@@ -154,6 +183,13 @@ jobs:
       attestations: write
       id-token: write
     steps:
+      - name: Pin the approved payload signer
+        if: env.PERSONAL_EXCEPTION == 'true'
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_SHA -cne $env:GITHUB_WORKFLOW_SHA) { throw 'Unexpected payload workflow revision.' }
+          "PAYLOAD_WORKFLOW=.github/workflows/windows-slint-preview.yml" >> $env:GITHUB_ENV
+          "PAYLOAD_WORKFLOW_SHA=$env:GITHUB_WORKFLOW_SHA" >> $env:GITHUB_ENV
       - name: Require a build from this attempt
         env:
           BUILT_ATTEMPT: ${{ needs.preview.outputs.attempt }}
@@ -167,6 +203,7 @@ jobs:
           create-storage-record: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: ${{ env.SOURCE_SHA }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
         with:
