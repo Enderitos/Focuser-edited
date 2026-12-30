@@ -7,7 +7,7 @@ use windows::{
     Win32::{
         Foundation::{
             BOOL, COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, RPC_E_CHANGED_MODE,
-            WPARAM,
+            SIZE, WPARAM,
         },
         Graphics::{Dwm::*, Gdi::*},
         System::{
@@ -92,6 +92,10 @@ struct Item {
 }
 
 impl Item {
+    fn has_submenu(&self) -> bool {
+        matches!(self.choice, Choice::Page(_)) && self.glyph != 0xe72b
+    }
+
     fn new(title: &str, glyph: u16, choice: Choice) -> Self {
         Self {
             title: title
@@ -109,6 +113,7 @@ impl Item {
 struct Page {
     items: Vec<Item>,
     back: Option<(usize, usize)>,
+    width: i32,
 }
 
 fn add_page(pages: &mut Vec<Page>, rows: &[Row], back: Option<(usize, usize)>) -> usize {
@@ -116,6 +121,7 @@ fn add_page(pages: &mut Vec<Page>, rows: &[Row], back: Option<(usize, usize)>) -
     pages.push(Page {
         items: Vec::new(),
         back,
+        width: 0,
     });
     let mut items = Vec::new();
     if let Some((parent, _)) = back {
@@ -146,7 +152,6 @@ struct Metrics {
     row: i32,
     inset: i32,
     separator: i32,
-    width: i32,
 }
 
 impl Metrics {
@@ -171,7 +176,47 @@ impl Metrics {
         }
     }
 
-    fn new(dpi: u32, work: RECT, accent: u32) -> Result<Self> {
+    fn label_padding(&self, item: &Item) -> i32 {
+        self.px(if item.has_submenu() { 30 } else { 12 })
+    }
+
+    fn measure_pages(&self, pages: &mut [Page], work: RECT) -> Result<()> {
+        let available = work.right - work.left - self.px(12);
+        if available < self.px(120) {
+            return Err(Error::from_hresult(windows::core::HRESULT(
+                0x80004005_u32 as i32,
+            )));
+        }
+        // SAFETY: Select the live menu font for measurement and restore the
+        // previous font before releasing the screen DC, including on failure.
+        unsafe {
+            let dc = GetDC(None);
+            if dc.0.is_null() {
+                return Err(Error::from_win32());
+            }
+            let previous = SelectObject(dc, self.font);
+            let measured = pages.iter_mut().try_for_each(|page| {
+                let mut width = self.px(120);
+                for item in page
+                    .items
+                    .iter()
+                    .filter(|item| item.choice != Choice::Separator)
+                {
+                    let mut text = SIZE::default();
+                    GetTextExtentPoint32W(dc, &item.title, &mut text).ok()?;
+                    width = width
+                        .max(text.cx + self.px(38) + self.label_padding(item) + self.inset * 2);
+                }
+                page.width = width.min(available);
+                Ok(())
+            });
+            SelectObject(dc, previous);
+            ReleaseDC(None, dc);
+            measured
+        }
+    }
+
+    fn new(dpi: u32, accent: u32) -> Result<Self> {
         // SAFETY: All native outputs are initialized. Each GDI handle is owned by Metrics.
         unsafe {
             let mut system = NONCLIENTMETRICSW {
@@ -207,15 +252,13 @@ impl Metrics {
                 ),
                 highlight: CreateSolidBrush(accent_fill(accent)),
                 dpi,
-                row: scale(36, dpi).max(system.lfMenuFont.lfHeight.abs() + scale(14, dpi)),
-                inset: scale(7, dpi),
-                separator: scale(9, dpi),
-                width: scale(310, dpi).min(work.right - work.left - scale(12, dpi)),
+                row: scale(32, dpi).max(system.lfMenuFont.lfHeight.abs() + scale(12, dpi)),
+                inset: scale(5, dpi),
+                separator: scale(7, dpi),
             };
             if metrics.font.0.is_null()
                 || metrics.icons.0.is_null()
                 || metrics.highlight.0.is_null()
-                || metrics.width < scale(180, dpi)
             {
                 return Err(Error::from_win32());
             }
@@ -284,6 +327,7 @@ struct WindowData {
     pages: Vec<Page>,
     page: Cell<usize>,
     event: Cell<Option<Event>>,
+    destroyed: Cell<bool>,
 }
 
 impl WindowData {
@@ -324,6 +368,15 @@ pub(in crate::platform::tray) struct Session {
     anchor: RECT,
     work: RECT,
     buttons: Vec<(usize, HWND)>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if self.data.destroyed.get() {
+            // Win32 may already have recycled this handle.
+            self.window.handle = HWND::default();
+        }
+    }
 }
 
 impl Session {
@@ -391,9 +444,10 @@ impl Session {
             if !GetMonitorInfoW(monitor, &mut info).as_bool() {
                 return Err(Error::from_win32());
             }
-            let metrics = Metrics::new(GetDpiForWindow(window.handle), info.rcWork, accent)?;
+            let metrics = Metrics::new(GetDpiForWindow(window.handle), accent)?;
             let mut pages = Vec::new();
             add_page(&mut pages, rows, None);
+            metrics.measure_pages(&mut pages, info.rcWork)?;
             if !fits(&pages, &metrics, info.rcWork) {
                 return Err(Error::from_win32());
             }
@@ -406,6 +460,7 @@ impl Session {
                 pages,
                 page: Cell::new(0),
                 event: Cell::new(None),
+                destroyed: Cell::new(false),
             });
             let mut popup = Self {
                 window,
@@ -430,7 +485,7 @@ impl Session {
         let metrics = &self.data.metrics;
         let page = &self.data.pages[index];
         let height = metrics.height(page);
-        let point = place(self.work, self.anchor, metrics.width, height, metrics.px(5));
+        let point = place(self.work, self.anchor, page.width, height, metrics.px(5));
         // SAFETY: All controls are created, moved and destroyed on their own thread.
         unsafe {
             for (_, button) in self.buttons.drain(..) {
@@ -442,7 +497,7 @@ impl Session {
                 None,
                 point.x,
                 point.y,
-                metrics.width,
+                page.width,
                 height,
                 SWP_NOZORDER | SWP_NOACTIVATE,
             )?;
@@ -463,7 +518,7 @@ impl Session {
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32),
                         metrics.inset,
                         y,
-                        metrics.width - metrics.inset * 2,
+                        page.width - metrics.inset * 2,
                         metrics.row,
                         window,
                         HMENU((BUTTON_ID + row) as *mut c_void),
@@ -547,6 +602,11 @@ impl Session {
             }
             let last = self.buttons.len() - 1;
             let key = VIRTUAL_KEY(msg.wParam.0 as u16);
+            if msg.lParam.0 & (1 << 30) != 0
+                && matches!(key, VK_RETURN | VK_RIGHT | VK_LEFT | VK_ESCAPE)
+            {
+                return true;
+            }
             let next = match key {
                 VK_ESCAPE => {
                     self.data.enqueue(Event::Escape);
@@ -617,10 +677,14 @@ fn compose(hwnd: HWND) -> Result<()> {
         }
     }
     // The transient backdrop was introduced in Windows 11 build 22621.
-    attribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW)?;
+    // Keep its normal DWM border and extend the frame over the alpha-cleared client.
+    // SAFETY: Read composition state and apply documented attributes to this HWND.
+    unsafe {
+        DwmIsCompositionEnabled()?.ok()?;
+    }
     attribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, BOOL(1))?;
     attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND)?;
-    attribute(hwnd, DWMWA_BORDER_COLOR, COLORREF(0x695547).0)?;
+    attribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW)?;
     // SAFETY: Negative margins extend the documented DWM sheet over the client area.
     unsafe {
         DwmExtendFrameIntoClientArea(
@@ -631,8 +695,22 @@ fn compose(hwnd: HWND) -> Result<()> {
                 cyTopHeight: -1,
                 cyBottomHeight: -1,
             },
-        )
+        )?;
+        let mut applied = DWMSBT_AUTO;
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&raw mut applied).cast(),
+            size_of_val(&applied) as u32,
+        )?;
+        if applied != DWMSBT_TRANSIENTWINDOW {
+            return Err(Error::from_hresult(windows::core::HRESULT(
+                0x80004005_u32 as i32,
+            )));
+        }
     }
+    tracing::debug!("DWM reported DWMSBT_TRANSIENTWINDOW for the tray flyout");
+    Ok(())
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -643,12 +721,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPAR
         if message == WM_NCCALCSIZE {
             return LRESULT(0);
         }
-        if message == WM_NCDESTROY {
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-        }
         let pointer = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowData;
         if let Some(data) = pointer.as_ref() {
             match message {
+                WM_NCDESTROY => {
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                    data.destroyed.set(true);
+                    data.enqueue(Event::Dismiss);
+                }
                 WM_ACTIVATE if wp.0 as u16 == WA_INACTIVE as u16 => data.enqueue(Event::Dismiss),
                 WM_CLOSE => {
                     data.enqueue(Event::Dismiss);
@@ -685,20 +765,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPAR
                 WM_PAINT => {
                     let mut paint = PAINTSTRUCT::default();
                     let dc = BeginPaint(hwnd, &mut paint);
-                    let _ = FillRect(dc, &paint.rcPaint, HBRUSH(GetStockObject(BLACK_BRUSH).0));
-                    let mut y = data.metrics.inset;
-                    for item in &data.pages[data.page.get()].items {
-                        if item.choice == Choice::Separator {
-                            let inset = data.metrics.inset + data.metrics.px(6);
-                            let line = RECT {
-                                left: inset,
-                                right: data.metrics.width - inset,
-                                top: y + data.metrics.separator / 2,
-                                bottom: y + data.metrics.separator / 2 + 1,
-                            };
-                            let _ = FillRect(dc, &line, HBRUSH(GetStockObject(GRAY_BRUSH).0));
-                        }
-                        y += data.metrics.item_height(item);
+                    let page = &data.pages[data.page.get()];
+                    if !paint_background(dc, paint.rcPaint, page, &data.metrics) {
+                        data.enqueue(Event::PaintFailed);
                     }
                     let _ = EndPaint(hwnd, &paint);
                     return LRESULT(0);
@@ -710,17 +779,67 @@ unsafe extern "system" fn wndproc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPAR
     }
 }
 
+fn paint_background(target: HDC, bounds: RECT, page: &Page, metrics: &Metrics) -> bool {
+    if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
+        return true;
+    }
+    // SAFETY: The buffer starts with explicit zero alpha so the client exposes
+    // the DWM sheet. Only the separators update that alpha before compositing.
+    unsafe {
+        let mut dc = HDC::default();
+        let params = BP_PAINTPARAMS {
+            cbSize: size_of::<BP_PAINTPARAMS>() as u32,
+            dwFlags: BPPF_ERASE,
+            ..Default::default()
+        };
+        let buffer = BeginBufferedPaint(target, &bounds, BPBF_TOPDOWNDIB, Some(&params), &mut dc);
+        if buffer == 0 {
+            return false;
+        }
+        let mut y = metrics.inset;
+        let mut painted = true;
+        for item in &page.items {
+            if item.choice == Choice::Separator {
+                let inset = metrics.inset + metrics.px(6);
+                let top = y + metrics.separator / 2;
+                let line = RECT {
+                    left: inset.max(bounds.left),
+                    right: (page.width - inset).min(bounds.right),
+                    top,
+                    bottom: top + 1,
+                };
+                if top >= bounds.top && top < bounds.bottom && line.left < line.right {
+                    painted &= FillRect(dc, &line, HBRUSH(GetStockObject(GRAY_BRUSH).0)) != 0;
+                    painted &= BufferedPaintSetAlpha(buffer, Some(&line), 255).is_ok();
+                }
+            }
+            y += metrics.item_height(item);
+        }
+        EndBufferedPaint(buffer, painted).is_ok() && painted
+    }
+}
+
 fn paint_button(item: &DRAWITEMSTRUCT, row: &Item, metrics: &Metrics) -> bool {
     // SAFETY: The paint buffer and DC are valid for this call. Restore selected
     // objects before ending the buffer. Black/zero alpha leaves DWM visible.
     unsafe {
         let mut dc = HDC::default();
-        let buffer = BeginBufferedPaint(item.hDC, &item.rcItem, BPBF_TOPDOWNDIB, None, &mut dc);
+        let params = BP_PAINTPARAMS {
+            cbSize: size_of::<BP_PAINTPARAMS>() as u32,
+            dwFlags: BPPF_ERASE,
+            ..Default::default()
+        };
+        let buffer = BeginBufferedPaint(
+            item.hDC,
+            &item.rcItem,
+            BPBF_TOPDOWNDIB,
+            Some(&params),
+            &mut dc,
+        );
         if buffer == 0 {
             return false;
         }
         let rect = item.rcItem;
-        let _ = FillRect(dc, &rect, HBRUSH(GetStockObject(BLACK_BRUSH).0));
         let saved = SaveDC(dc);
         if saved != 0 {
             if item.itemState.0 & (ODS_FOCUS.0 | ODS_SELECTED.0) != 0 {
@@ -746,14 +865,14 @@ fn paint_button(item: &DRAWITEMSTRUCT, row: &Item, metrics: &Metrics) -> bool {
             };
             let flags = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
             DrawTextW(dc, &mut [row.glyph], &mut icon_rect, flags);
-            if matches!(row.choice, Choice::Page(_)) && row.glyph != 0xe72b {
+            if row.has_submenu() {
                 icon_rect.left = rect.right - metrics.px(22);
                 DrawTextW(dc, &mut [0xe76c], &mut icon_rect, flags);
             }
             SelectObject(dc, metrics.font);
             let mut text_rect = RECT {
                 left: rect.left + metrics.px(38),
-                right: rect.right - metrics.px(30),
+                right: rect.right - metrics.label_padding(row),
                 ..rect
             };
             DrawTextW(
@@ -821,7 +940,10 @@ mod tests {
             Row::command("Open Focuser", OPEN),
             Row {
                 label: "Cancel override".into(),
-                action: Action::Submenu(vec![Row::command("Example", super::super::FIRST_GRANT)]),
+                action: Action::Submenu(vec![Row::command(
+                    "Cancel override for a-longer-example-hostname.test",
+                    super::super::FIRST_GRANT,
+                )]),
             },
             Row::separator(),
             Row::command("Quit", QUIT),
@@ -842,6 +964,10 @@ mod tests {
             let first = popup.buttons[0].1;
             let submenu = popup.buttons[1].1;
             assert_eq!(popup.buttons.len(), 3);
+            let root_width = popup.data.pages[0].width;
+            let font = popup.data.metrics.font;
+            let icons = popup.data.metrics.icons;
+            let highlight = popup.data.metrics.highlight;
             assert!(popup.handle(&MSG {
                 hwnd: submenu,
                 message: WM_KEYDOWN,
@@ -850,7 +976,19 @@ mod tests {
             }));
             assert!(popup.update().is_none());
             assert_eq!(popup.data.page.get(), 1);
+            assert!(popup.data.pages[1].width > root_width);
             let (row, item) = popup.buttons[1];
+            assert!(popup.handle(&MSG {
+                hwnd: item,
+                message: WM_KEYDOWN,
+                wParam: WPARAM(VK_RETURN.0 as usize),
+                lParam: LPARAM(1 << 30),
+                ..Default::default()
+            }));
+            assert!(
+                popup.update().is_none(),
+                "key repeat cannot activate a new page"
+            );
             // SAFETY: All HWNDs belong to this test thread. Only scalar control
             // notifications are sent, and no native command handler is invoked.
             unsafe {
@@ -874,12 +1012,30 @@ mod tests {
                 assert!(
                     matches!(popup.update(), Some(Outcome::Command(id)) if id == super::super::FIRST_GRANT)
                 );
+                assert!(popup.handle(&MSG {
+                    hwnd: item,
+                    message: WM_KEYDOWN,
+                    wParam: WPARAM(VK_LEFT.0 as usize),
+                    ..Default::default()
+                }));
+                assert!(popup.update().is_none());
+                assert_eq!(popup.data.page.get(), 0);
+                let quit = popup.buttons[2];
+                SendMessageW(
+                    window,
+                    WM_COMMAND,
+                    WPARAM(BUTTON_ID + quit.0),
+                    LPARAM(quit.1.0 as isize),
+                );
                 SendMessageW(window, event, WPARAM(0), LPARAM(0));
                 assert!(matches!(popup.update(), Some(Outcome::Dismissed)));
                 assert!(IsWindow(window).as_bool(), "Session owns final destruction");
                 drop(popup);
                 assert!(!IsWindow(item).as_bool());
                 assert!(!IsWindow(window).as_bool());
+                assert_eq!(GetObjectType(font), 0);
+                assert_eq!(GetObjectType(icons), 0);
+                assert_eq!(GetObjectType(highlight), 0);
             }
         }
         let failed = Cell::new(HWND::default());
@@ -895,7 +1051,20 @@ mod tests {
         assert!(!failed.get().0.is_null());
         // SAFETY: Query only; the failed initialization must have dropped the HWND.
         assert!(!unsafe { IsWindow(failed.get()) }.as_bool());
-        let mut popup = create();
+        let mut popup = Session::create(
+            HWND::default(),
+            anchor,
+            &[
+                Row::command("Open Focuser", OPEN),
+                Row::separator(),
+                Row::command("Quit", QUIT),
+            ],
+            0xff4282ce,
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(popup.buttons.len(), 2);
+        assert!(popup.data.pages[0].width < popup.data.metrics.px(200));
         let button = popup.buttons[0].1;
         assert!(popup.handle(&MSG {
             hwnd: button,

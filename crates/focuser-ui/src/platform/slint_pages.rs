@@ -84,7 +84,6 @@ fn bind_timed(
         schedule: schedule::Draft::default(),
         allowances: allowances::PageState::default(),
         dashboard: dashboard::Dashboard::default(),
-        dashboard_tab: -1,
         dashboard_refreshed: None,
         applications: applications::Applications::default(),
         starters: slint_commands::starter_lists()?,
@@ -186,31 +185,27 @@ fn bind_timed(
             .map(|preset| preset.label.as_str())
             .chain(["Custom"]),
     ));
-    on!(on_dashboard_visibility_changed, |page, view| {
-        let visible = view.get_visible_dashboard_tab();
-        if page.dashboard_tab == visible {
-            return;
+    on!(on_dashboard_visibility_changed, |_page, view| {
+        if view.get_dashboard_visible() {
+            view.window().request_redraw();
+        } else {
+            view.set_dashboard_ready(false);
         }
-        let was_hidden = page.dashboard_tab < 0;
-        page.dashboard_tab = visible;
-        if visible >= 0 && was_hidden {
+    });
+    on!(on_dashboard_frame_presented, |page, view| {
+        if view.get_dashboard_visible() && !view.get_dashboard_ready() {
+            view.set_dashboard_ready(true);
             dashboard::Dashboard::live(&view, &page.state);
-            if visible == 1 {
-                page.refresh_overview(&view);
-            }
-        }
-        if was_hidden || visible == 1 {
             page.refresh_dashboard(&view);
         }
     });
     on!(on_dashboard_refresh, |page, view| {
-        if view.get_visible_dashboard_tab() == 1 {
-            page.refresh_overview(&view);
+        if page.dashboard_refresh_due(&view) {
+            page.refresh_dashboard(&view);
         }
-        page.refresh_dashboard(&view);
     });
     on!(on_dashboard_live, |page, view| {
-        if view.get_visible_dashboard_tab() >= 0 {
+        if view.get_dashboard_visible() && view.get_dashboard_ready() {
             dashboard::Dashboard::live(&view, &page.state);
         }
     });
@@ -219,7 +214,7 @@ fn bind_timed(
         dashboard::Dashboard::show_preset(&view, index);
     });
     on!(on_dashboard_focus_action, |page, view, action| {
-        if view.get_visible_dashboard_tab() >= 0 {
+        if view.get_dashboard_visible() && view.get_dashboard_ready() {
             let error =
                 dashboard::Dashboard::focus_command(&view, &page.state, page.selected, action)
                     .err()
@@ -228,27 +223,27 @@ fn bind_timed(
         }
     });
     on!(on_dashboard_range_changed, |page, view| {
-        if view.get_visible_dashboard_tab() == 1 {
-            page.refresh_dashboard(&view);
+        if view.get_dashboard_visible() && view.get_dashboard_ready() {
+            let result = page.dashboard.statistics(&view, &page.state);
+            view.set_dashboard_stats_error(result.err().unwrap_or_default().into());
         }
     });
     on!(on_dashboard_chart_changed, |page, view| {
-        if view.get_visible_dashboard_tab() == 1 {
+        if view.get_dashboard_visible() && view.get_dashboard_ready() {
             page.dashboard.publish_chart(&view);
         }
     });
     on!(on_dashboard_target_selected, |page, view, index| {
-        if view.get_visible_dashboard_tab() == 1 {
+        if view.get_dashboard_visible() && view.get_dashboard_ready() {
             page.dashboard.choose_target(&view, index);
         }
     });
     on!(on_dashboard_clear, |page, view| {
-        if view.get_visible_dashboard_tab() == 1 {
+        if view.get_dashboard_visible() && view.get_dashboard_ready() {
             let error = execute(&page.state, Command::ClearStatistics)
                 .err()
                 .map_or_else(String::new, |error| error.to_string());
             view.set_dashboard_clear_error(error.into());
-            page.refresh_overview(&view);
             page.refresh_dashboard(&view);
         }
     });
@@ -865,8 +860,7 @@ struct Page {
     schedule: schedule::Draft,
     allowances: allowances::PageState,
     dashboard: dashboard::Dashboard,
-    dashboard_tab: i32,
-    dashboard_refreshed: Option<((i32, i32), Instant)>,
+    dashboard_refreshed: Option<Instant>,
     applications: applications::Applications,
     starters: Vec<Starter>,
 }
@@ -877,68 +871,33 @@ fn application_feedback(view: &WebsitesWindow, result: Result<(), String>, succe
 }
 
 impl Page {
-    fn dashboard_scope(view: &WebsitesWindow) -> (i32, i32) {
-        let tab = view.get_visible_dashboard_tab();
-        (
-            tab,
-            if tab == 1 {
-                view.get_dashboard_range()
-            } else {
-                0
-            },
-        )
+    fn dashboard_refresh_due(&self, view: &WebsitesWindow) -> bool {
+        view.get_dashboard_visible()
+            && view.get_dashboard_ready()
+            && !self.dashboard_refreshed.is_some_and(|at| {
+                (self.now)().saturating_duration_since(at) < Duration::from_millis(250)
+            })
     }
 
     fn refresh_dashboard_on_focus(&mut self, view: &WebsitesWindow) {
-        let scope = Self::dashboard_scope(view);
-        // Visibility changes own the first refresh on navigation or restore.
-        // Win32 focus can immediately follow the same visibility change.
-        if scope.0 == self.dashboard_tab
-            && !self.dashboard_refreshed.is_some_and(|(last, at)| {
-                last == scope
-                    && (self.now)().saturating_duration_since(at) < Duration::from_millis(250)
-            })
-        {
-            if scope.0 >= 0 {
-                self.load_list_status(view, false);
-            }
-            if scope.0 == 1 {
-                self.refresh_overview(view);
-            }
+        if self.dashboard_refresh_due(view) {
+            self.load_list_status(view, false);
             self.refresh_dashboard(view);
         }
     }
 
-    fn refresh_overview(&mut self, view: &WebsitesWindow) -> bool {
-        let result = self.dashboard.overview(view, &self.state);
-        let successful = result.is_ok();
-        view.set_dashboard_overview_error(
-            result
-                .err()
-                .map_or_else(String::new, |error| error.to_string())
-                .into(),
-        );
-        successful
-    }
-
     fn refresh_dashboard(&mut self, view: &WebsitesWindow) {
-        let scope = Self::dashboard_scope(view);
-        let successful = match scope.0 {
-            0 => self.refresh_overview(view),
-            1 => {
-                let result = self.dashboard.statistics(view, &self.state);
-                let successful = result.is_ok();
-                view.set_dashboard_stats_error(
-                    result
-                        .err()
-                        .map_or_else(String::new, |error| error.to_string())
-                        .into(),
-                );
-                successful
+        if !view.get_dashboard_visible() || !view.get_dashboard_ready() {
+            return;
+        }
+        self.dashboard_refreshed = Some((self.now)());
+        match self.dashboard.refresh(view, &self.state) {
+            Ok(statistics) => {
+                view.set_dashboard_overview_error("".into());
+                view.set_dashboard_stats_error(statistics.err().unwrap_or_default().into());
             }
-            _ => return,
-        };
-        self.dashboard_refreshed = successful.then(|| (scope, (self.now)()));
+            Err(error) => view.set_dashboard_overview_error(error.into()),
+        }
     }
 
     fn list(&self, id: EntityId) -> Option<&BlockList> {
@@ -1603,12 +1562,15 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_loads_details_on_demand_and_refreshes_both_summaries_after_delete() {
+    fn dashboard_loads_details_after_first_frame_and_refreshes_both_summaries_after_delete() {
         use crate::platform::slint_backend::take_dashboard_requests;
         use chrono::{Days, Local};
         use std::cell::Cell;
 
-        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        use super::super::slint_visual_tests::{draw, setup};
+        use slint::{LogicalPosition, PhysicalSize, platform::WindowEvent};
+
+        let (surface, tick) = setup();
         let state = Arc::new(AppState::new_headless(
             BlockEngine::new(Database::open_in_memory().unwrap()).unwrap(),
         ));
@@ -1629,16 +1591,53 @@ mod tests {
         view.invoke_window_activated();
         assert_eq!(take_dashboard_requests(), 0);
         view.invoke_dashboard_visibility_changed();
+        view.invoke_dashboard_refresh();
+        view.invoke_dashboard_live();
+        assert_eq!(take_dashboard_requests(), 0);
+        assert_eq!(view.get_statistics_totals().row_count(), 0);
+
+        let (width, height) = (1100, 800);
+        view.show().unwrap();
+        surface.set_size(PhysicalSize::new(width as u32, height as u32));
+        tick(0);
+        let first = draw(&surface, width, height);
+        assert_eq!(take_dashboard_requests(), 0);
+        view.invoke_dashboard_frame_presented();
         assert_eq!(take_dashboard_requests(), 2);
         let overview = view.get_overview_stats();
         let activity = view.get_activity_days();
-        view.invoke_window_activated();
-        assert_eq!(take_dashboard_requests(), 0);
-        clock.set(clock.get() + Duration::from_secs(1));
-        view.invoke_window_activated();
-        assert_eq!(take_dashboard_requests(), 1);
-        assert!(view.get_overview_stats() == overview);
-        assert!(view.get_activity_days() == activity);
+        let totals = view.get_statistics_totals();
+        let days = view.get_dashboard_days();
+        let ranked = view.get_dashboard_ranked();
+        tick(0);
+        let loaded = draw(&surface, width, height);
+        assert_ne!(first, loaded);
+        if let Some(directory) = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW") {
+            let directory = PathBuf::from(directory);
+            std::fs::create_dir_all(&directory).unwrap();
+            let save = |name, pixels: Vec<slint::Rgb8Pixel>| {
+                let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
+                ppm.extend(
+                    pixels
+                        .into_iter()
+                        .flat_map(|pixel| [pixel.r, pixel.g, pixel.b]),
+                );
+                std::fs::write(directory.join(name), ppm).unwrap();
+            };
+            view.window().dispatch_event(WindowEvent::PointerScrolled {
+                position: LogicalPosition::new(700.0, 600.0),
+                delta_x: 0.0,
+                delta_y: -850.0,
+            });
+            tick(200);
+            view.window().request_redraw();
+            let scrolled = draw(&surface, width, height);
+            assert_ne!(loaded, scrolled, "statistics are reachable by scrolling");
+            save("dashboard.ppm", loaded);
+            save("dashboard-statistics.ppm", scrolled);
+        }
+        assert_eq!(overview.row_data(0).unwrap().value, "4");
+        assert_eq!(totals.row_data(0).unwrap().value, "11");
         assert_eq!(activity.row_count(), 7);
         assert_eq!(activity.row_data(1).unwrap().height, 1.0);
         assert_eq!(
@@ -1649,23 +1648,15 @@ mod tests {
             view.get_activity_summary(),
             "11 blocked attempts · 2m tracked activity"
         );
-        view.invoke_dashboard_live();
-        assert_eq!(take_dashboard_requests(), 1);
-        assert_eq!(view.get_overview_stats().row_data(0).unwrap().value, "4");
-        assert_eq!(view.get_statistics_totals().row_count(), 0);
-
-        view.set_dashboard_tab(1);
-        view.invoke_dashboard_visibility_changed();
-        assert_eq!(
-            view.get_statistics_totals().row_data(0).unwrap().value,
-            "11"
-        );
-        assert_eq!(take_dashboard_requests(), 1);
-        let totals = view.get_statistics_totals();
-        let days = view.get_dashboard_days();
-        let ranked = view.get_dashboard_ranked();
+        view.invoke_dashboard_frame_presented();
+        view.invoke_window_activated();
         view.invoke_dashboard_refresh();
-        assert_eq!(take_dashboard_requests(), 2);
+        assert_eq!(take_dashboard_requests(), 0);
+        clock.set(clock.get() + Duration::from_secs(1));
+        view.invoke_window_activated();
+        assert_eq!(take_dashboard_requests(), 1);
+        assert!(view.get_overview_stats() == overview);
+        assert!(view.get_activity_days() == activity);
         assert!(view.get_statistics_totals() == totals);
         assert!(view.get_dashboard_days() == days);
         assert!(view.get_dashboard_ranked() == ranked);
@@ -1706,7 +1697,9 @@ mod tests {
 
         view.set_page(3);
         view.invoke_dashboard_visibility_changed();
-        assert_eq!(take_dashboard_requests(), 3);
+        assert_eq!(take_dashboard_requests(), 0);
+        view.invoke_dashboard_frame_presented();
+        assert_eq!(take_dashboard_requests(), 2);
         assert_eq!(totals.row_data(0).unwrap().value, "9");
         view.invoke_dashboard_clear();
         assert_eq!(view.get_dashboard_ranked().row_count(), 0);

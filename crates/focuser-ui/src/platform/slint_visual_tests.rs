@@ -23,7 +23,7 @@ impl Platform for Clock {
     }
 }
 
-fn setup() -> (Rc<MinimalSoftwareWindow>, impl Fn(u64)) {
+pub(super) fn setup() -> (Rc<MinimalSoftwareWindow>, impl Fn(u64)) {
     let now = Rc::new(Cell::new(Duration::ZERO));
     let surface = MinimalSoftwareWindow::new(Default::default());
     slint::platform::set_platform(Box::new(Clock {
@@ -37,7 +37,7 @@ fn setup() -> (Rc<MinimalSoftwareWindow>, impl Fn(u64)) {
     })
 }
 
-fn draw(surface: &MinimalSoftwareWindow, width: usize, height: usize) -> Vec<Rgb8Pixel> {
+pub(super) fn draw(surface: &MinimalSoftwareWindow, width: usize, height: usize) -> Vec<Rgb8Pixel> {
     let mut pixels = vec![Rgb8Pixel::default(); width * height];
     assert!(surface.draw_if_needed(|renderer| {
         renderer.render(&mut pixels, width);

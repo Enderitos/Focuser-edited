@@ -62,12 +62,13 @@ fn stat(label: &str, value: impl ToString, hint: &str) -> DashboardStat {
 }
 
 impl Dashboard {
-    pub(super) fn overview(
+    pub(super) fn refresh(
         &mut self,
         view: &WebsitesWindow,
         state: &Backend,
-    ) -> anyhow::Result<()> {
+    ) -> Result<Result<(), String>, String> {
         let today = Local::now().date_naive();
+        let (from, stats_known) = self.statistics_range(view, today);
         let DashboardOverview {
             list_count,
             active,
@@ -76,15 +77,16 @@ impl Dashboard {
             next_unlock_secs,
             activity_revision,
             activity,
-        } = state
-            .call(Request::DashboardOverview {
-                date: today,
-                known: self
-                    .activity_revision
-                    .filter(|(date, _)| *date == today)
-                    .map(|(_, revision)| revision),
-            })
-            .map_err(anyhow::Error::msg)?;
+            statistics,
+        } = state.call(Request::DashboardOverview {
+            date: today,
+            known: self
+                .activity_revision
+                .filter(|(date, _)| *date == today)
+                .map(|(_, revision)| revision),
+            statistics_from: from,
+            statistics_known: stats_known,
+        })?;
         if let Some(activity) = activity {
             self.activity_revision = Some((today, activity_revision));
             self.blocked_today = activity[6].0;
@@ -157,7 +159,7 @@ impl Dashboard {
         });
         view.set_dashboard_has_lists(list_count != 0);
         view.set_dashboard_has_locks(locks != 0);
-        Ok(())
+        Ok(statistics.map(|statistics| self.publish_statistics(view, from, today, statistics)))
     }
 
     pub(super) fn live(view: &WebsitesWindow, state: &Backend) {
@@ -329,12 +331,11 @@ impl Dashboard {
         Ok(())
     }
 
-    pub(super) fn statistics(
-        &mut self,
+    fn statistics_range(
+        &self,
         view: &WebsitesWindow,
-        state: &Backend,
-    ) -> anyhow::Result<()> {
-        let to = Local::now().date_naive();
+        to: NaiveDate,
+    ) -> (NaiveDate, Option<(i64, u64)>) {
         let span = RANGE_DAYS[view.get_dashboard_range().clamp(0, 3) as usize];
         let from = to - Days::new(span - 1);
         let known = self
@@ -342,9 +343,28 @@ impl Dashboard {
             .as_ref()
             .filter(|stats| stats.from == from && stats.to == to)
             .map(|stats| stats.revision);
-        let DashboardStatistics { revision, rows } = state
-            .call(Request::DashboardStatistics { from, to, known })
-            .map_err(anyhow::Error::msg)?;
+        (from, known)
+    }
+
+    pub(super) fn statistics(
+        &mut self,
+        view: &WebsitesWindow,
+        state: &Backend,
+    ) -> Result<(), String> {
+        let to = Local::now().date_naive();
+        let (from, known) = self.statistics_range(view, to);
+        let statistics = state.call(Request::DashboardStatistics { from, to, known })?;
+        self.publish_statistics(view, from, to, statistics);
+        Ok(())
+    }
+
+    fn publish_statistics(
+        &mut self,
+        view: &WebsitesWindow,
+        from: NaiveDate,
+        to: NaiveDate,
+        DashboardStatistics { revision, rows }: DashboardStatistics,
+    ) {
         if let Some(rows) = rows {
             if let Some(stats) = self
                 .stats
@@ -361,7 +381,6 @@ impl Dashboard {
             }
         }
         self.publish_chart(view);
-        Ok(())
     }
 
     pub(super) fn choose_target(&mut self, view: &WebsitesWindow, index: i32) {

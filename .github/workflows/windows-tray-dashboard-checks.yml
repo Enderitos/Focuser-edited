@@ -1,0 +1,53 @@
+name: Windows tray and Dashboard checks
+
+on:
+  push:
+    branches: [codex/focuser-1.0-tray-dashboard-fixes]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tray-dashboard-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  focused:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: 1.100.1
+          targets: x86_64-pc-windows-msvc
+      - name: Verify Defender is active
+        shell: powershell
+        run: ./.github/scripts/require_test_defender.ps1
+      - name: Test tray, Dashboard and Slint lifecycle
+        shell: pwsh
+        env:
+          FOCUSER_DASHBOARD_PREVIEW: ${{ runner.temp }}/focuser-dashboard-preview
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $cargoArgs = @('--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'focuser-ui', '--no-default-features', '--features', 'native-slint', '--bin', 'focuser-ui')
+          cargo test @cargoArgs platform::tray:: -- --skip native_tray_dispatches_shell_and_http_events --test-threads=1
+          cargo test @cargoArgs dashboard
+          cargo test @cargoArgs platform::slint_websites::tests::
+          cargo test @cargoArgs platform::slint_process::tests::repeated_opens_during_cleanup_wait_for_one_fresh_worker
+          cargo test @cargoArgs platform::slint_process::tests::official_http_rules_survive_an_unresponsive_and_terminated_ui
+      - name: Compile the classic native fallback
+        run: cargo check --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-tray
+      - name: Upload rendered Dashboard frames
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dashboard-rendered-frames
+          path: ${{ runner.temp }}/focuser-dashboard-preview/*.ppm
+          if-no-files-found: error

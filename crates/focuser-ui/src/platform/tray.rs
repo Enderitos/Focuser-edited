@@ -35,6 +35,11 @@ const TRAY_RETRY_TIMER: usize = 1;
 const TRAY_MENU: usize = 0;
 const OPEN: usize = 1;
 const QUIT: usize = 2;
+// One pointer-sized slot on the hidden owner. Only its GUI thread accesses it,
+// including when Win32 dispatches synchronously inside TrackPopupMenuEx.
+const POPUP_IDLE: isize = 0;
+const POPUP_QUEUED: isize = 1;
+const POPUP_OPEN: isize = 2;
 static RECEIVER: AtomicIsize = AtomicIsize::new(0);
 static SHOW_WEBSITES_REQUESTED: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "native-slint")]
@@ -169,7 +174,7 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
             Some(icon) => icon.0,
             None => LoadIconW(None, IDI_APPLICATION)?,
         };
-        let window = create_tray_window(instance)?;
+        let window = create_tray_window(instance, w!("FocuserNativeTray"))?;
         let notifications = Notifications::register(window);
         if elevated && let Err(error) = maintenance::advertise(window) {
             tracing::warn!(%error, "Could not advertise Focuser upgrade shutdown");
@@ -264,14 +269,14 @@ fn finish_direct_start(
     Ok(Some(listener))
 }
 
-fn create_tray_window(instance: HINSTANCE) -> anyhow::Result<HWND> {
+fn create_tray_window(instance: HINSTANCE, class: windows::core::PCWSTR) -> anyhow::Result<HWND> {
     // SAFETY: The owning UI thread registers the class and creates the window.
     unsafe {
-        let class = w!("FocuserNativeTray");
         let window_class = WNDCLASSW {
             hInstance: instance,
             lpszClassName: class,
             lpfnWndProc: Some(default_window_proc),
+            cbWndExtra: size_of::<isize>() as i32,
             ..Default::default()
         };
         anyhow::ensure!(
@@ -332,10 +337,29 @@ unsafe extern "system" fn default_window_proc(
     {
         tracing::warn!(%error, "Could not record Windows session shutdown");
     }
+    if message == WM_CLOSE {
+        // This hidden owner has no close affordance. Only authorized commands
+        // or Windows session shutdown can stop the resident.
+        return LRESULT(0);
+    }
     if message == TRAY {
-        if let Some(action) = tray_notification(wparam, lparam) {
-            // SAFETY: Post only the scalar action to this same window.
-            let _ = unsafe { PostMessageW(window, TRAY_ACTION, WPARAM(action), LPARAM(0)) };
+        // SAFETY: The notification owner and its extra slot live on this thread.
+        unsafe {
+            match tray_notification(wparam, lparam) {
+                Some(TRAY_MENU) if GetWindowLongPtrW(window, 0) == POPUP_IDLE => {
+                    SetWindowLongPtrW(window, 0, POPUP_QUEUED);
+                    if let Err(error) =
+                        PostMessageW(window, TRAY_ACTION, WPARAM(TRAY_MENU), LPARAM(0))
+                    {
+                        SetWindowLongPtrW(window, 0, POPUP_IDLE);
+                        tracing::warn!(%error, "Could not queue the Focuser tray menu");
+                    }
+                }
+                Some(OPEN) => {
+                    let _ = PostMessageW(window, TRAY_ACTION, WPARAM(OPEN), LPARAM(0));
+                }
+                _ => {}
+            }
         }
         return LRESULT(0);
     }
@@ -372,6 +396,28 @@ fn set_icon_version(icon: &NOTIFYICONDATAW) {
     let _ = unsafe { Shell_NotifyIconW(NIM_SETVERSION, &descriptor) };
 }
 
+struct OpenPopup(HWND);
+
+impl OpenPopup {
+    fn begin(window: HWND) -> Option<Self> {
+        // SAFETY: Only the owner thread changes this window's extra slot.
+        unsafe {
+            if GetWindowLongPtrW(window, 0) != POPUP_QUEUED {
+                return None;
+            }
+            SetWindowLongPtrW(window, 0, POPUP_OPEN);
+        }
+        Some(Self(window))
+    }
+}
+
+impl Drop for OpenPopup {
+    fn drop(&mut self) {
+        // SAFETY: The owner outlives the popup, including native modal tracking.
+        unsafe { SetWindowLongPtrW(self.0, 0, POPUP_IDLE) };
+    }
+}
+
 unsafe fn message_loop(
     window: HWND,
     icon: &mut NOTIFYICONDATAW,
@@ -388,13 +434,14 @@ unsafe fn message_loop(
     #[cfg(feature = "native-slint")]
     let mut window_process = WindowProcess::new(elevated);
     let mut message = MSG::default();
-    let mut acrylic = None::<(menu::Session, Vec<menu::GrantEntry>, i64)>;
+    let mut acrylic = None::<(menu::Session, OpenPopup, Vec<menu::GrantEntry>, i64)>;
     // SAFETY: The window, icon descriptor and message storage stay live on
     // the GUI thread for the loop. The override window owns its controls.
     unsafe {
         loop {
-            if let Some(result) = acrylic.as_mut().and_then(|(popup, _, _)| popup.update()) {
-                let (popup, grants, now_ms) = acrylic.take().expect("the flyout is open");
+            if let Some(result) = acrylic.as_mut().and_then(|(popup, ..)| popup.update())
+                && let Some((popup, _open, grants, now_ms)) = acrylic.take()
+            {
                 drop(popup);
                 let chosen = match result {
                     menu::Outcome::Command(command) => command,
@@ -409,9 +456,8 @@ unsafe fn message_loop(
                         selection
                     }
                 };
-                let selection = dispatch_menu_selection(state, icon, &grants, chosen);
-                if selection != 0 {
-                    PostMessageW(window, TRAY_ACTION, WPARAM(selection), LPARAM(0))?;
+                if handle_menu_selection(state, icon, &grants, chosen) {
+                    return Ok(false);
                 }
             }
             #[cfg(feature = "native-slint")]
@@ -448,14 +494,16 @@ unsafe fn message_loop(
             match GetMessageW(&mut message, None, 0, 0).0 {
                 -1 => return Err(windows::core::Error::from_win32().into()),
                 0 => {
-                    super::startup_recovery::note_exit()?;
-                    return Ok(false);
+                    // No resident command posts WM_QUIT. It can also surface
+                    // from a nested system menu loop, without authorization.
+                    tracing::warn!("Ignoring unsolicited WM_QUIT on the resident tray thread");
+                    continue;
                 }
                 _ => {}
             }
             if acrylic
                 .as_ref()
-                .is_some_and(|(popup, _, _)| popup.handle(&message))
+                .is_some_and(|(popup, ..)| popup.handle(&message))
             {
                 continue;
             }
@@ -482,34 +530,26 @@ unsafe fn message_loop(
                     }
                 }
                 TRAY_ACTION if message.hwnd == window => {
-                    let action = if message.wParam.0 == TRAY_MENU {
-                        drop(acrylic.take());
-                        let (grants, now_ms) = menu_grants(state);
-                        match menu::open(window, icon.uID, &grants, now_ms) {
-                            menu::Menu::Acrylic(popup) => {
-                                acrylic = Some((popup, grants, now_ms));
-                                0
-                            }
-                            menu::Menu::Native(selection) => {
-                                // The native modal loop can consume timer and refresh messages.
-                                countdown.refresh(icon, state, false);
-                                dispatch_menu_selection(state, icon, &grants, selection)
+                    match message.wParam.0 {
+                        OPEN => SHOW_WEBSITES_REQUESTED.store(true, Ordering::Relaxed),
+                        TRAY_MENU => {
+                            let Some(open) = OpenPopup::begin(window) else {
+                                continue;
+                            };
+                            let (grants, now_ms) = menu_grants(state);
+                            match menu::open(window, icon.uID, &grants, now_ms) {
+                                menu::Menu::Acrylic(popup) => {
+                                    acrylic = Some((popup, open, grants, now_ms));
+                                }
+                                menu::Menu::Native(selection) => {
+                                    // Tracking can consume timer and refresh messages.
+                                    countdown.refresh(icon, state, false);
+                                    if handle_menu_selection(state, icon, &grants, selection) {
+                                        return Ok(false);
+                                    }
+                                }
                             }
                         }
-                    } else {
-                        message.wParam.0
-                    };
-                    match action {
-                        OPEN => SHOW_WEBSITES_REQUESTED.store(true, Ordering::Relaxed),
-                        QUIT => match super::maintenance::protection_check(
-                            state,
-                            super::startup_recovery::note_exit,
-                        ) {
-                            Ok(()) => return Ok(false),
-                            Err(error) => {
-                                balloon(icon, "Could not quit Focuser", &error.to_string())
-                            }
-                        },
                         _ => {}
                     }
                 }
@@ -622,6 +662,25 @@ fn menu_grants(state: &AppState) -> (Vec<menu::GrantEntry>, i64) {
         ))
     });
     (grants, now.timestamp_millis())
+}
+
+fn handle_menu_selection(
+    state: &AppState,
+    icon: &NOTIFYICONDATAW,
+    grants: &[menu::GrantEntry],
+    selection: usize,
+) -> bool {
+    match dispatch_menu_selection(state, icon, grants, selection) {
+        OPEN => SHOW_WEBSITES_REQUESTED.store(true, Ordering::Relaxed),
+        QUIT => {
+            match super::maintenance::protection_check(state, super::startup_recovery::note_exit) {
+                Ok(()) => return true,
+                Err(error) => balloon(icon, "Could not quit Focuser", &error.to_string()),
+            }
+        }
+        _ => {}
+    }
+    false
 }
 
 fn dispatch_menu_selection(
@@ -989,6 +1048,48 @@ mod tests {
     }
 
     #[test]
+    fn rapid_tray_requests_coalesce_before_open_and_during_modal_dispatch() {
+        let class = w!("FocuserTrayCoalescingTest");
+        // SAFETY: This thread owns the test window, class and message queue.
+        unsafe {
+            let instance = HINSTANCE(GetModuleHandleW(None).unwrap().0);
+            let window = create_tray_window(instance, class).unwrap();
+            let click = || {
+                SendMessageW(
+                    window,
+                    TRAY,
+                    WPARAM(0),
+                    LPARAM(((ICON_ID << 16) | WM_CONTEXTMENU) as isize),
+                );
+            };
+            for _ in 0..64 {
+                click();
+            }
+            assert_eq!(next_message(window, TRAY_ACTION).wParam.0, TRAY_MENU);
+            let popup = OpenPopup::begin(window).unwrap();
+            for _ in 0..64 {
+                click();
+            }
+            let mut queued = MSG::default();
+            assert!(
+                !PeekMessageW(&mut queued, window, TRAY_ACTION, TRAY_ACTION, PM_REMOVE).as_bool()
+            );
+            assert!(OpenPopup::begin(window).is_none());
+
+            SendMessageW(window, WM_CLOSE, WPARAM(0), LPARAM(0));
+            assert!(IsWindow(window).as_bool());
+            drop(popup);
+            assert!(OpenPopup::begin(window).is_none());
+            click();
+            assert_eq!(next_message(window, TRAY_ACTION).wParam.0, TRAY_MENU);
+            drop(OpenPopup::begin(window).unwrap());
+
+            DestroyWindow(window).unwrap();
+            UnregisterClassW(class, instance).unwrap();
+        }
+    }
+
+    #[test]
     fn menu_commands_cancel_only_the_selected_grants_and_keep_quit_protected() {
         use focuser_common::types::{BlockList, IntentionalOverride, Protection, WebsiteRule};
         use focuser_core::intentional_override::{OverrideReply, OverrideRequest};
@@ -1033,6 +1134,8 @@ mod tests {
         let (grants, _) = menu_grants(&state);
         assert_eq!(grants.len(), 3);
         let icon = NOTIFYICONDATAW::default();
+        assert!(!handle_menu_selection(&state, &icon, &grants, 0));
+        assert!(!handle_menu_selection(&state, &icon, &grants, QUIT));
         assert_eq!(
             dispatch_menu_selection(&state, &icon, &grants, menu::FIRST_GRANT + 3),
             0
@@ -1239,7 +1342,7 @@ mod tests {
     fn native_tray_dispatches_shell_and_http_events() {
         // SAFETY: The test registers and dispatches the test windows on this thread.
         let instance = HINSTANCE(unsafe { GetModuleHandleW(None) }.unwrap().0);
-        let window = create_tray_window(instance).unwrap();
+        let window = create_tray_window(instance, w!("FocuserNativeTray")).unwrap();
         #[cfg(not(feature = "native-slint"))]
         let branded = window_icon(instance).expect("executable contains the Focuser icon");
         #[cfg(not(feature = "native-slint"))]

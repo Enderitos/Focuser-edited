@@ -243,7 +243,6 @@ component DailyChart inherits VerticalLayout {
 }
 
 export component DashboardPage inherits VerticalLayout {
-    in-out property <int> dashboard-tab: 0;
     in-out property <int> dashboard-range: 1;
     in-out property <int> dashboard-chart: 0;
     in property <int> dashboard-focus-list: -1;
@@ -513,18 +512,8 @@ export component DashboardPage inherits VerticalLayout {
                     }
                 }
             }
-            HorizontalLayout {
-                spacing: 8px;
-                SectionTitle { text: "Detailed statistics"; horizontal-stretch: 1; }
-                ActionButton {
-                    label: root.dashboard-tab == 1 ? "Hide details" : "Show details";
-                    hint: root.dashboard-tab == 1 ? "Collapse detailed statistics" : "Expand detailed statistics";
-                    outlined: true;
-                    control-height: Theme.compact-control-height;
-                    clicked => { root.dashboard-tab = root.dashboard-tab == 1 ? 0 : 1; }
-                }
-            }
-            if root.dashboard-tab == 1: VerticalLayout {
+            SectionTitle { text: "Detailed statistics"; }
+            VerticalLayout {
                 spacing: 10px;
                 HorizontalLayout {
                     spacing: 8px;

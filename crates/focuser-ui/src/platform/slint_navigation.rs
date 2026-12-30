@@ -16,7 +16,6 @@ pub(super) const ALLOWANCES: i32 = 6;
 pub(super) struct Navigation {
     pub page: i32,
     pub dashboard: i32,
-    pub dashboard_tab: i32,
     pub rules: i32,
 }
 
@@ -25,7 +24,6 @@ impl Default for Navigation {
         Self {
             page: DASHBOARD,
             dashboard: DASHBOARD,
-            dashboard_tab: 0,
             rules: WEBSITES,
         }
     }
@@ -35,10 +33,9 @@ impl Navigation {
     fn parse(value: &str) -> Option<Self> {
         let fields: Vec<_> = value.split_whitespace().collect();
         match fields.as_slice() {
-            ["v2", page, dashboard, dashboard_tab, rules] => Some(Self {
+            ["v2", page, dashboard, "0" | "1", rules] => Some(Self {
                 page: leaf(page)?,
                 dashboard: leaf(dashboard).filter(|p| matches!(*p, DASHBOARD | BLOCK_LISTS))?,
-                dashboard_tab: dashboard_tab.parse().ok().filter(|n| matches!(n, 0 | 1))?,
                 rules: leaf(rules)
                     .filter(|p| matches!(*p, WEBSITES | APPLICATIONS | ALLOWANCES))?,
             }),
@@ -72,10 +69,7 @@ impl Navigation {
     pub(super) fn save(self, path: &Path) -> std::io::Result<()> {
         write_preference(
             path,
-            &format!(
-                "v2 {} {} {} {}",
-                self.page, self.dashboard, self.dashboard_tab, self.rules
-            ),
+            &format!("v2 {} {} 1 {}", self.page, self.dashboard, self.rules),
         )
     }
 }
@@ -139,9 +133,11 @@ mod tests {
         let preferences = Navigation {
             page: SETTINGS,
             dashboard: DASHBOARD,
-            dashboard_tab: 1,
             rules: ALLOWANCES,
         };
+        // Older versions persisted whether the now-always-visible details were open.
+        assert_eq!(Navigation::parse("v2 4 3 0 6"), Some(preferences));
+        assert_eq!(Navigation::parse("v2 4 3 1 6"), Some(preferences));
         preferences.save(&path).unwrap();
         assert_eq!(Navigation::load(&path), preferences);
         for invalid in [

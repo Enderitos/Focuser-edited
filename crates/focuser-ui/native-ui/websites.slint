@@ -320,14 +320,11 @@ export component WebsitesWindow inherits Window {
     callback app-load-icon(string);
     callback app-icons-ready();
     callback page-changed(int);
-    callback dashboard-tab-changed();
     changed page => {
         if (root.dashboard-section) { root.remembered-dashboard-page = root.page; }
         if (root.rules-section) { root.remembered-rules-page = root.page; }
         root.page-changed(root.page);
     }
-    changed dashboard-tab => { root.dashboard-tab-changed(); }
-    in-out property <int> dashboard-tab: 0;
     in-out property <int> dashboard-range: 1;
     in-out property <int> dashboard-chart: 0;
     in-out property <int> dashboard-focus-preset: 0;
@@ -374,24 +371,25 @@ export component WebsitesWindow inherits Window {
     callback dashboard-target-selected(int);
     callback dashboard-clear();
     callback dashboard-retry();
-    out property <int> visible-dashboard-tab: root.page == 3 && !root.minimized
-        ? root.dashboard-tab : -1;
+    out property <bool> dashboard-visible: root.page == 3 && !root.minimized;
+    in property <bool> dashboard-ready: false;
+    callback dashboard-frame-presented();
     callback dashboard-visibility-changed();
     callback dashboard-refresh();
     callback dashboard-live();
     callback dashboard-range-changed();
     callback dashboard-chart-changed();
-    changed visible-dashboard-tab => { root.dashboard-visibility-changed(); }
+    changed dashboard-visible => { root.dashboard-visibility-changed(); }
     changed dashboard-range => { root.dashboard-range-changed(); }
     changed dashboard-chart => { root.dashboard-chart-changed(); }
     Timer {
         interval: 5s;
-        running: root.visible-dashboard-tab >= 0;
+        running: root.dashboard-visible && root.dashboard-ready;
         triggered => { root.dashboard-refresh(); }
     }
     Timer {
         interval: 1s;
-        running: root.visible-dashboard-tab >= 0;
+        running: root.dashboard-visible && root.dashboard-ready;
         triggered => { root.dashboard-live(); }
     }
     out property <int> tab: 0;
@@ -783,7 +781,6 @@ export component WebsitesWindow inherits Window {
             if root.page == 3: DashboardPage {
                 width: min(parent.width, Theme.content-max-width);
                 x: (parent.width - self.width) / 2;
-                dashboard-tab <=> root.dashboard-tab;
                 dashboard-range <=> root.dashboard-range;
                 dashboard-chart <=> root.dashboard-chart;
                 dashboard-focus-list: root.selected;

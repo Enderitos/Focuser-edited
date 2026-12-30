@@ -221,7 +221,6 @@ fn show_websites(state: Arc<Backend>, page_path: Option<std::path::PathBuf>) -> 
         .unwrap_or_default();
     view.set_remembered_dashboard_page(preference.dashboard);
     view.set_remembered_rules_page(preference.rules);
-    view.set_dashboard_tab(preference.dashboard_tab);
     view.set_page(preference.page);
     let list_path = page_path
         .as_ref()
@@ -235,7 +234,6 @@ fn show_websites(state: Arc<Backend>, page_path: Option<std::path::PathBuf>) -> 
                 let current = navigation::Navigation {
                     page: view.get_page(),
                     dashboard: view.get_remembered_dashboard_page(),
-                    dashboard_tab: view.get_dashboard_tab(),
                     rules: view.get_remembered_rules_page(),
                 };
                 if last.get() != current {
@@ -249,8 +247,6 @@ fn show_websites(state: Arc<Backend>, page_path: Option<std::path::PathBuf>) -> 
     });
     let save = save_navigation.clone();
     view.on_page_changed(move |_| save());
-    let save = save_navigation.clone();
-    view.on_dashboard_tab_changed(move || save());
     let override_state = state.clone();
     view.on_open_intentional_override(move || {
         open(
@@ -300,6 +296,7 @@ fn show_websites(state: Arc<Backend>, page_path: Option<std::path::PathBuf>) -> 
         .then(|| Rc::new(Cell::new(None::<Stamp>)));
     let mut first_redraw = published.clone();
     let mut first_key = timing;
+    let dashboard_frame_queued = Rc::new(Cell::new(false));
     view.window().on_winit_window_event(move |_, event| {
         if matches!(event, WindowEvent::RedrawRequested)
             && let Some(view) = weak.upgrade()
@@ -334,6 +331,28 @@ fn show_websites(state: Arc<Backend>, page_path: Option<std::path::PathBuf>) -> 
                     after_redraw.mark("event_loop_after_first_redraw");
                 }
             });
+        }
+        if matches!(event, WindowEvent::RedrawRequested)
+            && let Some(view) = weak.upgrade()
+            && view.window().is_visible()
+            && view.get_dashboard_visible()
+            && !view.get_dashboard_ready()
+            && !dashboard_frame_queued.replace(true)
+        {
+            let weak = view.as_weak();
+            let queued = dashboard_frame_queued.clone();
+            if slint::spawn_local(async move {
+                queued.set(false);
+                if let Some(view) = weak.upgrade()
+                    && view.window().is_visible()
+                {
+                    view.invoke_dashboard_frame_presented();
+                }
+            })
+            .is_err()
+            {
+                dashboard_frame_queued.set(false);
+            }
         }
         if first_key.is_enabled()
             && matches!(event, WindowEvent::KeyboardInput { event, is_synthetic: false, .. }

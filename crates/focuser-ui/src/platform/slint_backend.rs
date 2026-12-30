@@ -22,6 +22,8 @@ pub(super) enum Request {
     DashboardOverview {
         date: NaiveDate,
         known: Option<(i64, u64)>,
+        statistics_from: NaiveDate,
+        statistics_known: Option<(i64, u64)>,
     },
     DashboardLive,
     DashboardStatistics {
@@ -186,6 +188,7 @@ pub(super) struct DashboardOverview {
     pub next_unlock_secs: Option<u64>,
     pub activity_revision: (i64, u64),
     pub activity: Option<[(u64, u64); 7]>,
+    pub statistics: Result<DashboardStatistics, String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -198,6 +201,22 @@ pub(super) struct DashboardLive {
 pub(super) struct DashboardStatistics {
     pub revision: (i64, u64),
     pub rows: Option<Vec<UsageStat>>,
+}
+
+fn dashboard_statistics(
+    engine: &focuser_core::BlockEngine,
+    from: NaiveDate,
+    to: NaiveDate,
+    known: Option<(i64, u64)>,
+) -> Result<DashboardStatistics, String> {
+    if !(0..90).contains(&(to - from).num_days()) {
+        return Err("Invalid dashboard statistics range.".into());
+    }
+    let (revision, rows) = engine
+        .db()
+        .get_stats_if_changed(from, to, known)
+        .map_err(|error| error.to_string())?;
+    Ok(DashboardStatistics { revision, rows })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -317,7 +336,12 @@ pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
             .map_err(|error| error.to_string())?;
             reply(sites.unwrap_or_default())
         }
-        Request::DashboardOverview { date, known } => {
+        Request::DashboardOverview {
+            date,
+            known,
+            statistics_from,
+            statistics_known,
+        } => {
             let start = date
                 .checked_sub_days(chrono::Days::new(6))
                 .ok_or("Invalid dashboard activity range.")?;
@@ -341,6 +365,7 @@ pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
                 next_unlock_secs: None,
                 activity_revision,
                 activity,
+                statistics: dashboard_statistics(&engine, statistics_from, date, statistics_known),
             };
             let now = focuser_common::blocking_time::local_now();
             let focus_lock = engine.locked_focus_session().map(|(list_id, _)| list_id);
@@ -382,17 +407,10 @@ pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
             reply(DashboardLive { grants, focus })
         }
         Request::DashboardStatistics { from, to, known } => {
-            // This private request has the dashboard's maximum supported range.
-            if !(0..90).contains(&(to - from).num_days()) {
-                return Err("Invalid dashboard statistics range.".into());
-            }
             let engine = state.engine.lock().map_err(|_| "engine lock poisoned")?;
-            let (revision, rows) = engine
-                .db()
-                .get_stats_if_changed(from, to, known)
-                .map_err(|error| error.to_string())?;
+            let statistics = dashboard_statistics(&engine, from, to, known)?;
             drop(engine);
-            reply(DashboardStatistics { revision, rows })
+            reply(statistics)
         }
         Request::ListSnapshot {
             selected,
