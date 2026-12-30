@@ -295,6 +295,102 @@ fn dropdown_measures_long_labels_at_windows_scale_factors() {
 }
 
 #[test]
+fn dropdown_cascades_with_pointer_keys_and_window_edges() {
+    use super::DropdownTestWindow;
+    use slint::platform::Key;
+
+    let (surface, tick) = setup();
+    let view = DropdownTestWindow::new().unwrap();
+    view.set_labels(slint::ModelRc::new(slint::VecModel::from(vec![
+        "Website".into(),
+        "Executable name".into(),
+        "Full executable path".into(),
+        "Window title contains".into(),
+        "Executable folder".into(),
+    ])));
+    view.set_branch_index(1);
+    view.set_list_index(0);
+    view.global::<Theme>().set_reduced_motion(true);
+    view.show().unwrap();
+    surface.set_size(PhysicalSize::new(640, 320));
+    tick(0);
+
+    let click = |x, y| {
+        let position = LogicalPosition::new(x, y);
+        view.window().dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+        view.window().dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
+    };
+    let hover = |x, y| {
+        view.window().dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(x, y),
+        });
+    };
+    let key = |text: Key| {
+        view.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.into() });
+    };
+
+    click(30., 32.);
+    assert!(view.get_popup_open());
+    assert!(!view.get_submenu_open());
+    hover(30., 120.);
+    tick(1);
+    assert!(view.get_submenu_open());
+    assert!(!view.get_submenu_opens_left());
+    hover(204., 154.);
+    click(204., 154.);
+    assert_eq!(view.get_current_index(), 2);
+    assert_eq!(view.get_selections(), 1);
+    assert!(!view.get_popup_open());
+
+    key(Key::Return);
+    assert!(view.get_popup_open());
+    key(Key::RightArrow);
+    assert!(view.get_submenu_open());
+    key(Key::DownArrow);
+    key(Key::Return);
+    assert_eq!(view.get_current_index(), 3);
+    assert!(!view.get_popup_open());
+
+    view.invoke_open_picker();
+    key(Key::RightArrow);
+    key(Key::Escape);
+    assert!(!view.get_submenu_open());
+    assert!(view.get_popup_open());
+    key(Key::Escape);
+    assert!(!view.get_popup_open());
+
+    view.set_picker_x(450.);
+    tick(2);
+    click(480., 32.);
+    click(480., 120.);
+    assert!(view.get_submenu_open());
+    assert!(view.get_submenu_opens_left());
+    click(424., 220.);
+    assert_eq!(view.get_current_index(), 4);
+    assert!(!view.get_popup_open());
+
+    view.invoke_open_picker();
+    hover(480., 120.);
+    assert!(view.get_submenu_open());
+    click(25., 280.);
+    assert!(!view.get_popup_open());
+    assert!(!view.get_submenu_open());
+
+    view.invoke_open_picker();
+    click(480., 84.);
+    assert_eq!(view.get_current_index(), 0);
+    assert!(!view.get_popup_open());
+    assert!(slint::platform::duration_until_next_timer_update().is_none());
+}
+
+#[test]
 fn dropdown_animates_and_accepts_keys_before_opening_finishes() {
     use super::DropdownTestWindow;
     use slint::platform::Key;

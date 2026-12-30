@@ -1878,6 +1878,34 @@ mod tests {
                     height,
                     frame,
                 );
+                if page == navigation::ALLOWANCES {
+                    let position = LogicalPosition::new(92.0, 370.0);
+                    view.window().dispatch_event(WindowEvent::PointerPressed {
+                        position,
+                        button: PointerEventButton::Left,
+                    });
+                    view.window().dispatch_event(WindowEvent::PointerReleased {
+                        position,
+                        button: PointerEventButton::Left,
+                    });
+                    view.window().dispatch_event(WindowEvent::KeyPressed {
+                        text: slint::platform::Key::RightArrow.into(),
+                    });
+                    at += 100;
+                    tick(at);
+                    save_frame(
+                        &directory,
+                        &format!("allowance-type-{width}.ppm"),
+                        width,
+                        height,
+                        draw(&surface, width, height),
+                    );
+                    for _ in 0..2 {
+                        view.window().dispatch_event(WindowEvent::KeyPressed {
+                            text: slint::platform::Key::Escape.into(),
+                        });
+                    }
+                }
             }
         }
     }

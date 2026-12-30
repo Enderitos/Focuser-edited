@@ -337,8 +337,10 @@ export component AllowancesPage inherits Rectangle {
                             kind-picker := ComboBox {
                                 enabled: root.edit-id == "";
                                 model: ["Website", "Executable name", "Full executable path", "Window title contains", "Executable folder"];
+                                branch-index: 1;
+                                branch-label: "Application";
                                 current-index <=> root.kind;
-                                accessible-label: "Type";
+                                accessible-label: "Allowance type";
                             }
                         }
                         VerticalLayout {

@@ -187,8 +187,64 @@ export component HoldAction inherits Rectangle {
     }
 }
 
+component DropdownRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> highlighted;
+    in property <bool> branch;
+    in property <bool> expanded;
+    in property <bool> interactive: true;
+    callback chosen();
+    callback hovered();
+
+    border-radius: 6px;
+    background: root.highlighted ? Theme.accent-surface : pointer.has-hover ? Theme.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.label;
+    accessible-item-selectable: !root.branch;
+    accessible-item-selected: root.highlighted;
+    accessible-expandable: root.branch;
+    accessible-expanded: root.expanded;
+    accessible-action-expand => { if root.branch && root.interactive { root.chosen(); } }
+    accessible-action-default => { if root.interactive { root.chosen(); } }
+    if option.preferred-width > option.width: Tooltip { text: @markdown("\{root.label}"); }
+    option := Copy {
+        x: 8px; width: parent.width - (root.branch ? 32px : 22px);
+        text: root.label;
+        overflow: elide;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    if root.branch: Image {
+        x: parent.width - 23px;
+        width: 14px; height: 14px;
+        source: @image-url("chevron-down.svg");
+        transform-rotation: -90deg;
+        colorize: Theme.muted;
+        accessible-role: none;
+    }
+    pointer := TouchArea {
+        enabled: root.interactive;
+        changed has-hover => { if self.has-hover { root.hovered(); } }
+        clicked => { root.chosen(); }
+    }
+}
+
 export component ComboBox inherits Rectangle {
     in property <[string]> model;
+    // The branch replaces the trailing choices in the primary popup. The
+    // caller still sees one flat set of selectable values and indices.
+    in property <int> branch-index: -1;
+    in property <string> branch-label;
+    private property <bool> cascading: root.branch-index >= 0 && root.branch-index < root.model.length;
+    private property <int> primary-count: root.cascading ? root.branch-index + 1 : root.model.length;
+    private property <int> child-count: root.cascading ? root.model.length - root.branch-index : 0;
+    private property <int> primary-index;
+    private property <int> child-index;
+    private property <bool> branch-open;
+    out property <bool> submenu-open: root.branch-open && menu.is-open;
+    private property <float> submenu-progress: root.branch-open ? 1 : 0;
+    animate submenu-progress { duration: root.motion ? 150ms : 0ms; easing: ease-out; }
+    private property <bool> child-visible: root.submenu-open || root.submenu-progress > 0;
     in property <bool> enabled: true;
     in-out property <int> current-index: 0;
     out property <string> current-value: root.model[root.current-index];
@@ -197,7 +253,16 @@ export component ComboBox inherits Rectangle {
     callback selected(string);
 
     out property <length> label-width: longest.preferred-width + 46px;
-    out property <length> menu-width: min(max(root.width, longest.preferred-width + 40px), max(root.width, Theme.viewport-width - 16px));
+    out property <length> menu-width: min(max(root.width, (root.cascading ? primary-labels.preferred-width : longest.preferred-width) + 40px), max(root.width, Theme.viewport-width - 16px));
+    private property <length> child-width: min(child-labels.preferred-width + 40px, max(1px, Theme.viewport-width - root.menu-width));
+    private property <length> anchor-x: clamp(root.absolute-position.x, 0px, max(0px, Theme.viewport-width - root.menu-width));
+    out property <bool> submenu-opens-left: root.cascading && root.anchor-x + root.menu-width + root.child-width > Theme.viewport-width;
+    private property <length> primary-x: root.submenu-opens-left
+        ? max(root.anchor-x, root.child-width)
+        : root.anchor-x;
+    private property <length> primary-height: min(6, root.primary-count) * root.row-height + 14px;
+    private property <length> child-height: min(6, root.child-count) * root.row-height + 8px;
+    private property <length> child-top: min(root.branch-index, 5) * root.row-height;
     private property <length> row-height: Theme.compact-control-height;
     private property <bool> surface-visible: Theme.visuals-visible;
     private property <bool> motion: !Theme.reduced-motion && root.surface-visible;
@@ -239,6 +304,8 @@ export component ComboBox inherits Rectangle {
         if root.popup-progress < 1 || !root.expanded {
             root.closing = false;
             if !menu.is-open {
+                root.primary-index = clamp(root.current-index, 0, root.primary-count - 1);
+                root.branch-open = false;
                 keys.focus();
                 menu.show();
             }
@@ -267,10 +334,29 @@ export component ComboBox inherits Rectangle {
         }
     }
 
+    function open-branch() {
+        if root.cascading && root.expanded && !root.branch-open {
+            root.primary-index = root.branch-index;
+            root.child-index = max(0, root.current-index - root.branch-index);
+            root.branch-open = true;
+        }
+    }
+
+    function choose-primary(index: int) {
+        root.primary-index = index;
+        if root.cascading && index == root.branch-index {
+            root.open-branch();
+        } else {
+            root.select(index);
+            root.close-menu();
+        }
+    }
+
     changed popup-open => {
         if !root.popup-open {
             root.expanded = false;
             root.closing = false;
+            root.branch-open = false;
         }
     }
     changed model => {
@@ -292,8 +378,11 @@ export component ComboBox inherits Rectangle {
     keys := FocusScope {
         enabled: root.enabled;
         key-pressed(event) => {
-            if event.text == Key.UpArrow { root.move-selection(-1); return accept; }
-            if event.text == Key.DownArrow { root.move-selection(1); return accept; }
+            if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                if root.cascading { root.open-menu(); }
+                else { root.move-selection(event.text == Key.UpArrow ? -1 : 1); }
+                return accept;
+            }
             if event.text == Key.Return || event.text == Key.Space { root.open-menu(); return accept; }
             return reject;
         }
@@ -311,7 +400,7 @@ export component ComboBox inherits Rectangle {
             else { root.open-menu(); }
         }
         scroll-event(event) => {
-            if !keys.has-focus { return reject; }
+            if !keys.has-focus || root.cascading { return reject; }
             if event.delta-y < -2px { root.move-selection(1); return accept; }
             if event.delta-y > 2px { root.move-selection(-1); return accept; }
             return reject;
@@ -321,6 +410,18 @@ export component ComboBox inherits Rectangle {
         width: 0px; height: 0px; opacity: 0; clip: true;
         longest := VerticalLayout {
             for label in root.model: Copy { text: label; accessible-role: none; }
+        }
+        primary-labels := VerticalLayout {
+            for label[index] in root.model: Copy {
+                text: !root.cascading || index < root.branch-index ? label : index == root.branch-index ? root.branch-label : "";
+                accessible-role: none;
+            }
+        }
+        child-labels := VerticalLayout {
+            for label[index] in root.model: Copy {
+                text: root.cascading && index >= root.branch-index ? label : "";
+                accessible-role: none;
+            }
         }
     }
     if selected-label.preferred-width + 46px > root.width: Tooltip { text: @markdown("\{root.current-value}"); }
@@ -348,31 +449,59 @@ export component ComboBox inherits Rectangle {
     }
 
     menu := PopupWindow {
-        x: 0;
+        x: root.cascading ? root.primary-x - root.absolute-position.x
+            - (root.child-visible && root.submenu-opens-left ? root.child-width : 0px) : 0px;
         y: root.height + 4px;
-        width: root.menu-width;
-        height: min(6, root.model.length) * root.row-height + 14px;
+        width: root.menu-width + (root.child-visible ? root.child-width : 0px);
+        height: root.cascading ? max(root.primary-height, 6px + root.child-top + root.child-height)
+            : root.primary-height;
         close-policy: close-on-click-outside;
         forward-focus: menu-keys;
         menu-keys := FocusScope {
             focus-on-tab-navigation: false;
             key-pressed(event) => {
-                if event.text == Key.Escape { root.close-menu(); return accept; }
-                if event.text == Key.Return || event.text == Key.Space {
-                    if root.closing { root.open-menu(); }
+                if event.text == Key.Escape {
+                    if root.submenu-open { root.branch-open = false; }
                     else { root.close-menu(); }
                     return accept;
                 }
-                if event.text == Key.UpArrow { root.move-selection(-1); return accept; }
-                if event.text == Key.DownArrow { root.move-selection(1); return accept; }
+                if event.text == Key.Return || event.text == Key.Space {
+                    if root.closing { root.open-menu(); }
+                    else if root.submenu-open {
+                        root.select(root.branch-index + root.child-index);
+                        root.close-menu();
+                    } else if root.cascading { root.choose-primary(root.primary-index); }
+                    else { root.close-menu(); }
+                    return accept;
+                }
+                if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                    let offset = event.text == Key.UpArrow ? -1 : 1;
+                    if root.submenu-open { root.child-index = clamp(root.child-index + offset, 0, root.child-count - 1); }
+                    else if root.cascading { root.primary-index = clamp(root.primary-index + offset, 0, root.primary-count - 1); }
+                    else { root.move-selection(offset); }
+                    return accept;
+                }
+                if event.text == Key.RightArrow && root.cascading && root.primary-index == root.branch-index {
+                    root.open-branch();
+                    return accept;
+                }
+                if event.text == Key.LeftArrow && root.submenu-open {
+                    root.branch-open = false;
+                    return accept;
+                }
+                if event.text == Key.Tab && root.cascading {
+                    menu.close();
+                    return reject;
+                }
                 return reject;
             }
             init => { self.focus(); }
+            if root.cascading: TouchArea { clicked => { root.close-menu(); } }
             Rectangle {
-                x: 0px;
+                x: root.child-visible && root.submenu-opens-left ? root.child-width : 0px;
                 y: root.motion ? root.popup-progress * 6px : 6px;
-                width: parent.width;
-                height: parent.height - 6px;
+                width: root.menu-width;
+                height: root.primary-height - 6px;
                 opacity: root.popup-progress;
                 background: Theme.card;
                 border-radius: 8px;
@@ -384,40 +513,77 @@ export component ComboBox inherits Rectangle {
                     width: parent.width - 8px; height: parent.height - 8px;
                     horizontal-scrollbar-policy: always-off;
                     content-width: self.visible-width;
-                    content-height: root.model.length * root.row-height;
-                    content-y: -max(0, root.current-index - 5) * root.row-height;
+                    content-height: root.primary-count * root.row-height;
+                    content-y: -max(0, self.selected-index - 5) * root.row-height;
                     function reveal() {
-                        let top = max(0, root.current-index) * root.row-height;
+                        let top = max(0, self.selected-index) * root.row-height;
                         if top < -self.content-y { self.content-y = -top; }
                         else if top + root.row-height > -self.content-y + self.visible-height {
                             self.content-y = self.visible-height - top - root.row-height;
                         }
                     }
-                    private property <int> selected-index: root.current-index;
+                    private property <int> selected-index: root.cascading ? root.primary-index : root.current-index;
                     changed selected-index => { self.reveal(); }
                     for label[index] in root.model: Rectangle {
                         y: index * root.row-height;
                         width: scroll.visible-width;
                         height: root.row-height;
-                        border-radius: 6px;
-                        background: index == root.current-index ? Theme.accent-surface
-                            : row.has-hover ? Theme.hover : transparent;
-                        accessible-role: list-item;
-                        accessible-label: label;
-                        accessible-item-selectable: true;
-                        accessible-item-selected: index == root.current-index;
-                        accessible-action-default => { root.select(index); root.close-menu(); }
-                        if option.preferred-width > option.width: Tooltip { text: @markdown("\{label}"); }
-                        option := Copy {
-                            x: 8px; width: parent.width - 22px;
-                            text: label;
-                            overflow: elide;
-                            vertical-alignment: center;
-                            accessible-role: none;
+                        if index < root.primary-count: DropdownRow {
+                            label: self.branch ? root.branch-label : label;
+                            branch: root.cascading && index == root.branch-index;
+                            expanded: self.branch && root.submenu-open;
+                            highlighted: index == scroll.selected-index;
+                            interactive: !root.closing;
+                            chosen => { root.choose-primary(index); }
+                            hovered => {
+                                if root.cascading && !root.closing {
+                                    root.primary-index = index;
+                                    if index == root.branch-index { root.open-branch(); }
+                                    else { root.branch-open = false; }
+                                }
+                            }
                         }
-                        row := TouchArea {
-                            enabled: !root.closing;
-                            clicked => { root.select(index); root.close-menu(); }
+                    }
+                }
+            }
+            if root.child-visible: Rectangle {
+                x: root.submenu-opens-left ? 0px : root.menu-width;
+                y: (root.motion ? root.popup-progress * 6px : 6px) + root.child-top;
+                width: root.child-width;
+                height: root.child-height;
+                opacity: root.popup-progress * root.submenu-progress;
+                background: Theme.card;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Theme.accent-border;
+                clip: true;
+                child-scroll := ScrollView {
+                    x: 4px; y: 4px;
+                    width: parent.width - 8px; height: parent.height - 8px;
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: self.visible-width;
+                    content-height: root.child-count * root.row-height;
+                    private property <int> focused-row: root.child-index;
+                    changed focused-row => {
+                        let top = self.focused-row * root.row-height;
+                        if top < -self.content-y { self.content-y = -top; }
+                        else if top + root.row-height > -self.content-y + self.visible-height {
+                            self.content-y = self.visible-height - top - root.row-height;
+                        }
+                    }
+                    for label[index] in root.model: Rectangle {
+                        y: (index - root.branch-index) * root.row-height;
+                        width: child-scroll.visible-width;
+                        height: root.row-height;
+                        if index >= root.branch-index: DropdownRow {
+                            label: label;
+                            highlighted: index == root.branch-index + root.child-index;
+                            interactive: root.submenu-open && !root.closing;
+                            hovered => { root.child-index = index - root.branch-index; }
+                            chosen => {
+                                root.select(index);
+                                root.close-menu();
+                            }
                         }
                     }
                 }

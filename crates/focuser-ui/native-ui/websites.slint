@@ -1406,6 +1406,10 @@ export component OverrideDialog inherits Window {
 export component DropdownTestWindow inherits Window {
     background: Theme.canvas;
     in property <int> list-index: 1;
+    in property <length> picker-x: 12px;
+    in property <int> branch-index: -1;
+    out property <bool> submenu-open: picker.submenu-open;
+    out property <bool> submenu-opens-left: picker.submenu-opens-left;
     in property <[string]> labels: ["Work", "Reading", "Paused"];
     out property <length> popup-width: picker.menu-width;
     changed width => { Theme.viewport-width = root.width; }
@@ -1416,7 +1420,9 @@ export component DropdownTestWindow inherits Window {
     public function open-picker() { picker.open-menu(); }
     public function close-picker() { picker.close-menu(); }
     picker := BlockListPicker {
-        x: 12px; y: 12px; width: 170px;
+        x: root.picker-x; y: 12px; width: 170px;
+        branch-index: root.branch-index;
+        branch-label: "Application";
         model: root.labels;
         list-index: root.list-index;
         selected => { root.selections += 1; }
