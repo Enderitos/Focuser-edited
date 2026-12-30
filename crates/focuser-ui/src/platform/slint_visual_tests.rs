@@ -45,6 +45,23 @@ pub(super) fn draw(surface: &MinimalSoftwareWindow, width: usize, height: usize)
     pixels
 }
 
+pub(super) fn save_frame(
+    directory: &std::path::Path,
+    name: &str,
+    width: usize,
+    height: usize,
+    pixels: Vec<Rgb8Pixel>,
+) {
+    std::fs::create_dir_all(directory).unwrap();
+    let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
+    ppm.extend(
+        pixels
+            .into_iter()
+            .flat_map(|pixel| [pixel.r, pixel.g, pixel.b]),
+    );
+    std::fs::write(directory.join(name), ppm).unwrap();
+}
+
 #[test]
 fn visuals_retarget_and_stop_without_idle_timers() {
     let (_, tick) = setup();

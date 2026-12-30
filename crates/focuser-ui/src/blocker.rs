@@ -52,6 +52,7 @@ pub fn run_blocking_loop(
     let mut cleared_processes = HashSet::new();
     let mut closer = crate::closing::Closer::default();
     let mut warner = crate::closing::Warner::default();
+    let mut background_usage = BackgroundAppUsage::default();
 
     {
         let eng = engine()?;
@@ -174,13 +175,15 @@ pub fn run_blocking_loop(
 
             // Close blocked apps, and those over today's allowance.
             let snapshot = || processes.get_or_init(process::list).as_slice();
-            let by_lists = blocked_by_lists(&eng, &state.allowance_tracker, snapshot);
-            let mut blocked: Vec<(u32, String)> = by_lists
+            let by_lists = blocked_applications_with_usage(
+                &eng,
+                snapshot,
+                Some((&state.allowance_tracker, &mut background_usage, reconcile)),
+            );
+            let blocked: Vec<(u32, String)> = by_lists
                 .iter()
                 .map(|(pid, name, _)| (*pid, name.clone()))
                 .collect();
-            let exhausted = exhausted_app_allowances(&state.allowance_tracker, &eng);
-            blocked.extend(over_allowance(&exhausted, snapshot));
             apps_closing = !blocked.is_empty();
             let stopped = closer.close(
                 &blocked,
@@ -398,29 +401,131 @@ fn uninstall_attempts(
     })
 }
 
-/// The running processes an app rule on an active block list blocks.
-fn blocked_by_lists<'a>(
+#[derive(Default)]
+struct BackgroundAppUsage {
+    previous: HashSet<focuser_common::types::EntityId>,
+    sampled_at: Option<Instant>,
+}
+
+#[cfg(test)]
+fn blocked_applications<'a>(
     eng: &focuser_core::BlockEngine,
-    tracker: &focuser_core::allowance::AllowanceTracker,
     processes: impl FnOnce() -> &'a [process::Process],
 ) -> Vec<(u32, String, String)> {
-    let mut rules = active_app_rules(eng).peekable();
-    if rules.peek().is_none() {
+    blocked_applications_with_usage(eng, processes, None)
+}
+
+/// Resolve list and daily allowance policy against the same process snapshot.
+fn blocked_applications_with_usage<'a>(
+    eng: &focuser_core::BlockEngine,
+    processes: impl FnOnce() -> &'a [process::Process],
+    accounting: Option<(
+        &focuser_core::allowance::AllowanceTracker,
+        &mut BackgroundAppUsage,
+        bool,
+    )>,
+) -> Vec<(u32, String, String)> {
+    use focuser_core::allowance::{AllowanceTracker, seconds_in_current_day};
+    let now = focuser_common::blocking_time::local_now();
+    let measurable = focuser_common::session::app_usage_measurable();
+    let statuses = eng
+        .db()
+        .app_allowance_statuses_on(now.date_naive())
+        .inspect_err(|error| tracing::warn!(%error, "Could not read application allowance policy"))
+        .unwrap_or_default();
+    let mut budgets: Vec<_> = statuses
+        .iter()
+        .filter_map(|status| Some((status.allowance.target.app_match()?, status.exhausted)))
+        .collect();
+    let has_background = accounting.is_some()
+        && statuses
+            .iter()
+            .any(|status| !status.exhausted && !status.allowance.strict_mode);
+    if (!measurable
+        || matches!(eng.db().get_active_pomodoro_session(),
+        Ok(Some(session)) if session.current_phase.is_work() && !session.is_paused()))
+        && budgets.iter().any(|(_, exhausted)| !exhausted)
+    {
+        budgets.retain(|(_, exhausted)| *exhausted);
+    }
+    if !has_background
+        && active_app_rules(eng).next().is_none()
+        && !budgets.iter().any(|(_, exhausted)| *exhausted)
+    {
+        if let Some((_, usage, _)) = accounting {
+            *usage = BackgroundAppUsage::default();
+        }
         return Vec::new();
     }
-    let procs = processes();
-    // An app still inside its daily quota is exempt. Blocking it here would
-    // defeat the allowance, which exists precisely to permit some use.
-    let exempt: HashSet<String> = tracker.active_allowance_apps(eng).into_iter().collect();
-
-    // ponytail: inside the engine lock, but only when a list has such a rule:
-    // one window sweep and one path query per process, a few milliseconds.
-    let titles = if rules.any(|r| matches!(r, AppMatchType::WindowTitle(_))) {
+    let titles = if active_app_rules(eng)
+        .chain(budgets.iter().map(|(rule, _)| rule))
+        .any(|rule| matches!(rule, AppMatchType::WindowTitle(_)))
+    {
         process::window_titles()
     } else {
         HashMap::new()
     };
-    blocked_processes(eng, procs, &exempt, process::exe_path, &titles)
+    let processes = processes();
+    let mut paths = HashMap::new();
+    let mut path = |pid| {
+        paths
+            .entry(pid)
+            .or_insert_with(|| process::exe_path(pid))
+            .clone()
+    };
+    if let Some((tracker, usage, interrupted)) = accounting {
+        let sampled = Instant::now();
+        let elapsed = usage
+            .sampled_at
+            .replace(sampled)
+            .map_or(0, |prior| sampled.duration_since(prior).as_secs());
+        if interrupted || elapsed > 6 {
+            usage.previous.clear();
+        }
+        let mut current = HashSet::new();
+        if has_background {
+            let wants_paths = budgets.iter().any(|(rule, _)| rule.needs_executable_path());
+            for app in processes.iter().filter(|app| app.is_killable()) {
+                let executable = wants_paths.then(|| path(app.pid)).flatten();
+                let process_titles = titles
+                    .get(&app.pid)
+                    .filter(|_| identify_browser(&app.name).is_none());
+                let mut collect = |title| {
+                    if let Some(status) = AllowanceTracker::winning_app_budget(
+                        &statuses,
+                        &app.name,
+                        executable.as_deref(),
+                        title,
+                    ) && !status.exhausted
+                        && !status.allowance.strict_mode
+                        && !eng.shared_covers_app(&app.name)
+                        && current.insert(status.allowance.id)
+                        && usage.previous.contains(&status.allowance.id)
+                    {
+                        let seconds = seconds_in_current_day(&now, elapsed as u32);
+                        if let Err(error) = tracker.credit_app_budget(
+                            eng.db(),
+                            &status.allowance,
+                            now.date_naive(),
+                            seconds,
+                        ) {
+                            tracing::warn!(%error, "Could not account for open applications");
+                        }
+                    }
+                };
+                match process_titles {
+                    Some(titles) if !titles.is_empty() => {
+                        for title in titles {
+                            collect(Some(title.as_str()));
+                        }
+                    }
+                    _ => collect(None),
+                }
+            }
+        }
+        usage.previous = current;
+    }
+    blocked_processes(eng, processes, &budgets, path, &titles)
 }
 
 /// The app rules of every list that is blocking right now.
@@ -441,18 +546,18 @@ fn active_app_rules(eng: &focuser_core::BlockEngine) -> impl Iterator<Item = &Ap
 fn blocked_processes(
     eng: &focuser_core::BlockEngine,
     procs: &[process::Process],
-    exempt: &HashSet<String>,
+    budgets: &[(AppMatchType, bool)],
     mut exe_path: impl FnMut(u32) -> Option<String>,
     titles: &HashMap<u32, Vec<String>>,
 ) -> Vec<(u32, String, String)> {
-    let wants_paths = active_app_rules(eng).any(|r| matches!(r, AppMatchType::ExecutablePath(_)));
+    let wants_paths = active_app_rules(eng)
+        .chain(budgets.iter().map(|(rule, _)| rule))
+        .any(AppMatchType::needs_executable_path);
     let mut blocked = Vec::new();
     for proc in procs {
         if !proc.is_killable() {
             continue;
         }
-        let daily_allowance =
-            !exempt.is_empty() && exempt.contains(&proc.name.to_ascii_lowercase());
         let path = if wants_paths {
             exe_path(proc.pid)
         } else {
@@ -462,49 +567,27 @@ fn blocked_processes(
             .get(&proc.pid)
             .filter(|_| identify_browser(&proc.name).is_none())
             .filter(|t| !t.is_empty());
-        let list = match own_titles {
-            Some(titles) => titles.iter().find_map(|t| {
-                eng.check_app_with_allowance(&proc.name, path.as_deref(), Some(t), daily_allowance)
-            }),
-            None => {
-                eng.check_app_with_allowance(&proc.name, path.as_deref(), None, daily_allowance)
+        let check = |title: Option<&str>| {
+            let mut daily_allowance = false;
+            for (rule, exhausted) in budgets {
+                if rule.matches_process(&proc.name, path.as_deref(), title) {
+                    if *exhausted && !eng.shared_covers_app(&proc.name) {
+                        return Some("Daily allowance");
+                    }
+                    daily_allowance |= !exhausted;
+                }
             }
+            eng.check_app_with_allowance(&proc.name, path.as_deref(), title, daily_allowance)
+        };
+        let list = match own_titles {
+            Some(titles) => titles.iter().find_map(|title| check(Some(title))),
+            None => check(None),
         };
         if let Some(list) = list {
             blocked.push((proc.pid, proc.name.clone(), list.to_string()));
         }
     }
     blocked
-}
-
-/// Apps over their daily limit and outside a shared allowance.
-fn exhausted_app_allowances(
-    tracker: &focuser_core::allowance::AllowanceTracker,
-    eng: &focuser_core::BlockEngine,
-) -> HashSet<String> {
-    tracker
-        .blocked_apps(eng.db())
-        .into_iter()
-        .filter(|exe| !eng.shared_covers_app(exe))
-        .map(|mut exe| {
-            exe.make_ascii_lowercase();
-            exe
-        })
-        .collect()
-}
-
-fn over_allowance<'a>(
-    exhausted: &HashSet<String>,
-    processes: impl FnOnce() -> &'a [process::Process],
-) -> Vec<(u32, String)> {
-    if exhausted.is_empty() {
-        return Vec::new();
-    }
-    processes()
-        .iter()
-        .filter(|p| p.is_killable() && exhausted.contains(&p.name.to_ascii_lowercase()))
-        .map(|p| (p.pid, p.name.clone()))
-        .collect()
 }
 
 /// Enforce browser extension installation.
@@ -912,7 +995,7 @@ mod tests {
             .into_iter()
             .filter(|proc| proc.pid == pid)
             .collect();
-        let blocked = blocked_by_lists(&engine, &Default::default(), || &processes);
+        let blocked = blocked_applications(&engine, || &processes);
         assert_eq!(blocked, [(pid, name.clone(), list.name)]);
         let mut closer = crate::closing::Closer::default();
         assert_eq!(
@@ -942,7 +1025,6 @@ mod tests {
         let mut rule = AppRule::executable("game.exe");
         rule.enabled = false;
         let mut eng = engine_with_app_rules(vec![rule]);
-        let tracker = focuser_core::allowance::AllowanceTracker::new();
         let scans = Cell::new(0);
         let snapshot = OnceCell::new();
         let processes = || {
@@ -954,18 +1036,25 @@ mod tests {
                 .as_slice()
         };
 
-        assert!(blocked_by_lists(&eng, &tracker, processes).is_empty());
-        assert!(over_allowance(&HashSet::new(), processes).is_empty());
+        assert!(blocked_applications(&eng, processes).is_empty());
         assert_eq!(scans.get(), 0);
 
         let mut list = eng.block_lists()[0].clone();
         list.applications[0].enabled = true;
         eng.db().update_block_list(&list).unwrap();
         eng.refresh().unwrap();
-        assert_eq!(blocked_by_lists(&eng, &tracker, processes)[0].0, 10);
+        assert_eq!(blocked_applications(&eng, processes)[0].0, 10);
         assert_eq!(
-            over_allowance(&HashSet::from(["allowed.exe".into()]), processes),
-            vec![(11, "allowed.exe".into())]
+            blocked_processes(
+                &eng,
+                processes(),
+                &[(AppMatchType::ExecutableName("allowed.exe".into()), true)],
+                |_| None,
+                &HashMap::new()
+            )
+            .last()
+            .cloned(),
+            Some((11, "allowed.exe".into(), "Daily allowance".into()))
         );
         assert_eq!(scans.get(), 1);
     }
@@ -994,11 +1083,49 @@ mod tests {
         ]);
         let path = |pid| (pid == 10).then(|| r"C:\Games\game.exe".to_string());
 
-        let closed: Vec<u32> = blocked_processes(&eng, &procs, &HashSet::new(), path, &titles)
+        let closed: Vec<u32> = blocked_processes(&eng, &procs, &[], path, &titles)
             .into_iter()
             .map(|(pid, _, _)| pid)
             .collect();
         assert_eq!(closed, [10, 11]);
+    }
+
+    #[test]
+    fn exhausted_folder_budget_blocks_only_matching_executables_even_with_a_broader_budget() {
+        let engine = engine_with_app_rules(vec![]);
+        let policies = [
+            (
+                AppMatchType::ExecutableFolder {
+                    path: r"C:\Games\Editor".into(),
+                    include_subfolders: true,
+                },
+                true,
+            ),
+            (AppMatchType::ExecutableName("editor.exe".into()), false),
+        ];
+        let processes = [
+            proc(10, "editor.exe"),
+            proc(11, "editor.exe"),
+            proc(12, "helper.exe"),
+        ];
+        let path = |pid| {
+            Some(
+                match pid {
+                    10 => r"C:\Games\Editor\editor.exe",
+                    11 => r"C:\Games\Editor2\editor.exe",
+                    _ => r"C:\Games\Editor\Tools\helper.exe",
+                }
+                .to_owned(),
+            )
+        };
+        let closed = blocked_processes(&engine, &processes, &policies, path, &HashMap::new());
+        assert_eq!(
+            closed
+                .into_iter()
+                .map(|(pid, _, _)| pid)
+                .collect::<Vec<_>>(),
+            [10, 12]
+        );
     }
 
     #[test]
@@ -1009,7 +1136,7 @@ mod tests {
         let closed = blocked_processes(
             &eng,
             &[proc(10, "game.exe"), proc(11, "other.exe")],
-            &HashSet::new(),
+            &[],
             |_| {
                 asked += 1;
                 None

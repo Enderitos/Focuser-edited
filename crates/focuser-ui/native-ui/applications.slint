@@ -1,7 +1,7 @@
 import { ListView } from "std-widgets.slint";
 import { Theme, Copy, Card, LineEdit, ComboBox, ActionButton, HoldAction } from "theme.slint";
 
-export struct ApplicationRow { id: string, target: string, name: string, mode: string, icon: image, icon-key: string }
+export struct ApplicationRow { id: string, target: string, name: string, mode: string, allowance-kind: int, icon: image, icon-key: string }
 export struct DiscoveredApp { path: string, name: string, covered: bool, duplicate: bool, icon: image }
 
 component ExecutableIcon inherits Rectangle {
@@ -24,6 +24,7 @@ export component ApplicationsPage inherits Rectangle {
     in property <[DiscoveredApp]> discovered;
     in-out property <string> value;
     in-out property <int> kind;
+    in-out property <bool> subfolders;
     in-out property <string> rule-query;
     in-out property <string> discovery-query;
     in-out property <bool> confirm-clear;
@@ -41,14 +42,15 @@ export component ApplicationsPage inherits Rectangle {
     callback block(string);
     callback request-icon(string);
     callback schedule();
+    callback allowance(int, string);
     VerticalLayout {
         padding-left: Theme.page-inset; padding-right: Theme.page-inset;
         padding-top: 8px; padding-bottom: 10px;
-        spacing: 7px;
+        spacing: Theme.card-gap;
         Card {
             VerticalLayout {
-                padding: 10px;
-                spacing: 5px;
+                padding: Theme.card-inset;
+                spacing: Theme.control-gap;
                 HorizontalLayout {
                     spacing: 8px;
                     Copy { text: "Add application rule"; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; vertical-alignment: center; horizontal-stretch: 1; }
@@ -56,12 +58,18 @@ export component ApplicationsPage inherits Rectangle {
                 }
                 HorizontalLayout {
                     spacing: 6px;
-                    ComboBox { width: 176px; model: ["Executable name", "Full executable path", "Window title contains"]; current-index <=> root.kind; accessible-label: "Matching mode"; }
-                    LineEdit { horizontal-stretch: 1; text <=> root.value; placeholder-text: root.kind == 0 ? "game.exe" : root.kind == 1 ? "C:/Program Files/Game/game.exe" : "Window title"; accessible-label: "Application target"; accepted => { root.add(); } }
+                    ComboBox { width: min(self.label-width, parent.width * 0.42); model: ["Executable name", "Full executable path", "Window title contains", "Executable folder"]; current-index <=> root.kind; accessible-label: "Matching mode"; }
+                    LineEdit { horizontal-stretch: 1; text <=> root.value; placeholder-text: root.kind == 0 ? "game.exe" : root.kind == 1 ? "C:/Program Files/Game/game.exe" : root.kind == 2 ? "Window title" : "C:/Games"; accessible-label: "Application target"; accepted => { root.add(); } }
                     ActionButton { label: "Add"; primary: true; enabled: root.selected >= 0 && root.value != ""; clicked => { root.add(); } }
-                    ActionButton { label: "Browse"; icon: @image-url("folder-open.svg"); outlined: true; clicked => { root.browse(); } }
+                    if root.kind != 3: ActionButton { label: "Browse"; icon: @image-url("folder-open.svg"); outlined: true; clicked => { root.browse(); } }
                 }
-                Copy { text: root.kind == 0 ? "Matches every installation with this executable name." : root.kind == 1 ? "Matches one full path, ignoring case." : "Matches any window title containing this text. Browser titles are excluded."; color: Theme.muted; wrap: word-wrap; }
+                if root.kind == 3: ActionButton {
+                    label: root.subfolders ? "Include subfolders ✓" : "Include subfolders";
+                    outlined: true;
+                    control-height: Theme.compact-control-height;
+                    clicked => { root.subfolders = !root.subfolders; }
+                }
+                Copy { text: root.kind == 0 ? "Matches every installation with this executable name." : root.kind == 1 ? "Matches one full path, ignoring case." : root.kind == 2 ? "Matches any window title containing this text. Browser titles are excluded." : "Matches executables in this folder."; color: Theme.muted; wrap: word-wrap; }
             }
         }
         if root.notice != "" || root.rules-error != "": Copy {
@@ -98,6 +106,10 @@ export component ApplicationsPage inherits Rectangle {
                         Copy { text: row.name; overflow: elide; }
                         Copy { text: row.mode + " · " + row.target; font-size: Theme.caption-size; color: Theme.muted; overflow: elide; }
                     }
+                    if row.allowance-kind >= 0: ActionButton {
+                        label: "Allowance…"; outlined: true; control-height: Theme.compact-control-height;
+                        clicked => { root.allowance(row.allowance-kind, row.target); }
+                    }
                     HoldAction { label: "Remove"; control-height: Theme.compact-control-height; completed => { root.remove(row.id); } }
                 }
             }
@@ -131,6 +143,10 @@ export component ApplicationsPage inherits Rectangle {
                         horizontal-stretch: 1;
                         Copy { text: row.name; overflow: elide; }
                         Copy { text: row.path; font-size: Theme.caption-size; color: Theme.muted; overflow: elide; }
+                    }
+                    ActionButton {
+                        label: "Allowance…"; outlined: true; control-height: Theme.compact-control-height;
+                        clicked => { root.allowance(1, row.path); }
                     }
                     ActionButton {
                         label: row.covered ? "Covered" : row.duplicate ? "Rule exists" : "Block path";

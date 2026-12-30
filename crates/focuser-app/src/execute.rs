@@ -273,6 +273,13 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
 
         // ─── Application rules ────────────────────────────────────
         Command::AddAppRule { list_id, rule } => {
+            if let focuser_common::types::AppMatchType::ExecutableFolder { path, .. } = &rule
+                && focuser_common::block::normalized_windows_path(path).is_none()
+            {
+                return Err(CommandError::Validation(
+                    "Enter an absolute Windows executable folder.".into(),
+                ));
+            }
             let created = AppRule {
                 id: focuser_common::types::new_id(),
                 match_type: rule,

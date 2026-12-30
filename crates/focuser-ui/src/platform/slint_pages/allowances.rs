@@ -1,4 +1,4 @@
-use super::{Page, WebsitesWindow, monogram, schedule, tile_tint};
+use super::{Page, WebsitesWindow, schedule, tile_tint};
 use crate::platform::slint_backend::{Request, execute};
 use focuser_app::{Command, CommandResult, command::AllowanceProtectionStatus};
 use focuser_common::{
@@ -6,17 +6,33 @@ use focuser_common::{
     types::{BlockList, EntityId},
 };
 use slint::{Model, ModelRc, VecModel};
-use std::{collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use super::super::{AllowanceRow, SharedAllowanceRow};
 
 #[derive(Default)]
 pub(super) struct PageState {
     rows: Rc<VecModel<AllowanceRow>>,
+    all_rows: RefCell<Vec<AllowanceRow>>,
     shared_rows: Rc<VecModel<SharedAllowanceRow>>,
 }
 
 impl PageState {
+    pub(super) fn filter(&self, selection: i32) {
+        let rows = self
+            .all_rows
+            .borrow()
+            .iter()
+            .filter(|row| match selection {
+                1 => !row.app,
+                2 => row.app,
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        publish_rows(&self.rows, rows, |a, b| a.id == b.id);
+    }
+
     pub(super) fn bind_model(&self, view: &WebsitesWindow) {
         view.set_allowance_rows(ModelRc::from(self.rows.clone()));
         view.set_shared_allowance_rows(ModelRc::from(self.shared_rows.clone()));
@@ -156,19 +172,17 @@ impl Page {
         let app_warning = (shared_apps
             || rows
                 .iter()
-                .any(|row| matches!(row.allowance.target, AllowanceMatch::AppExecutable(_))))
+                .any(|row| !matches!(row.allowance.target, AllowanceMatch::Domain(_))))
             && matches!(
                 execute(&self.state, Command::GetBlockingHealth)?,
                 CommandResult::BlockingHealth(health) if !health.app_usage_measurable
             );
 
-        publish_rows(
-            &self.allowances.rows,
-            rows.iter()
-                .map(|row| daily_row(row, protections.get(&row.allowance.id)))
-                .collect(),
-            |a, b| a.id == b.id,
-        );
+        *self.allowances.all_rows.borrow_mut() = rows
+            .iter()
+            .map(|row| daily_row(row, protections.get(&row.allowance.id)))
+            .collect();
+        self.allowances.filter(view.get_allowance_filter());
         publish_rows(
             &self.allowances.shared_rows,
             shared.into_iter().map(|(_, row)| row).collect(),
@@ -190,20 +204,60 @@ impl Page {
     ) {
         let target = target.trim().to_owned();
         let result = (|| {
-            let target = match kind {
-                0 => AllowanceMatch::Domain(target),
-                1 => AllowanceMatch::AppExecutable(target),
-                _ => anyhow::bail!("Choose an allowance type."),
-            };
-            execute(
-                &self.state,
+            let edit = view.get_allowance_edit_id();
+            let command = if edit.is_empty() {
                 Command::AllowanceCreate {
-                    target,
+                    target: allowance_target(kind, target)?,
                     daily_limit_secs: limit_seconds(minutes)?,
                     strict_mode: focused,
-                },
-            )?;
+                }
+            } else {
+                let id = edit.parse()?;
+                let existing = self
+                    .daily_allowances()?
+                    .into_iter()
+                    .find(|row| row.allowance.id == id)
+                    .ok_or_else(|| anyhow::anyhow!("This allowance no longer exists."))?
+                    .allowance;
+                Command::AllowanceUpdate {
+                    id,
+                    daily_limit_secs: limit_seconds(minutes)?,
+                    strict_mode: focused,
+                    enabled: existing.enabled,
+                }
+            };
+            execute(&self.state, command)?;
             view.set_allowance_target("".into());
+            view.set_allowance_edit_id("".into());
+            view.set_allowance_minutes(30);
+            Ok(())
+        })();
+        self.finish_allowance_action(view, result);
+    }
+
+    pub(super) fn open_allowance(&self, view: &WebsitesWindow, kind: i32, value: &str) {
+        view.set_page(super::navigation::ALLOWANCES);
+        view.set_remembered_rules_page(super::navigation::ALLOWANCES);
+        view.set_allowance_kind(kind.min(4));
+        view.set_allowance_subfolders(kind == 5);
+        view.set_allowance_target(value.into());
+        view.set_allowance_edit_id("".into());
+        view.set_allowance_minutes(30);
+        view.set_allowance_focused(true);
+        let result = (|| {
+            let target = allowance_target(kind, value.trim().into())?;
+            if let Some(row) = self.daily_allowances()?.into_iter().find(|row| {
+                row.allowance.target.kind_str() == target.kind_str()
+                    && row
+                        .allowance
+                        .target
+                        .value_str()
+                        .eq_ignore_ascii_case(target.value_str())
+            }) {
+                view.set_allowance_edit_id(row.allowance.id.to_string().into());
+                view.set_allowance_minutes(row.allowance.daily_limit_secs.div_ceil(60) as i32);
+                view.set_allowance_focused(row.allowance.strict_mode);
+            }
             Ok(())
         })();
         self.finish_allowance_action(view, result);
@@ -273,6 +327,20 @@ impl Page {
     }
 }
 
+fn allowance_target(kind: i32, value: String) -> anyhow::Result<AllowanceMatch> {
+    Ok(match kind {
+        0 => AllowanceMatch::Domain(value),
+        1 => AllowanceMatch::AppExecutable(value),
+        2 => AllowanceMatch::AppPath(value.replace('/', r"\")),
+        3 => AllowanceMatch::AppWindowTitle(value),
+        4 | 5 => AllowanceMatch::AppFolder {
+            path: value,
+            include_subfolders: kind == 5,
+        },
+        _ => anyhow::bail!("Choose an allowance type."),
+    })
+}
+
 fn limit_seconds(minutes: i32) -> anyhow::Result<u32> {
     anyhow::ensure!(
         (1..=1440).contains(&minutes),
@@ -288,7 +356,12 @@ fn daily_row(row: &AllowanceStatus, scope: Option<&AllowanceProtectionStatus>) -
     AllowanceRow {
         id: allowance.id.to_string().into(),
         target: target.into(),
-        mark: monogram(target).into(),
+        name: match &allowance.target {
+            AllowanceMatch::AppPath(path) => path.rsplit(['/', '\\']).next().unwrap_or(target),
+            _ => target,
+        }
+        .into(),
+        app: !matches!(allowance.target, AllowanceMatch::Domain(_)),
         tint: tile_tint(target),
         minutes: (limit.saturating_add(30) / 60) as i32,
         focused: allowance.strict_mode,

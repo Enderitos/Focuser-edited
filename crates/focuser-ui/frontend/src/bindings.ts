@@ -37,7 +37,10 @@ export type AllowanceMatch =
 /**  A domain (matches the domain itself and any subdomain). */
 { kind: "Domain"; value: string } | 
 /**  An app matched by executable name (e.g., "steam.exe"). */
-{ kind: "AppExecutable"; value: string };
+{ kind: "AppExecutable"; value: string } |
+{ kind: "AppPath"; value: string } |
+{ kind: "AppWindowTitle"; value: string } |
+{ kind: "AppFolder"; value: { path: string; include_subfolders: boolean } };
 
 /**
  *  An allowance crossing a threshold. Mirrors `focuser_core`'s internal type,
@@ -92,15 +95,17 @@ export type AppIcon = {
 	data_uri: string | null,
 };
 
-export type AppMatchType = 
+export type AppMatchType =
 /**  Match by executable name (e.g., "steam.exe") */
-({ ExecutableName: string }) & { BundleId?: never; ExecutablePath?: never; WindowTitle?: never } | 
+({ ExecutableName: string }) & { ExecutableFolder?: never; BundleId?: never; ExecutablePath?: never; WindowTitle?: never } |
 /**  Match by full path (e.g., "C:\\Program Files\\Steam\\steam.exe") */
-({ ExecutablePath: string }) & { BundleId?: never; ExecutableName?: never; WindowTitle?: never } | 
+({ ExecutablePath: string }) & { ExecutableFolder?: never; BundleId?: never; ExecutableName?: never; WindowTitle?: never } |
 /**  Match by window title substring */
-({ WindowTitle: string }) & { BundleId?: never; ExecutableName?: never; ExecutablePath?: never } | 
+({ WindowTitle: string }) & { ExecutableFolder?: never; BundleId?: never; ExecutableName?: never; ExecutablePath?: never } |
 /**  macOS bundle ID (e.g., "com.apple.Safari") */
-({ BundleId: string }) & { ExecutableName?: never; ExecutablePath?: never; WindowTitle?: never };
+({ BundleId: string }) & { ExecutableFolder?: never; ExecutableName?: never; ExecutablePath?: never; WindowTitle?: never } |
+/** Match the parent folder of a Windows executable. */
+({ ExecutableFolder: { path: string; include_subfolders: boolean } }) & { BundleId?: never; ExecutableName?: never; ExecutablePath?: never; WindowTitle?: never };
 
 export type AppRule = {
 	id: string,

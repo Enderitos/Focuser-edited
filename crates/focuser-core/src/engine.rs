@@ -116,7 +116,7 @@ impl BlockEngine {
     ) -> Option<&str> {
         let mut now = None;
         for list in self.cached_lists.iter() {
-            if (!daily_allowance || has_hours(list))
+            if (!daily_allowance || has_hours(list) || list.effective_protection().is_some())
                 && list.should_block_app(process_name, exe_path, window_title)
                 && !(focuser_common::session::app_usage_measurable()
                     && self.db.shared_permits_at(

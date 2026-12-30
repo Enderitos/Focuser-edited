@@ -90,12 +90,6 @@ impl Dashboard {
         if let Some(activity) = activity {
             self.activity_revision = Some((today, activity_revision));
             self.blocked_today = activity[6].0;
-            let peak = activity
-                .iter()
-                .map(|(count, _)| *count)
-                .max()
-                .unwrap_or(0)
-                .max(1);
             let attempts_this_week: u64 = activity.iter().map(|(count, _)| count).sum();
             let tracked_seconds: u64 = activity.iter().map(|(_, time)| time).sum();
             view.set_activity_summary(
@@ -104,27 +98,6 @@ impl Dashboard {
                     duration(tracked_seconds)
                 )
                 .into(),
-            );
-            let days = activity
-                .iter()
-                .enumerate()
-                .map(|(index, (count, seconds))| {
-                    let day = today - Days::new((6 - index) as u64);
-                    ChartDay {
-                        label: day.format("%a").to_string().into(),
-                        height: *count as f32 / peak as f32,
-                        detail: format!(
-                            "{count} blocked attempts, {} tracked activity",
-                            duration(*seconds)
-                        )
-                        .into(),
-                    }
-                })
-                .collect();
-            publish_rows(
-                view.get_activity_days(),
-                |rows| view.set_activity_days(rows),
-                days,
             );
         }
         let attempts = self.blocked_today;

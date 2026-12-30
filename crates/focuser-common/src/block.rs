@@ -109,15 +109,29 @@ impl AppRule {
         exe_path: Option<&str>,
         window_title: Option<&str>,
     ) -> bool {
-        let name_lower = process_name.to_lowercase();
+        self.match_type
+            .matches_process(process_name, exe_path, window_title)
+    }
+}
 
-        match &self.match_type {
+impl AppMatchType {
+    pub fn matches_process(
+        &self,
+        process_name: &str,
+        exe_path: Option<&str>,
+        window_title: Option<&str>,
+    ) -> bool {
+        match self {
             AppMatchType::ExecutableName(name) => {
-                name_lower == crate::process::running_name(name).to_lowercase()
+                process_name.to_lowercase() == crate::process::running_name(name).to_lowercase()
             }
             AppMatchType::ExecutablePath(path) => exe_path
                 .map(|p| p.to_lowercase() == path.to_lowercase())
                 .unwrap_or(false),
+            AppMatchType::ExecutableFolder {
+                path,
+                include_subfolders,
+            } => exe_path.is_some_and(|exe| matches_windows_folder(path, exe, *include_subfolders)),
             AppMatchType::WindowTitle(title) => window_title
                 .map(|t| t.to_lowercase().contains(&title.to_lowercase()))
                 .unwrap_or(false),
@@ -126,9 +140,121 @@ impl AppRule {
     }
 }
 
+/// Normalize lexical Windows paths without resolving or scanning the filesystem.
+pub fn normalized_windows_path(value: &str) -> Option<String> {
+    fn nonempty_component(part: &&str) -> bool {
+        !part.is_empty()
+    }
+    let path = value.trim().replace('/', "\\").to_lowercase();
+    let (mut root, mut parts) = if let Some(unc) = path.strip_prefix(r"\\?\unc\").or_else(|| {
+        path.strip_prefix(r"\\")
+            .filter(|tail| !tail.starts_with(['?', '.']))
+    }) {
+        let mut parts = unc.split('\\').filter(nonempty_component);
+        let (server, share) = (parts.next()?, parts.next()?);
+        if [server, share]
+            .iter()
+            .any(|part| part.contains([':', '*', '?']) || matches!(*part, "." | ".."))
+        {
+            return None;
+        }
+        (format!(r"\\{server}\{share}"), parts)
+    } else {
+        let drive = path.strip_prefix(r"\\?\").unwrap_or(&path);
+        let bytes = drive.as_bytes();
+        if !bytes.first()?.is_ascii_alphabetic()
+            || bytes.get(1) != Some(&b':')
+            || (bytes.len() > 2 && bytes.get(2) != Some(&b'\\'))
+        {
+            return None;
+        }
+        (
+            drive[..2].to_owned(),
+            drive[3..].split('\\').filter(nonempty_component),
+        )
+    };
+    let mut components = Vec::new();
+    for part in &mut parts {
+        match part {
+            "." => {}
+            ".." => {
+                components.pop()?;
+            }
+            _ if part.contains(['\0', ':', '*', '?']) => return None,
+            _ => components.push(part),
+        }
+    }
+    for part in components {
+        root.push('\\');
+        root.push_str(part);
+    }
+    Some(root)
+}
+
+fn matches_windows_folder(folder: &str, executable: &str, include_subfolders: bool) -> bool {
+    let Some(folder) = normalized_windows_path(folder) else {
+        return false;
+    };
+    let Some(executable) = normalized_windows_path(executable) else {
+        return false;
+    };
+    let Some((parent, _)) = executable.rsplit_once('\\') else {
+        return false;
+    };
+    parent == folder
+        || (include_subfolders
+            && parent
+                .strip_prefix(&folder)
+                .is_some_and(|rest| rest.starts_with('\\')))
+}
+
+impl AppMatchType {
+    pub fn needs_executable_path(&self) -> bool {
+        matches!(
+            self,
+            Self::ExecutablePath(_) | Self::ExecutableFolder { .. }
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_folder_matching_checks_component_boundaries_and_subfolders() {
+        assert!(matches_windows_folder(
+            r"C:\Apps\Editor",
+            r"\\?\c:\apps\EDITOR\one.exe",
+            false
+        ));
+        assert!(!matches_windows_folder(
+            r"C:\Apps\Editor",
+            r"C:\Apps\Editor\tools\one.exe",
+            false
+        ));
+        assert!(matches_windows_folder(
+            "C:/Apps/Editor/",
+            r"C:\Apps\Editor\tools\one.exe",
+            true
+        ));
+        assert!(!matches_windows_folder(
+            r"C:\Apps\Editor",
+            r"C:\Apps\Editor2\one.exe",
+            true
+        ));
+        assert!(!matches_windows_folder(
+            r"C:\Apps\Editor",
+            r"C:\Apps\Editor\..\one.exe",
+            true
+        ));
+        assert!(matches_windows_folder(
+            r"\\server\share\apps",
+            r"\\?\UNC\SERVER\share\apps\one.exe",
+            false
+        ));
+        assert!(normalized_windows_path("C:Editor").is_none());
+    }
 
     #[test]
     fn test_domain_blocking() {

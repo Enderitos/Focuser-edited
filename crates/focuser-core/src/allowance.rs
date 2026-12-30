@@ -4,7 +4,7 @@
 //! the extension picks up on its next rules poll.
 
 use chrono::{DateTime, NaiveDate, TimeDelta, TimeZone};
-use focuser_common::allowance::{Allowance, AllowanceMatch, AllowanceTick};
+use focuser_common::allowance::{Allowance, AllowanceMatch, AllowanceStatus, AllowanceTick};
 use focuser_common::blocking_time::local_now;
 use focuser_common::error::Result;
 use focuser_common::host::{canonical_host, hosts_entries};
@@ -92,6 +92,7 @@ impl AllowanceTracker {
                     AllowanceMatch::AppExecutable(e) => {
                         apps.insert(e.to_lowercase());
                     }
+                    _ => {}
                 }
             }
         }
@@ -123,6 +124,29 @@ impl AllowanceTracker {
         tick: &AllowanceTick,
         now: DateTime<T>,
     ) -> Result<()> {
+        self.ingest_at(db, tick, None, None, now, false)
+    }
+
+    /// Only the resident foreground watcher can supply process metadata.
+    pub fn ingest_foreground_app(
+        &self,
+        db: &Database,
+        tick: &AllowanceTick,
+        path: Option<&str>,
+        title: Option<&str>,
+    ) -> Result<()> {
+        self.ingest_at(db, tick, path, title, local_now(), true)
+    }
+
+    fn ingest_at<T: TimeZone>(
+        &self,
+        db: &Database,
+        tick: &AllowanceTick,
+        path: Option<&str>,
+        title: Option<&str>,
+        now: DateTime<T>,
+        foreground_only: bool,
+    ) -> Result<()> {
         if db.ingest_shared_at(tick, now.clone())? || tick.shared_only {
             return Ok(());
         }
@@ -143,6 +167,17 @@ impl AllowanceTracker {
         if inc == 0 {
             return Ok(());
         }
+        if let Some(exe) = tick.app_exe.as_deref() {
+            let statuses = db.app_allowance_statuses_on(day)?;
+            if let Some(status) = Self::winning_app_budget(&statuses, exe, path, title)
+                && !status.exhausted
+                && (!status.allowance.strict_mode || tick.active)
+                && (!foreground_only || status.allowance.strict_mode)
+            {
+                self.credit_app_budget(db, &status.allowance, day, inc)?;
+            }
+            return Ok(());
+        }
         let matches = find_matching_allowances(db, tick)?;
         for a in matches {
             if !a.enabled {
@@ -154,6 +189,53 @@ impl AllowanceTracker {
             }
             let used = db.increment_allowance_usage_on(a.id, inc, day)?;
             self.check_thresholds(&a, used);
+        }
+        Ok(())
+    }
+
+    /// A process can spend only one budget. The least remaining time wins,
+    /// including zero. Break ties by match specificity and ID.
+    pub fn winning_app_budget<'a>(
+        statuses: &'a [AllowanceStatus],
+        exe: &str,
+        path: Option<&str>,
+        title: Option<&str>,
+    ) -> Option<&'a AllowanceStatus> {
+        statuses
+            .iter()
+            .filter(|status| {
+                status
+                    .allowance
+                    .target
+                    .app_match()
+                    .is_some_and(|rule| rule.matches_process(exe, path, title))
+            })
+            .min_by_key(|status| {
+                let priority = match status.allowance.target {
+                    AllowanceMatch::AppPath(_) => 0,
+                    AllowanceMatch::AppWindowTitle(_) => 1,
+                    AllowanceMatch::AppFolder {
+                        include_subfolders: false,
+                        ..
+                    } => 2,
+                    AllowanceMatch::AppFolder { .. } => 3,
+                    _ => 4,
+                };
+                (status.remaining_secs, priority, status.allowance.id)
+            })
+    }
+
+    pub fn credit_app_budget(
+        &self,
+        db: &Database,
+        allowance: &Allowance,
+        day: NaiveDate,
+        seconds: u32,
+    ) -> Result<()> {
+        if seconds > 0
+            && let Some(used) = db.record_app_allowance_usage(day, seconds, allowance)?
+        {
+            self.check_thresholds(allowance, used);
         }
         Ok(())
     }
@@ -183,14 +265,14 @@ impl AllowanceTracker {
                         });
                     }
                 }
-                AllowanceMatch::AppExecutable(e) => {
-                    if inner.blocked_apps.insert(e.to_lowercase())
-                        && !inner.warned_today.contains(&(id_str.clone(), 100))
-                    {
-                        inner.warned_today.insert((id_str.clone(), 100));
+                target => {
+                    if let AllowanceMatch::AppExecutable(exe) = target {
+                        inner.blocked_apps.insert(exe.to_lowercase());
+                    }
+                    if inner.warned_today.insert((id_str.clone(), 100)) {
                         inner.pending_notifications.push(AllowanceNotification {
                             allowance_id: id_str,
-                            target: e.clone(),
+                            target: target.display().to_owned(),
                             kind: AllowanceNotificationKind::Exhausted,
                             used_secs: used,
                             limit_secs: limit,
@@ -351,7 +433,7 @@ impl AllowanceTracker {
 
 // A daily tick describes current activity. Do not charge the new day's
 // allowance for the unobserved portion before its local calendar boundary.
-fn seconds_in_current_day<T: TimeZone>(now: &DateTime<T>, seconds: u32) -> u32 {
+pub fn seconds_in_current_day<T: TimeZone>(now: &DateTime<T>, seconds: u32) -> u32 {
     let day = now.date_naive();
     let in_day =
         |seconds| (now.clone() - TimeDelta::seconds(i64::from(seconds))).date_naive() == day;
@@ -376,16 +458,6 @@ fn find_matching_allowances(db: &Database, tick: &AllowanceTick) -> Result<Vec<A
     if let Some(host) = tick.hostname.as_deref() {
         for a in &all {
             if matches!(&a.target, AllowanceMatch::Domain(_)) && a.target.matches_hostname(host) {
-                out.push(a.clone());
-            }
-        }
-    }
-    if let Some(exe) = tick.app_exe.as_deref() {
-        let exe_lc = exe.to_ascii_lowercase();
-        for a in &all {
-            if let AllowanceMatch::AppExecutable(e) = &a.target
-                && e.to_ascii_lowercase() == exe_lc
-            {
                 out.push(a.clone());
             }
         }
@@ -666,6 +738,74 @@ mod tests {
             assert_eq!(tracker.active_allowance_domains(&engine), ["reddit.com"]);
             assert_eq!(tracker.active_allowance_apps(&engine), ["steam.exe"]);
         }
+    }
+
+    #[test]
+    fn foreground_application_uses_one_budget_and_persists_through_recovery() {
+        use chrono::TimeZone;
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("allowances.sqlite");
+        let db = Database::open(&file).unwrap();
+        let name = Allowance::new(
+            AllowanceMatch::AppExecutable("editor.exe".into()),
+            120,
+            false,
+        );
+        let path = Allowance::new(
+            AllowanceMatch::AppPath(r"C:\Work\editor.exe".into()),
+            60,
+            true,
+        );
+        let title = Allowance::new(AllowanceMatch::AppWindowTitle("Notebook".into()), 60, true);
+        for row in [&name, &path, &title] {
+            db.create_allowance(row).unwrap();
+        }
+        let tracker = AllowanceTracker::new();
+        let mut tick = AllowanceTick {
+            app_exe: Some("Editor.exe".into()),
+            hostname: None,
+            url: None,
+            source: "fixture".into(),
+            active: false,
+            shared_active: false,
+            shared_only: false,
+            increment_secs: Some(60),
+        };
+        let now = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 30, 14, 0, 0)
+            .unwrap();
+        let day = now.date_naive();
+        let sample = |tracker: &AllowanceTracker, db: &Database, tick: &AllowanceTick, now| {
+            tracker
+                .ingest_at(
+                    db,
+                    tick,
+                    Some(r"c:\work\editor.exe"),
+                    Some("My notebook"),
+                    now,
+                    true,
+                )
+                .unwrap();
+        };
+        sample(&tracker, &db, &tick, now);
+        assert_eq!(db.get_allowance_used_on(path.id, day).unwrap(), 0);
+        tick.active = true;
+        sample(&tracker, &db, &tick, now);
+        let recovered = AllowanceTracker::new();
+        drop(db);
+        let db = Database::open(&file).unwrap();
+        sample(&recovered, &db, &tick, now);
+        assert_eq!(db.get_allowance_used_on(path.id, day).unwrap(), 60);
+        assert_eq!(db.get_allowance_used_on(title.id, day).unwrap(), 0);
+        assert_eq!(db.get_allowance_used_on(name.id, day).unwrap(), 0);
+        let after_midnight = chrono::Utc.with_ymd_and_hms(2026, 12, 31, 0, 0, 2).unwrap();
+        sample(&recovered, &db, &tick, after_midnight);
+        assert_eq!(
+            db.get_allowance_used_on(path.id, after_midnight.date_naive())
+                .unwrap(),
+            2
+        );
+        assert_eq!(db.get_allowance_used_on(path.id, day).unwrap(), 60);
     }
 
     #[test]

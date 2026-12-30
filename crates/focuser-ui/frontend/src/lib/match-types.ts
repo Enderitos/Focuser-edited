@@ -54,6 +54,13 @@ export function describeWebsite(match: WebsiteMatchType) {
 }
 
 export function describeApp(match: AppMatchType) {
+  if (match.ExecutableFolder) {
+    return {
+      kind: "ExecutableFolder",
+      label: match.ExecutableFolder.include_subfolders ? "Executable folder and subfolders" : "Executable folder",
+      value: match.ExecutableFolder.path,
+    };
+  }
   return describe(match, APP_LABELS);
 }
 

@@ -177,6 +177,7 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
         };
         let window = create_tray_window(instance, w!("FocuserNativeTray"))?;
         let notifications = Notifications::register(window);
+        let _foreground_events = foreground_watcher::ForegroundEvents::register();
         if elevated && let Err(error) = maintenance::advertise(window) {
             tracing::warn!(%error, "Could not advertise Focuser upgrade shutdown");
         }
@@ -317,6 +318,9 @@ unsafe extern "system" fn default_window_proc(
         return LRESULT(0);
     }
     let change = lifecycle::change(message, wparam);
+    if change.is_some() {
+        foreground_watcher::interrupt_app_usage();
+    }
     if matches!(
         change,
         Some(Change::Resume | Change::Session | Change::Clock)

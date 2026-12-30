@@ -39,10 +39,13 @@ export global Theme {
     out property <length> icon-size: 17px;
     out property <length> control-height: 42px;
     out property <length> compact-control-height: 36px;
-    out property <length> compact-inset: 16px;
-    out property <length> page-inset: 28px;
+    in-out property <length> viewport-width: 760px;
+    out property <length> compact-inset: 18px;
+    out property <length> page-inset: 22px;
     out property <length> card-inset: 14px;
-    out property <length> card-gap: 14px;
+    out property <length> card-gap: 12px;
+    out property <length> section-gap: 20px;
+    out property <length> control-gap: 8px;
     out property <length> content-max-width: 1440px;
     out property <color> canvas: #0b0b11;
     out property <color> card: #14141c;
@@ -193,6 +196,8 @@ export component ComboBox inherits Rectangle {
     out property <bool> popup-open: menu.is-open;
     callback selected(string);
 
+    out property <length> label-width: longest.preferred-width + 46px;
+    out property <length> menu-width: min(max(root.width, longest.preferred-width + 40px), max(root.width, Theme.viewport-width - 16px));
     private property <length> row-height: Theme.compact-control-height;
     private property <bool> surface-visible: Theme.visuals-visible;
     private property <bool> motion: !Theme.reduced-motion && root.surface-visible;
@@ -208,7 +213,7 @@ export component ComboBox inherits Rectangle {
     }
 
     min-width: 112px;
-    preferred-width: 160px;
+    preferred-width: max(160px, selected-label.preferred-width + 46px);
     horizontal-stretch: 1;
     vertical-stretch: 0;
     height: Theme.control-height;
@@ -312,11 +317,18 @@ export component ComboBox inherits Rectangle {
             return reject;
         }
     }
+    Rectangle {
+        width: 0px; height: 0px; opacity: 0; clip: true;
+        longest := VerticalLayout {
+            for label in root.model: Copy { text: label; accessible-role: none; }
+        }
+    }
+    if selected-label.preferred-width + 46px > root.width: Tooltip { text: @markdown("\{root.current-value}"); }
     HorizontalLayout {
         padding-left: 11px;
         padding-right: 11px;
         spacing: 8px;
-        Copy {
+        selected-label := Copy {
             text: root.current-value;
             color: root.enabled ? Theme.ink : Theme.disabled-ink;
             vertical-alignment: center;
@@ -338,7 +350,7 @@ export component ComboBox inherits Rectangle {
     menu := PopupWindow {
         x: 0;
         y: root.height + 4px;
-        width: root.width;
+        width: root.menu-width;
         height: min(6, root.model.length) * root.row-height + 14px;
         close-policy: close-on-click-outside;
         forward-focus: menu-keys;
@@ -395,7 +407,8 @@ export component ComboBox inherits Rectangle {
                         accessible-item-selectable: true;
                         accessible-item-selected: index == root.current-index;
                         accessible-action-default => { root.select(index); root.close-menu(); }
-                        Copy {
+                        if option.preferred-width > option.width: Tooltip { text: @markdown("\{label}"); }
+                        option := Copy {
                             x: 8px; width: parent.width - 22px;
                             text: label;
                             overflow: elide;

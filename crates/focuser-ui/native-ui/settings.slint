@@ -115,7 +115,7 @@ export component SettingsPage inherits VerticalLayout {
     property <string> pending;
 
     padding: self.width < 720px ? Theme.compact-inset : Theme.page-inset;
-    spacing: Theme.card-gap;
+    spacing: Theme.section-gap;
     VerticalLayout {
         vertical-stretch: 0;
         spacing: 5px;
@@ -137,8 +137,8 @@ export component SettingsPage inherits VerticalLayout {
         height: root.height;
         cancel => { root.pending = ""; }
         VerticalLayout {
-            padding: 12px;
-            spacing: 8px;
+            padding: Theme.card-inset;
+            spacing: Theme.control-gap;
             Copy {
                 text: root.pending == "import"
                     ? "Import replaces your block lists, allowances and portable preferences. Focuser saves a recovery file before applying changes."

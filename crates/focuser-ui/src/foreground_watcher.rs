@@ -26,9 +26,11 @@ const TICK_SOURCE: &str = "foreground-watcher";
 pub fn run_foreground_watcher(state: Arc<AppState>) -> anyhow::Result<()> {
     info!("Foreground app watcher started");
     let mut last_tick = Instant::now();
-    let mut previous_exe: Option<String> = None;
+    let mut previous_app: Option<ForegroundSample> = None;
     #[cfg(all(windows, not(feature = "desktop")))]
     let mut previous = crate::platform::lifecycle::Sample::now();
+    #[cfg(all(windows, not(feature = "desktop")))]
+    let mut generation = win::generation();
 
     loop {
         thread::sleep(TICK_INTERVAL);
@@ -39,50 +41,70 @@ pub fn run_foreground_watcher(state: Arc<AppState>) -> anyhow::Result<()> {
         #[cfg(all(windows, not(feature = "desktop")))]
         {
             let now = crate::platform::lifecycle::Sample::now();
-            let interrupted =
-                now.slept_since(previous) || now.elapsed_since(previous) > 2 * TICK_INTERVAL;
+            let current_generation = win::generation();
+            let interrupted = current_generation != generation
+                || now.slept_since(previous)
+                || now.elapsed_since(previous) > 2 * TICK_INTERVAL;
+            generation = current_generation;
             previous = now;
             if interrupted {
-                previous_exe = None;
-                continue;
+                previous_app = None;
             }
         }
 
         // Skip idle users — quota only counts when they're actually present.
         if user_idle_seconds().unwrap_or(0) >= IDLE_THRESHOLD_SECS {
-            previous_exe = None;
+            previous_app = None;
             continue;
         }
 
-        let Some(sample) = foreground_app() else {
-            previous_exe = None;
+        let Some(sample) = foreground_app(previous_app.as_ref()) else {
+            previous_app = None;
             continue;
         };
 
         // Don't count the Focuser UI itself.
         if sample.is_self {
-            previous_exe = None;
+            previous_app = None;
             continue;
         }
 
+        let prior = previous_app.replace(sample);
+        let Some(sample) = previous_app.as_ref() else {
+            continue;
+        };
+        if !prior
+            .as_ref()
+            .is_some_and(|prior| continuous(prior, sample))
+            || elapsed == 0
+            || elapsed > 10
+        {
+            continue;
+        }
+        let title = sample.title.as_deref().filter(|title| {
+            focuser_common::browser::identify_browser(&sample.exe_name).is_none()
+                && prior.as_ref().and_then(|p| p.title.as_deref()) == Some(*title)
+        });
         let tick = AllowanceTick {
             url: None,
-            shared_active: previous_exe.as_deref() == Some(sample.exe_name.as_str())
-                && elapsed <= 10,
+            shared_active: true,
             shared_only: false,
             hostname: None,
             app_exe: Some(sample.exe_name.clone()),
             active: true,
             source: TICK_SOURCE.into(),
-            increment_secs: Some(elapsed.clamp(1, 60)),
+            increment_secs: Some(elapsed),
         };
-        previous_exe = Some(sample.exe_name.clone());
-
         let eng = state
             .engine
             .lock()
             .map_err(|_| anyhow::anyhow!("allowance engine lock is poisoned"))?;
-        if let Err(e) = state.allowance_tracker.ingest_tick(eng.db(), &tick) {
+        if let Err(e) = state.allowance_tracker.ingest_foreground_app(
+            eng.db(),
+            &tick,
+            sample.path.as_deref(),
+            title,
+        ) {
             debug!(error = %e, app = %sample.exe_name, "ingest_tick failed");
         }
     }
@@ -90,17 +112,28 @@ pub fn run_foreground_watcher(state: Arc<AppState>) -> anyhow::Result<()> {
 
 /// One sample of the foreground process: the executable file name and a
 /// flag for "this is us".
+#[derive(Default)]
 struct ForegroundSample {
     exe_name: String,
     is_self: bool,
+    pid: u32,
+    window: usize,
+    path: Option<String>,
+    title: Option<String>,
+}
+
+fn continuous(prior: &ForegroundSample, sample: &ForegroundSample) -> bool {
+    prior.pid == sample.pid && prior.window == sample.window && prior.exe_name == sample.exe_name
 }
 
 /// Active foreground window's executable file name (e.g. "discord.exe").
 /// `None` on platforms without an implementation or on API failure.
-fn foreground_app() -> Option<ForegroundSample> {
+fn foreground_app(
+    #[cfg_attr(not(windows), allow(unused_variables))] prior: Option<&ForegroundSample>,
+) -> Option<ForegroundSample> {
     #[cfg(windows)]
     {
-        win::foreground_app()
+        win::foreground_app(prior)
     }
     #[cfg(target_os = "macos")]
     {
@@ -139,7 +172,9 @@ mod win {
         QueryFullProcessImageNameW,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+    };
 
     /// Strip a full path down to its file name component.
     ///
@@ -150,50 +185,140 @@ mod win {
         path.rsplit(['\\', '/']).next().unwrap_or(path).to_string()
     }
 
-    pub fn foreground_app() -> Option<ForegroundSample> {
-        let pid = foreground_pid()?;
-        if pid == 0 {
-            return None;
-        }
-        let path = process_image_path(pid)?;
-        let exe_name = file_name(&path).to_ascii_lowercase();
-        let is_self = unsafe { pid == GetCurrentProcessId() };
-        Some(ForegroundSample { exe_name, is_self })
-    }
-
-    fn foreground_pid() -> Option<u32> {
+    pub fn foreground_app(prior: Option<&ForegroundSample>) -> Option<ForegroundSample> {
+        // SAFETY: APIs read the foreground HWND and write only to local buffers.
         unsafe {
             let hwnd = GetForegroundWindow();
-            if hwnd.0.is_null() {
+            let mut pid = 0;
+            if hwnd.0.is_null() || GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0 {
                 return None;
             }
-            let mut pid: u32 = 0;
-            let _tid = GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            Some(pid)
+            let window = hwnd.0 as usize;
+            let path = match prior.filter(|prior| prior.pid == pid) {
+                Some(prior) => prior.path.clone()?,
+                None => process_image_path(pid)?,
+            };
+            let length = GetWindowTextLengthW(hwnd).clamp(0, 32767) as usize;
+            let title = if length > 0 {
+                let mut buffer = vec![0; length + 1];
+                let written = GetWindowTextW(hwnd, &mut buffer);
+                (written > 0).then(|| String::from_utf16_lossy(&buffer[..written as usize]))
+            } else {
+                None
+            };
+            if GetForegroundWindow() != hwnd {
+                return None;
+            }
+            Some(ForegroundSample {
+                exe_name: file_name(&path).to_ascii_lowercase(),
+                is_self: pid == GetCurrentProcessId(),
+                pid,
+                window,
+                path: Some(path),
+                title,
+            })
         }
     }
 
     fn process_image_path(pid: u32) -> Option<String> {
+        // SAFETY: The process handle and buffers are private and the handle is closed below.
         unsafe {
             let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-            // MAX_PATH is enough for the vast majority — we only need the
-            // file name component anyway. On overflow the API returns Err.
-            let mut buf = [0u16; 260];
+            let mut buffer = [0u16; 1024];
+            let mut long_buffer = Vec::new();
+            let mut buf: &mut [u16] = &mut buffer;
             let mut len = buf.len() as u32;
-            let res = QueryFullProcessImageNameW(
-                handle,
-                PROCESS_NAME_WIN32,
-                windows::core::PWSTR(buf.as_mut_ptr()),
-                &mut len,
-            );
-            let _ = CloseHandle(handle);
-            if res.is_err() || len == 0 {
-                return None;
+            let query = |buf: &mut [u16], len: &mut u32| {
+                QueryFullProcessImageNameW(
+                    handle,
+                    PROCESS_NAME_WIN32,
+                    windows::core::PWSTR(buf.as_mut_ptr()),
+                    len,
+                )
+            };
+            let mut result = query(buf, &mut len);
+            if result.as_ref().is_err_and(|error| {
+                error.code() == windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER.to_hresult()
+            }) {
+                long_buffer.resize(32768, 0);
+                buf = &mut long_buffer;
+                len = buf.len() as u32;
+                result = query(buf, &mut len);
             }
-            Some(String::from_utf16_lossy(&buf[..len as usize]))
+            let _ = CloseHandle(handle);
+            result.ok()?;
+            (len != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
         }
     }
 
+    #[cfg(not(feature = "desktop"))]
+    mod events {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use windows::Win32::{
+            Foundation::{HMODULE, HWND},
+            UI::{
+                Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
+                WindowsAndMessaging::{EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT},
+            },
+        };
+
+        static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+        pub(crate) fn generation() -> u64 {
+            GENERATION.load(Ordering::Relaxed)
+        }
+
+        pub(crate) fn interrupt() {
+            GENERATION.fetch_add(1, Ordering::Relaxed);
+        }
+
+        unsafe extern "system" fn changed(
+            _: HWINEVENTHOOK,
+            _: u32,
+            _: HWND,
+            _: i32,
+            _: i32,
+            _: u32,
+            _: u32,
+        ) {
+            interrupt();
+        }
+
+        pub(crate) struct ForegroundEvents(HWINEVENTHOOK);
+
+        impl ForegroundEvents {
+            pub(crate) fn register() -> Self {
+                // SAFETY: This out-of-context hook dispatches on the existing tray message thread.
+                let hook = unsafe {
+                    SetWinEventHook(
+                        EVENT_SYSTEM_FOREGROUND,
+                        EVENT_SYSTEM_FOREGROUND,
+                        HMODULE::default(),
+                        Some(changed),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT,
+                    )
+                };
+                if hook.0.is_null() {
+                    tracing::warn!("Could not subscribe to foreground transitions");
+                }
+                Self(hook)
+            }
+        }
+
+        impl Drop for ForegroundEvents {
+            fn drop(&mut self) {
+                if !self.0.0.is_null() {
+                    // SAFETY: The hook is released on its registering thread.
+                    let _ = unsafe { UnhookWinEvent(self.0) };
+                }
+            }
+        }
+    }
+
+    #[cfg(not(feature = "desktop"))]
+    pub(crate) use events::*;
     pub fn user_idle_seconds() -> Option<u32> {
         unsafe {
             let mut info = LASTINPUTINFO {
@@ -204,8 +329,8 @@ mod win {
                 return None;
             }
             let now = GetTickCount();
-            // GetTickCount wraps every ~49.7 days — saturating_sub handles it.
-            Some(now.saturating_sub(info.dwTime) / 1000)
+            // Both input timestamps use the same wrapping millisecond clock.
+            Some(now.wrapping_sub(info.dwTime) / 1000)
         }
     }
 
@@ -259,6 +384,8 @@ mod mac {
         Some(ForegroundSample {
             exe_name,
             is_self: pid == std::process::id(),
+            pid,
+            ..Default::default()
         })
     }
 
@@ -341,6 +468,9 @@ mod linux {
         Some(ForegroundSample {
             exe_name,
             is_self: pid == std::process::id(),
+            pid,
+            window: window as usize,
+            ..Default::default()
         })
     }
 
@@ -350,3 +480,24 @@ mod linux {
         Some(info.ms_since_user_input / 1000)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn foreground_continuity_requires_the_same_window_and_process() {
+        let app = |pid, window| ForegroundSample {
+            exe_name: "editor.exe".into(),
+            pid,
+            window,
+            ..Default::default()
+        };
+        assert!(continuous(&app(10, 20), &app(10, 20)));
+        assert!(!continuous(&app(10, 20), &app(10, 21)));
+        assert!(!continuous(&app(10, 20), &app(11, 20)));
+    }
+}
+
+#[cfg(all(windows, not(feature = "desktop")))]
+pub(crate) use win::{ForegroundEvents, interrupt as interrupt_app_usage};

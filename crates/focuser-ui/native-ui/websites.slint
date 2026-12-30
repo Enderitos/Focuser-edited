@@ -36,6 +36,7 @@ component RuleCard inherits Card {
     in property <RuleRow> rule;
     in property <bool> exception;
     callback remove();
+    callback allowance(string);
     min-height: 52px;
     HorizontalLayout {
         padding: 6px;
@@ -62,6 +63,12 @@ component RuleCard inherits Card {
                 font-size: Theme.secondary-size;
                 overflow: elide;
             }
+        }
+        if !root.exception && root.rule.kind == "Domain": ActionButton {
+            label: "Allowance…";
+            control-height: Theme.compact-control-height;
+            outlined: true;
+            clicked => { root.allowance(root.rule.title); }
         }
         HoldAction {
             icon: @image-url("trash-2.svg");
@@ -282,6 +289,7 @@ export component WebsitesWindow inherits Window {
     preferred-height: 800px;
     min-width: 760px;
     min-height: 460px;
+    changed width => { Theme.viewport-width = root.width; }
     default-font-family: "Inter Variable";
     default-font-size: Theme.body-size;
     background: root.startup-pending ? Theme.canvas : Theme.desktop-acrylic
@@ -300,6 +308,7 @@ export component WebsitesWindow inherits Window {
     in property <[DiscoveredApp]> discovered-apps;
     in-out property <string> app-value;
     in-out property <int> app-kind;
+    in-out property <bool> app-subfolders;
     in-out property <bool> app-clear-confirm;
     in property <string> app-notice;
     in property <bool> app-failed;
@@ -336,7 +345,6 @@ export component WebsitesWindow inherits Window {
     in-out property <string> dashboard-long-break: "15";
     in-out property <string> dashboard-cycles: "4";
     in property <[DashboardStat]> overview-stats;
-    in property <[ChartDay]> activity-days;
     in property <string> activity-summary;
     in property <[DashboardStat]> statistics-totals;
     in property <[DashboardRank]> dashboard-ranked;
@@ -479,6 +487,15 @@ export component WebsitesWindow inherits Window {
     in property <string> allowance-load-error;
     in property <string> allowance-action-error;
     in-out property <string> allowance-target;
+    in-out property <int> allowance-kind: 0;
+    in-out property <bool> allowance-subfolders;
+    in-out property <int> allowance-minutes: 30;
+    in-out property <bool> allowance-focused: true;
+    in-out property <string> allowance-edit-id;
+    in-out property <int> allowance-filter: 0;
+    callback allowance-filter-changed();
+    callback open-allowance(int, string);
+    changed allowance-filter => { root.allowance-filter-changed(); }
 
     callback refresh-allowances();
     callback add-allowance(int, string, int, bool);
@@ -714,6 +731,7 @@ export component WebsitesWindow inherits Window {
                 discovered: root.discovered-apps;
                 value <=> root.app-value;
                 kind <=> root.app-kind;
+                subfolders <=> root.app-subfolders;
                 confirm-clear <=> root.app-clear-confirm;
                 notice: root.app-notice;
                 failed: root.app-failed;
@@ -729,6 +747,7 @@ export component WebsitesWindow inherits Window {
                 browse => { root.app-browse(); }
                 discover => { root.app-discover(); }
                 block(path) => { root.app-block(path); }
+                allowance(kind, target) => { root.open-allowance(kind + 1, target); }
                 request-icon(path) => { root.app-request-icon(path); }
                 schedule => { root.open-schedule(""); }
             }
@@ -793,7 +812,6 @@ export component WebsitesWindow inherits Window {
                 dashboard-long-break <=> root.dashboard-long-break;
                 dashboard-cycles <=> root.dashboard-cycles;
                 overview-stats: root.overview-stats;
-                activity-days: root.activity-days;
                 activity-summary: root.activity-summary;
                 statistics-totals: root.statistics-totals;
                 dashboard-ranked: root.dashboard-ranked;
@@ -860,7 +878,7 @@ export component WebsitesWindow inherits Window {
                 }
                 if root.page == 0: VerticalLayout {
                     vertical-stretch: 1;
-                    spacing: 12px;
+                    spacing: Theme.card-gap;
                     HorizontalLayout {
                         height: Theme.control-height;
                         spacing: 8px;
@@ -998,6 +1016,7 @@ export component WebsitesWindow inherits Window {
                                 rule: entry;
                                 exception: root.tab == 1;
                                 remove => { root.remove-rule(entry.id, entry.title); }
+                                allowance(value) => { root.open-allowance(0, value); }
                             }
                         }
                     }
@@ -1033,7 +1052,7 @@ export component WebsitesWindow inherits Window {
                 }
                 if root.page == 1: VerticalLayout {
                     vertical-stretch: 1;
-                    spacing: 12px;
+                    spacing: Theme.section-gap;
                     if root.block-lists.length > 0: HorizontalLayout {
                         Copy {
                             text: root.block-lists.length + (root.block-lists.length == 1 ? " block list" : " block lists");
@@ -1091,7 +1110,6 @@ export component WebsitesWindow inherits Window {
                 x: (parent.width - self.width) / 2;
                 padding: Theme.page-inset;
                 spacing: Theme.card-gap;
-                Copy { text: "Daily allowances apply globally. Shared allowances are configured per block list below."; color: Theme.muted; wrap: word-wrap; }
                 AllowancesPage {
                     vertical-stretch: 1;
                     refreshing: root.showing-allowances;
@@ -1103,6 +1121,12 @@ export component WebsitesWindow inherits Window {
                     load-error: root.allowance-load-error;
                     action-error: root.allowance-action-error;
                     target <=> root.allowance-target;
+                    kind <=> root.allowance-kind;
+                    subfolders <=> root.allowance-subfolders;
+                    minutes <=> root.allowance-minutes;
+                    focused <=> root.allowance-focused;
+                    edit-id <=> root.allowance-edit-id;
+                    filter <=> root.allowance-filter;
                     refresh => { root.refresh-allowances(); }
                     add(kind, value, minutes, focused) => { root.add-allowance(kind, value, minutes, focused); }
                     protection(id) => { root.open-allowance-protection(id); }

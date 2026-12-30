@@ -300,7 +300,7 @@ fn running(
     };
 
     let rules: Vec<&AppRule> = list.applications.iter().filter(|r| r.enabled).collect();
-    let wants_paths = has_rule(list, |m| matches!(m, AppMatchType::ExecutablePath(_)));
+    let wants_paths = has_rule(list, AppMatchType::needs_executable_path);
     let mut open = Vec::new();
     for p in procs {
         let path = if wants_paths { exe_path(p.pid) } else { None };
@@ -333,6 +333,7 @@ fn shown(rule: &AppRule) -> String {
     match &rule.match_type {
         AppMatchType::ExecutableName(v) | AppMatchType::ExecutablePath(v) => program_name(v),
         AppMatchType::WindowTitle(v) | AppMatchType::BundleId(v) => v.clone(),
+        AppMatchType::ExecutableFolder { path, .. } => path.clone(),
     }
 }
 

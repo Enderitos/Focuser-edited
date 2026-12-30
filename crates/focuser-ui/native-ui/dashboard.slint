@@ -255,7 +255,6 @@ export component DashboardPage inherits VerticalLayout {
     in-out property <string> dashboard-long-break: "15";
     in-out property <string> dashboard-cycles: "4";
     in property <[DashboardStat]> overview-stats;
-    in property <[ChartDay]> activity-days;
     in property <string> activity-summary;
     in property <[DashboardStat]> statistics-totals;
     in property <[DashboardRank]> dashboard-ranked;
@@ -303,7 +302,7 @@ export component DashboardPage inherits VerticalLayout {
         VerticalLayout {
             width: parent.width;
             alignment: start;
-            spacing: 10px;
+            spacing: Theme.section-gap;
             if root.dashboard-overview-error != "": Copy {
                 text: root.dashboard-overview-error;
                 color: Theme.error;
@@ -353,8 +352,8 @@ export component DashboardPage inherits VerticalLayout {
                     ? @linear-gradient(180deg, Theme.accent-surface, Theme.card-surface)
                     : Theme.card-surface;
                 VerticalLayout {
-                    padding: 10px;
-                    spacing: 8px;
+                    padding: Theme.card-inset;
+                    spacing: Theme.control-gap;
                     HorizontalLayout {
                         spacing: 8px;
                         Image { source: @image-url("hourglass.svg"); colorize: Theme.accent-text; width: 17px; height: 17px; }
@@ -442,7 +441,7 @@ export component DashboardPage inherits VerticalLayout {
                         HorizontalLayout {
                             spacing: 10px;
                             VerticalLayout {
-                                Copy { text: root.dashboard-focus-time; font-size: 51px; font-weight: 650; }
+                                Copy { text: root.dashboard-focus-time; font-size: 42px; font-weight: 650; }
                                 Copy { text: root.dashboard-focus-detail; color: Theme.muted; overflow: elide; }
                             }
                             if root.dashboard-focus-lock: Copy { text: "Session locked"; color: Theme.warning; vertical-alignment: center; }
@@ -474,52 +473,19 @@ export component DashboardPage inherits VerticalLayout {
                     }
                 }
             }
-            Card {
-                VerticalLayout {
-                    padding: Theme.card-inset;
-                    spacing: 6px;
-                    HorizontalLayout {
-                        spacing: 8px;
-                        SectionTitle { text: "Activity"; horizontal-stretch: 1; }
-                        Copy { text: "Last 7 days"; color: Theme.muted; vertical-alignment: center; }
-                    }
-                    Copy { text: root.activity-summary; color: Theme.muted; wrap: word-wrap; }
-                    HorizontalLayout {
-                        height: 46px;
-                        spacing: 4px;
-                        for day in root.activity-days: VerticalLayout {
-                            horizontal-stretch: 1;
-                            spacing: 3px;
-                            Rectangle {
-                                vertical-stretch: 1;
-                                Rectangle {
-                                    width: min(30px, parent.width * 0.55);
-                                    height: max(1px, parent.height * day.height);
-                                    x: (parent.width - self.width) / 2;
-                                    y: parent.height - self.height;
-                                    border-radius: 2px;
-                                    background: day.height > 0 ? Theme.accent-text : Theme.border;
-                                }
-                            }
-                            Copy {
-                                text: day.label;
-                                font-size: Theme.caption-size;
-                                color: Theme.muted;
-                                horizontal-alignment: center;
-                                accessible-label: day.label + ", " + day.detail;
-                            }
-                        }
-                    }
-                }
-            }
-            SectionTitle { text: "Detailed statistics"; }
             VerticalLayout {
-                spacing: 10px;
+                spacing: Theme.card-gap;
+                SectionTitle { text: "Statistics"; }
+                if root.dashboard-range != 1: Copy {
+                    text: "Last 7 days · " + root.activity-summary;
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
                 HorizontalLayout {
                     spacing: 8px;
                     ComboBox {
                         accessible-label: "Date range";
-                        width: 158px;
+                        width: self.label-width;
                         model: ["Today", "Last 7 days", "Last 30 days", "Last 90 days"];
                         current-index: root.dashboard-range;
                         selected => { root.dashboard-range = self.current-index; }
@@ -545,6 +511,7 @@ export component DashboardPage inherits VerticalLayout {
                     spacing: 5px;
                     SectionTitle { text: "Blocked attempts per day"; horizontal-stretch: 1; wrap: word-wrap; }
                     SegmentedTabs {
+                        width: min(312px, parent.width * 0.52);
                         labels: ["Bars", "Individual", "Detailed"];
                         current-index: root.dashboard-chart;
                         chosen(index) => { root.dashboard-chart = index; }

@@ -54,7 +54,7 @@ export function Allowances() {
   // that will never move.
   const health = useBlockingHealth();
   const hasAppAllowance = (allowances.data ?? []).some(
-    (a) => a.allowance.target.kind === "AppExecutable",
+    (a) => a.allowance.target.kind !== "Domain",
   );
   const appTimingBlind = hasAppAllowance && health.data?.app_usage_measurable === false;
 
@@ -189,6 +189,7 @@ function AllowanceRow({ status, locked }: { status: AllowanceStatus; locked: boo
   const remove = useDeleteAllowance();
 
   const { allowance: a, used_today_secs: used, remaining_secs: left, exhausted } = status;
+  const target = a.target.kind === "AppFolder" ? a.target.value.path : a.target.value;
   const ratio = a.daily_limit_secs > 0 ? used / a.daily_limit_secs : 0;
 
   // Only the field being edited changes; the rest is sent back as-is.
@@ -208,10 +209,10 @@ function AllowanceRow({ status, locked }: { status: AllowanceStatus; locked: boo
       <Card>
         <div className="flex items-center justify-between gap-4">
           <div className="flex min-w-0 items-center gap-3">
-            <TargetIcon value={a.target.value} className="size-9" />
+            <TargetIcon value={target} className="size-9" />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <p className="truncate font-medium text-foreground text-sm">{a.target.value}</p>
+                <p className="truncate font-medium text-foreground text-sm">{target}</p>
                 {exhausted && <Badge tone="destructive">{m.allowances_badge_spent()}</Badge>}
                 {!a.enabled && <Badge tone="neutral">{m.allowances_badge_paused()}</Badge>}
               </div>
@@ -237,14 +238,14 @@ function AllowanceRow({ status, locked }: { status: AllowanceStatus; locked: boo
             <Switch
               checked={a.enabled}
               onCheckedChange={(enabled) => save({ enabled })}
-              aria-label={m.allowances_enable({ target: a.target.value })}
+              aria-label={m.allowances_enable({ target: target })}
               disabled={locked}
             />
             <Tooltip content={m.allowances_reset_tooltip()}>
               <Button
                 variant="ghost"
                 size="icon"
-                aria-label={m.allowances_reset_for({ target: a.target.value })}
+                aria-label={m.allowances_reset_for({ target: target })}
                 onClick={() => reset.mutate(a.id)}
                 disabled={locked}
               >
@@ -255,7 +256,7 @@ function AllowanceRow({ status, locked }: { status: AllowanceStatus; locked: boo
               variant="ghost"
               tone="destructive"
               size="icon"
-              aria-label={m.allowances_delete_for({ target: a.target.value })}
+              aria-label={m.allowances_delete_for({ target: target })}
               onClick={() => remove.mutate(a.id)}
             >
               <Trash2 />
@@ -267,7 +268,7 @@ function AllowanceRow({ status, locked }: { status: AllowanceStatus; locked: boo
           className="mt-3"
           value={ratio}
           tone={exhausted ? "destructive" : ratio > 0.75 ? "warning" : "success"}
-          label={m.allowances_usage_for({ target: a.target.value })}
+          label={m.allowances_usage_for({ target: target })}
         />
         <p id={`allowance-${a.id}-usage`} className="mt-1.5 text-faint-foreground text-xs">
           {exhausted

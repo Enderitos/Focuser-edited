@@ -1,11 +1,12 @@
 import { ScrollView } from "std-widgets.slint";
-import { Card, Copy, Theme, ComboBox, LineEdit, HoldAction } from "theme.slint";
+import { Card, Copy, Theme, ComboBox, LineEdit, HoldAction, SegmentedTabs } from "theme.slint";
 import { ScheduleButton, Toggle } from "schedule.slint";
 
 export struct AllowanceRow {
     id: string,
     target: string,
-    mark: string,
+    name: string,
+    app: bool,
     tint: color,
     minutes: int,
     focused: bool,
@@ -152,21 +153,27 @@ component DailyCard inherits Card {
                 y: (parent.height - self.height) / 2;
                 border-radius: 8px;
                 background: root.item.tint;
-                Copy {
-                    text: root.item.mark;
-                    font-weight: Theme.heading-weight;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                Image {
+                    source: root.item.app ? @image-url("app-window.svg") : @image-url("globe.svg");
+                    colorize: Theme.accent-text;
+                    width: Theme.icon-size;
+                    height: Theme.icon-size;
                 }
             }
             VerticalLayout {
                 horizontal-stretch: 1;
                 HorizontalLayout {
                     spacing: 6px;
-                    Copy { text: root.item.target; font-weight: Theme.heading-weight; overflow: elide; vertical-alignment: center; }
-                    if root.item.spent: Badge { label: "Spent"; warning: true; }
+                    Copy { text: root.item.name; font-weight: Theme.heading-weight; overflow: elide; vertical-alignment: center; }
+                    if root.item.spent && root.item.enabled: Badge { label: "Exhausted"; warning: true; }
                     if !root.item.enabled: Badge { label: "Paused"; }
                     Rectangle { horizontal-stretch: 1; }
+                }
+                if root.item.name != root.item.target: Caption {
+                    text: root.item.target;
+                    overflow: elide;
+                    accessible-label: root.item.target;
+                    Tooltip { text: @markdown("\{root.item.target}"); }
                 }
                 HorizontalLayout {
                     alignment: start;
@@ -269,9 +276,12 @@ export component AllowancesPage inherits Rectangle {
     callback remove(string);
     callback set-shared(string, int);
 
-    private property <bool> focused: true;
-    private property <int> kind: 0;
-    private property <int> minutes: 30;
+    in-out property <bool> focused: true;
+    in-out property <int> kind: 0;
+    in-out property <bool> subfolders;
+    in-out property <int> minutes: 30;
+    in-out property <string> edit-id;
+    in-out property <int> filter: 0;
 
     Timer { interval: 5s; running: root.refreshing; triggered => { root.refresh(); } }
     action-message := Copy {
@@ -291,13 +301,8 @@ export component AllowancesPage inherits Rectangle {
             x: (parent.width - self.width) / 2;
             padding-top: 12px;
             padding-bottom: 12px;
-            spacing: 10px;
+            spacing: Theme.card-gap;
             alignment: start;
-            Copy {
-                text: "A daily budget instead of an outright block. When it runs out, the site or app is blocked for the rest of the day.";
-                color: Theme.muted;
-                wrap: word-wrap;
-            }
             if root.website-warning: AllowanceWarning {
                 title: "Website allowances need the browser extension";
                 description: "The extension measures which tab is open. Those sites stay blocked while it is disconnected.";
@@ -306,7 +311,16 @@ export component AllowancesPage inherits Rectangle {
                 title: "Application allowances cannot be measured on this desktop";
                 description: "Those apps stay blocked while the active window cannot be measured.";
             }
-            Copy { text: "Daily allowances"; font-weight: Theme.heading-weight; font-size: Theme.section-title-size; }
+            HorizontalLayout {
+                spacing: Theme.control-gap;
+                Copy { text: "Daily allowances"; font-weight: Theme.heading-weight; font-size: Theme.section-title-size; vertical-alignment: center; horizontal-stretch: 1; }
+                SegmentedTabs {
+                    width: min(294px, parent.width * 0.5);
+                    labels: ["All", "Websites", "Apps"];
+                    current-index: root.filter;
+                    chosen(index) => { root.filter = index; }
+                }
+            }
             Card {
                 VerticalLayout {
                     padding: Theme.card-inset;
@@ -316,11 +330,11 @@ export component AllowancesPage inherits Rectangle {
                         alignment: start;
                         VerticalLayout {
                             spacing: 5px;
-                            width: 114px;
+                            width: min(kind-picker.label-width, parent.width * 0.33);
                             Caption { text: "Type"; }
-                            ComboBox {
-                                min-width: 114px;
-                                model: ["Website", "Application"];
+                            kind-picker := ComboBox {
+                                enabled: root.edit-id == "";
+                                model: ["Website", "Executable name", "Full executable path", "Window title contains", "Executable folder"];
                                 current-index <=> root.kind;
                                 accessible-label: "Type";
                             }
@@ -329,11 +343,12 @@ export component AllowancesPage inherits Rectangle {
                             spacing: 5px;
                             min-width: 100px;
                             preferred-width: 224px;
-                            Caption { text: root.kind == 0 ? "Domain" : "Executable"; }
+                            Caption { text: ["Domain", "Executable", "Full path", "Title text", "Folder"][root.kind]; }
                             LineEdit {
                                 min-width: 100px;
                                 text <=> root.target;
-                                placeholder-text: root.kind == 0 ? "youtube.com" : "steam.exe";
+                                enabled: root.edit-id == "";
+                                placeholder-text: ["youtube.com", "steam.exe", "C:/Games/game.exe", "Window title", "C:/Games"][root.kind];
                                 accessible-label: root.kind == 0 ? "Domain" : "Executable";
                                 accepted => { if add-button.enabled { add-button.clicked(); } }
                             }
@@ -349,7 +364,7 @@ export component AllowancesPage inherits Rectangle {
                         }
                         VerticalLayout {
                             spacing: 7px;
-                            width: 96px;
+                            width: 84px;
                             Caption { text: "Only while focused"; wrap: word-wrap; }
                             Toggle {
                                 checked: root.focused;
@@ -360,14 +375,24 @@ export component AllowancesPage inherits Rectangle {
                         VerticalLayout {
                             alignment: end;
                             add-button := ScheduleButton {
-                                label: "Add";
+                                label: root.edit-id == "" ? "Add" : "Save";
                                 icon: @image-url("plus.svg");
                                 primary: true;
                                 enabled: !root.locked && root.load-error == "" && root.target != "";
                                 if root.locked: Tooltip { text: @markdown("Unlock the block list before adding an allowance."); }
-                                clicked => { root.add(root.kind, root.target, limit.amount, root.focused); }
+                                clicked => { root.add(root.kind == 4 && root.subfolders ? 5 : root.kind, root.target, limit.amount, root.focused); }
                             }
                         }
+                    }
+                    if root.kind == 4: ScheduleButton {
+                        label: root.subfolders ? "Include subfolders ✓" : "Include subfolders";
+                        enabled: root.edit-id == "";
+                        outlined: true;
+                        clicked => { root.subfolders = !root.subfolders; }
+                    }
+                    if root.edit-id != "": ScheduleButton {
+                        label: "Cancel edit"; outlined: true;
+                        clicked => { root.edit-id = ""; root.target = ""; root.minutes = 30; }
                     }
                     Caption {
                         text: root.locked ? "Allowances can't be added, changed or reset while a block list is locked."
@@ -386,7 +411,7 @@ export component AllowancesPage inherits Rectangle {
                     padding: 24px;
                     spacing: 8px;
                     Image { source: @image-url("hourglass.svg"); colorize: Theme.muted; width: 24px; height: 24px; }
-                    Copy { text: "No daily allowances yet"; font-weight: Theme.heading-weight; horizontal-alignment: center; }
+                    Copy { text: "No matching daily allowances"; font-weight: Theme.heading-weight; horizontal-alignment: center; }
                     Caption {
                         text: "An allowance is a daily budget rather than a wall, thirty minutes of something and then it closes for the day.";
                         horizontal-alignment: center;

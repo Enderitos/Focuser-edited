@@ -349,6 +349,7 @@ impl Database {
                     && match &s.allowance.target {
                         AllowanceMatch::Domain(d) => covers(l, Some(d), None, None),
                         AllowanceMatch::AppExecutable(a) => covers(l, None, None, Some(a)),
+                        _ => false,
                     }
             });
         }

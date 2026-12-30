@@ -106,6 +106,21 @@ impl Applications {
                     } else {
                         format!("{mode} · Disabled").into()
                     },
+                    allowance_kind: match rule.match_type {
+                        AppMatchType::ExecutableName(_) => 0,
+                        AppMatchType::ExecutablePath(_) => 1,
+                        AppMatchType::WindowTitle(_) => 2,
+                        AppMatchType::ExecutableFolder {
+                            include_subfolders, ..
+                        } => {
+                            if include_subfolders {
+                                4
+                            } else {
+                                3
+                            }
+                        }
+                        AppMatchType::BundleId(_) => -1,
+                    },
                     icon: self.icons.get(&key).cloned().unwrap_or_default(),
                     icon_key: key.into(),
                 })
@@ -155,7 +170,12 @@ impl Applications {
                     path: path.as_str().into(),
                     name: name.into(),
                     covered: path_rule.copied().unwrap_or(false)
-                        || names.contains(&exe_name.to_lowercase()),
+                        || names.contains(&exe_name.to_lowercase())
+                        || self.rules.iter().any(|rule| {
+                            rule.enabled
+                                && matches!(rule.match_type, AppMatchType::ExecutableFolder { .. })
+                                && rule.matches_process(exe_name, Some(path), None)
+                        }),
                     duplicate: path_rule.is_some(),
                     icon: self.icons.get(path).cloned().unwrap_or_default(),
                 })
@@ -336,6 +356,21 @@ fn equivalent(a: &AppMatchType, b: &AppMatchType) -> bool {
         (AppMatchType::ExecutablePath(a), AppMatchType::ExecutablePath(b))
         | (AppMatchType::WindowTitle(a), AppMatchType::WindowTitle(b)) => {
             a.to_lowercase() == b.to_lowercase()
+        }
+        (
+            AppMatchType::ExecutableFolder {
+                path: a,
+                include_subfolders: sa,
+            },
+            AppMatchType::ExecutableFolder {
+                path: b,
+                include_subfolders: sb,
+            },
+        ) => {
+            sa == sb
+                && focuser_common::block::normalized_windows_path(a)
+                    .zip(focuser_common::block::normalized_windows_path(b))
+                    .is_some_and(|(a, b)| a == b)
         }
         _ => false,
     }
@@ -523,6 +558,17 @@ fn describe(rule: &AppMatchType) -> (&'static str, &str) {
         AppMatchType::ExecutableName(v) => ("Executable name", v),
         AppMatchType::ExecutablePath(v) => ("Full executable path", v),
         AppMatchType::WindowTitle(v) => ("Window title contains", v),
+        AppMatchType::ExecutableFolder {
+            path,
+            include_subfolders,
+        } => (
+            if *include_subfolders {
+                "Executable folder and subfolders"
+            } else {
+                "Executable folder"
+            },
+            path,
+        ),
         AppMatchType::BundleId(v) => ("Unsupported legacy bundle ID", v),
     }
 }
@@ -536,6 +582,14 @@ pub(super) fn rule(kind: i32, value: &str) -> Result<AppMatchType, &'static str>
         0 => Ok(AppMatchType::ExecutableName(value.to_owned())),
         1 => Ok(AppMatchType::ExecutablePath(value.to_owned())),
         2 => Ok(AppMatchType::WindowTitle(value.to_owned())),
+        3 | 4 => {
+            focuser_common::block::normalized_windows_path(value)
+                .ok_or("Enter an absolute Windows executable folder.")?;
+            Ok(AppMatchType::ExecutableFolder {
+                path: value.to_owned(),
+                include_subfolders: kind == 4,
+            })
+        }
         _ => Err("Choose a supported matching mode."),
     }
 }

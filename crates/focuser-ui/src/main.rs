@@ -654,6 +654,7 @@ fn warm_app_icons(state: &Arc<AppState>) {
             | AppMatchType::ExecutablePath(v)
             | AppMatchType::WindowTitle(v)
             | AppMatchType::BundleId(v) => v.clone(),
+            AppMatchType::ExecutableFolder { path, .. } => path.clone(),
         })
         .collect();
     drop(engine);

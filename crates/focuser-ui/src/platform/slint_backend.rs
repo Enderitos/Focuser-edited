@@ -569,6 +569,10 @@ fn allowed(command: &Command) -> bool {
             | AppMatchType::WindowTitle(target) => {
                 !target.trim().is_empty() && target.len() <= 32768 && !target.contains('\0')
             }
+            AppMatchType::ExecutableFolder { path, .. } => {
+                path.len() <= 32768
+                    && focuser_common::block::normalized_windows_path(path).is_some()
+            }
             AppMatchType::BundleId(_) => false,
         },
         Command::GetSetting { key, .. } => matches!(

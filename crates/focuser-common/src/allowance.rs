@@ -34,35 +34,68 @@ pub enum AllowanceMatch {
     Domain(String),
     /// An app matched by executable name (e.g., "steam.exe").
     AppExecutable(String),
+    AppPath(String),
+    AppWindowTitle(String),
+    AppFolder {
+        path: String,
+        include_subfolders: bool,
+    },
 }
 
 impl AllowanceMatch {
     pub fn display(&self) -> &str {
-        match self {
-            Self::Domain(d) => d,
-            Self::AppExecutable(e) => e,
-        }
+        self.value_str()
     }
 
     pub fn kind_str(&self) -> &'static str {
         match self {
             Self::Domain(_) => "domain",
             Self::AppExecutable(_) => "app",
+            Self::AppPath(_) => "app_path",
+            Self::AppWindowTitle(_) => "app_title",
+            Self::AppFolder {
+                include_subfolders: false,
+                ..
+            } => "app_folder",
+            Self::AppFolder {
+                include_subfolders: true,
+                ..
+            } => "app_tree",
         }
     }
 
     pub fn value_str(&self) -> &str {
         match self {
-            Self::Domain(v) | Self::AppExecutable(v) => v,
+            Self::Domain(v)
+            | Self::AppExecutable(v)
+            | Self::AppPath(v)
+            | Self::AppWindowTitle(v) => v,
+            Self::AppFolder { path, .. } => path,
         }
     }
 
-    /// Does the given hostname match this allowance? For AppExecutable
-    /// this always returns false (not a domain match).
+    pub fn app_match(&self) -> Option<crate::types::AppMatchType> {
+        use crate::types::AppMatchType;
+        Some(match self {
+            Self::Domain(_) => return None,
+            Self::AppExecutable(name) => AppMatchType::ExecutableName(name.clone()),
+            Self::AppPath(path) => AppMatchType::ExecutablePath(path.clone()),
+            Self::AppWindowTitle(title) => AppMatchType::WindowTitle(title.clone()),
+            Self::AppFolder {
+                path,
+                include_subfolders,
+            } => AppMatchType::ExecutableFolder {
+                path: path.clone(),
+                include_subfolders: *include_subfolders,
+            },
+        })
+    }
+
+    /// Application allowances never match domains.
     pub fn matches_hostname(&self, hostname: &str) -> bool {
         match self {
             Self::Domain(d) => crate::host::host_matches(d, hostname),
-            Self::AppExecutable(_) => false,
+            _ => false,
         }
     }
 }
@@ -98,6 +131,11 @@ impl Allowance {
         }
         if self.target.value_str().trim().is_empty() {
             return Err("allowance target cannot be empty".into());
+        }
+        if let AllowanceMatch::AppFolder { path, .. } = &self.target
+            && crate::block::normalized_windows_path(path).is_none()
+        {
+            return Err("enter an absolute Windows executable folder".into());
         }
         Ok(())
     }

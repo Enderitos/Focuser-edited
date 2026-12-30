@@ -19,6 +19,7 @@ pub struct Database {
     conn: Mutex<Connection>,
     block_lists: Mutex<Option<BlockListSnapshot>>,
     active_session: Mutex<Option<(i64, Option<PomodoroSession>)>>,
+    app_allowances: Mutex<Option<allowance::AppAllowanceSnapshot>>,
 }
 
 struct BlockListSnapshot {
@@ -42,6 +43,7 @@ impl Database {
             conn: Mutex::new(conn),
             block_lists: Mutex::new(None),
             active_session: Mutex::new(None),
+            app_allowances: Mutex::new(None),
         };
         db.run_migrations()?;
         info!("Database initialized");
@@ -56,6 +58,7 @@ impl Database {
             conn: Mutex::new(conn),
             block_lists: Mutex::new(None),
             active_session: Mutex::new(None),
+            app_allowances: Mutex::new(None),
         };
         db.run_migrations()?;
         Ok(db)

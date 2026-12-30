@@ -144,7 +144,13 @@ fn bind_timed(
         }
     });
     on!(on_app_add, |page, view| {
-        match applications::rule(view.get_app_kind(), &view.get_app_value()) {
+        let kind = view.get_app_kind();
+        let kind = if kind == 3 && view.get_app_subfolders() {
+            4
+        } else {
+            kind
+        };
+        match applications::rule(kind, &view.get_app_value()) {
             Ok(rule) => {
                 if page.add_application(&view, rule) {
                     view.set_app_value("".into());
@@ -360,6 +366,12 @@ fn bind_timed(
     });
     on!(on_refresh_allowances, |page, view| {
         page.refresh_allowances(&view);
+    });
+    on!(on_open_allowance, |page, view, kind, value| {
+        page.open_allowance(&view, kind, &value);
+    });
+    on!(on_allowance_filter_changed, |page, view| {
+        page.allowances.filter(view.get_allowance_filter());
     });
     on!(on_add_allowance, |page,
                            view,
@@ -1605,7 +1617,7 @@ mod tests {
         view.invoke_dashboard_frame_presented();
         assert_eq!(take_dashboard_requests(), 2);
         let overview = view.get_overview_stats();
-        let activity = view.get_activity_days();
+        let activity = view.get_activity_summary();
         let totals = view.get_statistics_totals();
         let days = view.get_dashboard_days();
         let ranked = view.get_dashboard_ranked();
@@ -1638,12 +1650,6 @@ mod tests {
         }
         assert_eq!(overview.row_data(0).unwrap().value, "4");
         assert_eq!(totals.row_data(0).unwrap().value, "11");
-        assert_eq!(activity.row_count(), 7);
-        assert_eq!(activity.row_data(1).unwrap().height, 1.0);
-        assert_eq!(
-            activity.row_data(6).unwrap().detail,
-            "4 blocked attempts, 40s tracked activity"
-        );
         assert_eq!(
             view.get_activity_summary(),
             "11 blocked attempts · 2m tracked activity"
@@ -1656,7 +1662,7 @@ mod tests {
         view.invoke_window_activated();
         assert_eq!(take_dashboard_requests(), 1);
         assert!(view.get_overview_stats() == overview);
-        assert!(view.get_activity_days() == activity);
+        assert_eq!(view.get_activity_summary(), activity);
         assert!(view.get_statistics_totals() == totals);
         assert!(view.get_dashboard_days() == days);
         assert!(view.get_dashboard_ranked() == ranked);
@@ -1705,6 +1711,159 @@ mod tests {
         assert_eq!(view.get_dashboard_ranked().row_count(), 0);
         assert_eq!(view.get_statistics_totals().row_data(0).unwrap().value, "0");
         assert_eq!(view.get_overview_stats().row_data(0).unwrap().value, "0");
+    }
+
+    #[test]
+    fn unified_allowances_filter_edit_and_capture_candidate_pages() {
+        use super::super::{
+            Theme,
+            slint_visual_tests::{draw, save_frame, setup},
+        };
+        use focuser_common::{
+            allowance::{Allowance, AllowanceMatch},
+            types::{AppRule, ExceptionRule, WebsiteRule},
+        };
+        use slint::{
+            LogicalPosition, PhysicalSize,
+            platform::{PointerEventButton, WindowEvent},
+        };
+
+        let (surface, tick) = setup();
+        let db = Database::open_in_memory().unwrap();
+        let mut list = BlockList::new("Weekday focus and personal projects");
+        list.applications.push(AppRule::path(
+            r"C:\Program Files\Creative Studio\studio.exe",
+        ));
+        list.applications
+            .push(AppRule::window_title("Distraction workspace"));
+        list.websites.push(WebsiteRule::domain("example.com"));
+        list.exceptions.push(ExceptionRule {
+            id: focuser_common::types::new_id(),
+            exception_type: ExceptionType::Domain("docs.example.com".into()),
+            enabled: true,
+        });
+        db.create_block_list(&list).unwrap();
+        for (target, minutes, used) in [
+            (AllowanceMatch::Domain("example.com".into()), 30, 483),
+            (
+                AllowanceMatch::AppPath(r"C:\Program Files\Creative Studio\studio.exe".into()),
+                45,
+                766,
+            ),
+            (
+                AllowanceMatch::AppWindowTitle("Distraction workspace".into()),
+                10,
+                600,
+            ),
+        ] {
+            let row = Allowance::new(target, minutes * 60, true);
+            db.create_allowance(&row).unwrap();
+            db.increment_allowance_usage(row.id, used).unwrap();
+        }
+        let state = Arc::new(AppState::new_headless(BlockEngine::new(db).unwrap()));
+        let view = WebsitesWindow::new().unwrap();
+        bind(&view, Backend::local(state)).unwrap();
+        view.global::<Theme>().set_reduced_motion(true);
+        view.show().unwrap();
+        view.invoke_open_allowance(2, r"C:\Program Files\Creative Studio\studio.exe".into());
+        assert_eq!(view.get_page(), navigation::ALLOWANCES);
+        assert!(!view.get_allowance_edit_id().is_empty());
+        view.invoke_add_allowance(2, view.get_allowance_target(), 35, true);
+        let model = view.get_allowance_rows();
+        assert_eq!(model.row_count(), 3);
+        assert!(model.iter().any(|row| row.app && row.minutes == 35));
+        view.set_allowance_filter(1);
+        view.invoke_allowance_filter_changed();
+        assert_eq!(model.row_count(), 1);
+        assert!(!model.row_data(0).unwrap().app);
+        view.set_allowance_filter(2);
+        view.invoke_allowance_filter_changed();
+        assert_eq!(model.row_count(), 2);
+        assert!(model.iter().all(|row| row.app));
+        view.set_allowance_filter(0);
+        view.invoke_allowance_filter_changed();
+        assert_eq!(model.row_count(), 3);
+        view.invoke_open_allowance(1, "reader.exe".into());
+        assert!(view.get_allowance_edit_id().is_empty());
+        view.invoke_add_allowance(1, view.get_allowance_target(), 15, true);
+        assert_eq!(model.row_count(), 4);
+
+        let Some(directory) = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW").map(PathBuf::from)
+        else {
+            return;
+        };
+        let mut at = 0;
+        for (width, height) in [(1200, 850), (760, 700)] {
+            surface.set_size(PhysicalSize::new(width as u32, height as u32));
+            for (page, label, tab) in [
+                (navigation::DASHBOARD, "dashboard-default", 0),
+                (navigation::BLOCK_LISTS, "block-lists", 0),
+                (navigation::WEBSITES, "websites", 0),
+                (navigation::WEBSITES, "exceptions", 1),
+                (navigation::APPLICATIONS, "applications", 0),
+                (navigation::ALLOWANCES, "mixed-allowances", 0),
+                (navigation::SCHEDULE, "schedule", 0),
+                (navigation::SETTINGS, "settings", 0),
+            ] {
+                if page == navigation::WEBSITES {
+                    view.invoke_open_list_rules(list.id.to_string().into(), page, tab);
+                } else {
+                    view.invoke_navigate_page(page);
+                }
+                view.window().request_redraw();
+                at += 100;
+                tick(at);
+                let first = draw(&surface, width, height);
+                if page == navigation::DASHBOARD {
+                    view.invoke_dashboard_frame_presented();
+                }
+                if page == navigation::APPLICATIONS {
+                    for y in (215..310).step_by(8) {
+                        let position = LogicalPosition::new(110.0, y as f32);
+                        view.window().dispatch_event(WindowEvent::PointerPressed {
+                            position,
+                            button: PointerEventButton::Left,
+                        });
+                        view.window().dispatch_event(WindowEvent::PointerReleased {
+                            position,
+                            button: PointerEventButton::Left,
+                        });
+                        view.window().dispatch_event(WindowEvent::KeyPressed {
+                            text: slint::platform::Key::DownArrow.into(),
+                        });
+                        if view.get_app_kind() == 1 {
+                            view.set_app_kind(0);
+                            break;
+                        }
+                    }
+                }
+                view.window().request_redraw();
+                at += 100;
+                tick(at);
+                let frame = draw(&surface, width, height);
+                if page == navigation::APPLICATIONS {
+                    assert_ne!(
+                        first, frame,
+                        "the rule type selector responds to pointer input"
+                    );
+                    view.window().dispatch_event(WindowEvent::PointerPressed {
+                        position: LogicalPosition::new(width as f32 - 30.0, 100.0),
+                        button: PointerEventButton::Left,
+                    });
+                    view.window().dispatch_event(WindowEvent::PointerReleased {
+                        position: LogicalPosition::new(width as f32 - 30.0, 100.0),
+                        button: PointerEventButton::Left,
+                    });
+                }
+                save_frame(
+                    &directory,
+                    &format!("{label}-{width}.ppm"),
+                    width,
+                    height,
+                    frame,
+                );
+            }
+        }
     }
 
     #[test]

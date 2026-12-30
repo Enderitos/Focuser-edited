@@ -198,7 +198,7 @@ export component SchedulePage inherits Rectangle {
             y: 0;
             height: root.selected < 0 ? max(scroll.visible-height, self.preferred-height) : self.preferred-height;
             padding: self.width < 720px ? Theme.compact-inset : Theme.page-inset;
-            spacing: 20px;
+            spacing: Theme.section-gap;
 
             HorizontalLayout {
                 vertical-stretch: 0;
@@ -302,8 +302,8 @@ export component SchedulePage inherits Rectangle {
 
             if root.selected >= 0 && !root.always: Card {
                 VerticalLayout {
-                    padding: 14px;
-                    spacing: 14px;
+                    padding: Theme.card-inset;
+                    spacing: Theme.card-gap;
                     HorizontalLayout {
                         spacing: 6px;
                         if root.width >= 680px: Copy { text: "Presets"; color: Theme.muted; font-size: Theme.secondary-size; vertical-alignment: center; }

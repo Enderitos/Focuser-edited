@@ -152,6 +152,11 @@ fn validate(document: &mut Document) -> CommandOutcome<()> {
                 | AppMatchType::ExecutablePath(value)
                 | AppMatchType::WindowTitle(value)
                 | AppMatchType::BundleId(value) => value,
+                AppMatchType::ExecutableFolder { path, .. } => {
+                    focuser_common::block::normalized_windows_path(path)
+                        .ok_or_else(|| invalid("Enter an absolute Windows executable folder."))?;
+                    path
+                }
             };
             nonempty(value, "application rule")?;
         }

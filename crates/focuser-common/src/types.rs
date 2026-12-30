@@ -432,6 +432,11 @@ pub enum AppMatchType {
     ExecutableName(String),
     /// Match by full path (e.g., "C:\\Program Files\\Steam\\steam.exe")
     ExecutablePath(String),
+    /// Match the parent folder of a Windows executable.
+    ExecutableFolder {
+        path: String,
+        include_subfolders: bool,
+    },
     /// Match by window title substring
     WindowTitle(String),
     /// macOS bundle ID (e.g., "com.apple.Safari")

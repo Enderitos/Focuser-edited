@@ -4,7 +4,7 @@ use focuser_common::error::{FocuserError, Result};
 use focuser_common::types::{EntityId, Lock};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use super::Database;
 
@@ -22,6 +22,12 @@ impl AllowanceProtection {
         self.expires_at
             .is_none_or(|end| focuser_common::blocking_time::utc_now() < end)
     }
+}
+
+pub(super) struct AppAllowanceSnapshot {
+    day: NaiveDate,
+    revision: (i64, u64),
+    rows: Arc<[AllowanceStatus]>,
 }
 
 impl Database {
@@ -289,13 +295,84 @@ impl Database {
     }
 
     pub fn list_allowance_statuses(&self) -> Result<Vec<AllowanceStatus>> {
-        let all = self.list_allowances()?;
-        let mut out = Vec::with_capacity(all.len());
-        for a in all {
-            let used = self.get_allowance_used_today(a.id)?;
-            out.push(AllowanceStatus::new(a, used));
+        let conn = self.conn_lock()?;
+        Self::allowance_statuses_on(
+            &conn,
+            focuser_common::blocking_time::local_now().date_naive(),
+            false,
+        )
+    }
+
+    pub fn app_allowance_statuses_on(&self, day: NaiveDate) -> Result<Arc<[AllowanceStatus]>> {
+        let conn = self.conn_lock()?;
+        // data_version observes other connections; total_changes also notices
+        // edits and usage written by this resident, including configuration imports.
+        let revision = (
+            super::data_version(&conn).map_err(db_error)?,
+            conn.total_changes(),
+        );
+        let mut snapshot = self
+            .app_allowances
+            .lock()
+            .map_err(|error| FocuserError::Database(error.to_string()))?;
+        if let Some(cached) = snapshot.as_ref()
+            && cached.day == day
+            && cached.revision == revision
+        {
+            return Ok(cached.rows.clone());
         }
-        Ok(out)
+        let rows: Arc<[AllowanceStatus]> = Self::allowance_statuses_on(&conn, day, true)?.into();
+        *snapshot = Some(AppAllowanceSnapshot {
+            day,
+            revision,
+            rows: rows.clone(),
+        });
+        Ok(rows)
+    }
+
+    fn allowance_statuses_on(
+        conn: &Connection,
+        day: NaiveDate,
+        apps_only: bool,
+    ) -> Result<Vec<AllowanceStatus>> {
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT a.id, a.match_type, a.match_value, a.daily_limit_secs, a.strict_mode,
+                    a.enabled, a.created_at, COALESCE(u.used_secs, 0)
+             FROM allowances a LEFT JOIN allowance_usage u
+                ON u.allowance_id = a.id AND u.usage_date = ?1
+             WHERE NOT ?2 OR (a.enabled != 0 AND a.match_type IN ('app', 'app_path', 'app_title', 'app_folder', 'app_tree'))
+             ORDER BY a.created_at, a.id",
+            )
+            .map_err(db_error)?;
+        stmt.query_map(params![day.to_string(), apps_only], |row| {
+            Ok(AllowanceStatus::new(row_to_allowance(row)?, row.get(7)?))
+        })
+        .map_err(db_error)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(db_error)
+    }
+
+    pub(crate) fn record_app_allowance_usage(
+        &self,
+        day: NaiveDate,
+        seconds: u32,
+        allowance: &Allowance,
+    ) -> Result<Option<u32>> {
+        let conn = self.conn_lock()?;
+        conn.prepare_cached(
+            "INSERT INTO allowance_usage (allowance_id, usage_date, used_secs)
+             SELECT id, ?1, MIN(?2, daily_limit_secs) FROM allowances
+             WHERE id = ?3 AND enabled != 0 AND match_type = ?4 AND match_value = ?5
+             ON CONFLICT(allowance_id, usage_date) DO UPDATE
+             SET used_secs = MIN(used_secs + ?2, (SELECT daily_limit_secs FROM allowances WHERE id = ?3))
+             WHERE used_secs < (SELECT daily_limit_secs FROM allowances WHERE id = ?3)
+             RETURNING used_secs",
+        ).map_err(db_error)?.query_row(
+            params![day.to_string(), seconds, allowance.id.to_string(),
+                allowance.target.kind_str(), allowance.target.value_str()],
+            |row| row.get(0),
+        ).optional().map_err(db_error)
     }
 
     /// Delete usage rows older than `keep_days`.
@@ -437,6 +514,12 @@ pub(super) fn row_to_allowance(row: &rusqlite::Row<'_>) -> rusqlite::Result<Allo
     let target = match kind.as_str() {
         "domain" => AllowanceMatch::Domain(value),
         "app" => AllowanceMatch::AppExecutable(value),
+        "app_path" => AllowanceMatch::AppPath(value),
+        "app_title" => AllowanceMatch::AppWindowTitle(value),
+        "app_folder" | "app_tree" => AllowanceMatch::AppFolder {
+            path: value,
+            include_subfolders: kind == "app_tree",
+        },
         other => {
             return Err(rusqlite::Error::FromSqlConversionFailure(
                 1,
