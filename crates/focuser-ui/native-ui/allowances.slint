@@ -378,7 +378,7 @@ export component AllowancesPage inherits Rectangle {
                             alignment: end;
                             add-button := ScheduleButton {
                                 label: root.edit-id == "" ? "Add" : "Save";
-                                icon: @image-url("plus.svg");
+                                min-width: 64px;
                                 primary: true;
                                 enabled: !root.locked && !(root.edit-id != "" && root.edit-protected) && root.load-error == "" && root.target != "";
                                 if root.locked: Tooltip { text: @markdown("Unlock the block list before adding an allowance."); }

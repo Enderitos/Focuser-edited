@@ -709,7 +709,7 @@ export component WebsitesWindow inherits Window {
             spacing: 8px;
             alignment: center;
             BlockListPicker {
-                width: 240px;
+                width: min(max(240px, self.label-width), parent.width * 0.5);
                 model: root.lists;
                 list-index: root.selected;
                 enabled: root.lists.length > 0;

@@ -1742,9 +1742,25 @@ mod tests {
             exception_type: ExceptionType::Domain("docs.example.com".into()),
             enabled: true,
         });
+        list.applications.push(AppRule {
+            id: focuser_common::types::new_id(),
+            match_type: focuser_common::types::AppMatchType::ExecutableFolder {
+                path: r"C:\Creative Tools".into(),
+                include_subfolders: true,
+            },
+            enabled: true,
+        });
         db.create_block_list(&list).unwrap();
         for (target, minutes, used) in [
             (AllowanceMatch::Domain("example.com".into()), 30, 483),
+            (
+                AllowanceMatch::AppFolder {
+                    path: r"C:\Creative Tools".into(),
+                    include_subfolders: true,
+                },
+                25,
+                290,
+            ),
             (
                 AllowanceMatch::AppPath(r"C:\Program Files\Creative Studio\studio.exe".into()),
                 45,
@@ -1770,7 +1786,7 @@ mod tests {
         assert!(!view.get_allowance_edit_id().is_empty());
         view.invoke_add_allowance(2, view.get_allowance_target(), 35, true);
         let model = view.get_allowance_rows();
-        assert_eq!(model.row_count(), 3);
+        assert_eq!(model.row_count(), 4);
         assert!(model.iter().any(|row| row.app && row.minutes == 35));
         view.set_allowance_filter(1);
         view.invoke_allowance_filter_changed();
@@ -1778,15 +1794,15 @@ mod tests {
         assert!(!model.row_data(0).unwrap().app);
         view.set_allowance_filter(2);
         view.invoke_allowance_filter_changed();
-        assert_eq!(model.row_count(), 2);
+        assert_eq!(model.row_count(), 3);
         assert!(model.iter().all(|row| row.app));
         view.set_allowance_filter(0);
         view.invoke_allowance_filter_changed();
-        assert_eq!(model.row_count(), 3);
+        assert_eq!(model.row_count(), 4);
         view.invoke_open_allowance(1, "reader.exe".into());
         assert!(view.get_allowance_edit_id().is_empty());
         view.invoke_add_allowance(1, view.get_allowance_target(), 15, true);
-        assert_eq!(model.row_count(), 4);
+        assert_eq!(model.row_count(), 5);
 
         let Some(directory) = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW").map(PathBuf::from)
         else {

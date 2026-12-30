@@ -57,9 +57,10 @@ export component ApplicationsPage inherits Rectangle {
                     ActionButton { label: "List schedule"; control-height: Theme.compact-control-height; outlined: true; enabled: root.selected >= 0; clicked => { root.schedule(); } }
                 }
                 HorizontalLayout {
-                    spacing: 6px;
+                    spacing: Theme.control-gap;
+                    alignment: start;
                     ComboBox { width: min(self.label-width, parent.width * 0.42); model: ["Executable name", "Full executable path", "Window title contains", "Executable folder"]; current-index <=> root.kind; accessible-label: "Matching mode"; }
-                    LineEdit { horizontal-stretch: 1; text <=> root.value; placeholder-text: root.kind == 0 ? "game.exe" : root.kind == 1 ? "C:/Program Files/Game/game.exe" : root.kind == 2 ? "Window title" : "C:/Games"; accessible-label: "Application target"; accepted => { root.add(); } }
+                    LineEdit { horizontal-stretch: 1; max-width: 540px; text <=> root.value; placeholder-text: root.kind == 0 ? "game.exe" : root.kind == 1 ? "C:/Program Files/Game/game.exe" : root.kind == 2 ? "Window title" : "C:/Games"; accessible-label: "Application target"; accepted => { root.add(); } }
                     ActionButton { label: "Add"; primary: true; enabled: root.selected >= 0 && root.value != ""; clicked => { root.add(); } }
                     if root.kind != 3: ActionButton { label: "Browse"; icon: @image-url("folder-open.svg"); outlined: true; clicked => { root.browse(); } }
                 }
@@ -91,8 +92,9 @@ export component ApplicationsPage inherits Rectangle {
             wrap: word-wrap;
         }
         if root.rows.length > 0: ListView {
-            vertical-stretch: 1;
-            min-height: 44px;
+            vertical-stretch: root.discovered.length > 0 ? 1 : 0;
+            preferred-height: min(root.rows.length, 7) * 49px;
+            min-height: 48px;
             for row in root.rows: Card {
                 height: 46px;
                 private property <string> icon-key: row.icon-key;
@@ -104,10 +106,15 @@ export component ApplicationsPage inherits Rectangle {
                     VerticalLayout {
                         horizontal-stretch: 1;
                         Copy { text: row.name; overflow: elide; }
-                        Copy { text: row.mode + " · " + row.target; font-size: Theme.caption-size; color: Theme.muted; overflow: elide; }
+                        Copy {
+                            text: row.mode + " · " + row.target;
+                            font-size: Theme.caption-size; color: Theme.muted; overflow: elide;
+                            if self.preferred-width > self.width: Tooltip { text: @markdown("\{row.target}"); }
+                        }
                     }
                     if row.allowance-kind >= 0: ActionButton {
                         label: "Allowance…"; outlined: true; control-height: Theme.compact-control-height;
+                        hint: "Set or edit allowance for " + row.name;
                         clicked => { root.allowance(row.allowance-kind, row.target); }
                     }
                     HoldAction { label: "Remove"; control-height: Theme.compact-control-height; completed => { root.remove(row.id); } }
@@ -158,6 +165,6 @@ export component ApplicationsPage inherits Rectangle {
                 }
             }
         }
-        if root.rows.length == 0 && root.discovered.length == 0: Rectangle { vertical-stretch: 1; }
+        if root.discovered.length == 0: Rectangle { vertical-stretch: 1; }
     }
 }
