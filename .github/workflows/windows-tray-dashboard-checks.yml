@@ -29,18 +29,27 @@ jobs:
           toolchain: 1.100.1
           targets: x86_64-pc-windows-msvc
       - name: Verify Defender is active
+        id: defender
         shell: powershell
         run: ./.github/scripts/require_test_defender.ps1
-      - name: Test tray, Dashboard and Slint lifecycle
+      - name: Test native tray and protected Quit
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ErrorActionPreference = 'Stop'
+          $cargoArgs = @('--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'focuser-ui', '--no-default-features', '--features', 'native-slint', '--bin', 'focuser-ui')
+          cargo test @cargoArgs platform::tray:: -- --skip native_tray_dispatches_shell_and_http_events --test-threads=1 --show-output
+          cargo test @cargoArgs -- platform::tray::tests::native_tray_dispatches_shell_and_http_events --exact
+      - name: Test Dashboard and Slint lifecycle
+        id: dashboard
+        if: ${{ !cancelled() && steps.defender.outcome == 'success' }}
         shell: pwsh
         env:
           FOCUSER_DASHBOARD_PREVIEW: ${{ runner.temp }}/focuser-dashboard-preview
         run: |
-          $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          $ErrorActionPreference = 'Stop'
           $cargoArgs = @('--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'focuser-ui', '--no-default-features', '--features', 'native-slint', '--bin', 'focuser-ui')
-          cargo test @cargoArgs platform::tray:: -- --skip native_tray_dispatches_shell_and_http_events --test-threads=1 --show-output
-          cargo test @cargoArgs -- platform::tray::tests::native_tray_dispatches_shell_and_http_events --exact
           cargo test @cargoArgs dashboard
           cargo test @cargoArgs platform::slint_websites::tests::
           cargo test @cargoArgs platform::slint_process::tests::repeated_opens_during_cleanup_wait_for_one_fresh_worker
@@ -48,6 +57,7 @@ jobs:
       - name: Compile the classic native fallback
         run: cargo check --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-tray
       - name: Upload rendered Dashboard frames
+        if: ${{ !cancelled() && steps.dashboard.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: dashboard-rendered-frames

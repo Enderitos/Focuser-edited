@@ -1042,6 +1042,8 @@ mod tests {
                 drop(popup);
                 assert!(!IsWindow(item).as_bool());
                 assert!(!IsWindow(window).as_bool());
+                // GDI batches DeleteObject on this thread.
+                assert!(GdiFlush().as_bool());
                 assert_eq!(GetObjectType(font), 0);
                 assert_eq!(GetObjectType(icons), 0);
                 assert_eq!(GetObjectType(highlight), 0);
