@@ -370,18 +370,8 @@ jobs:
           }
           if ($preview) {
             $ui = @($inventory | Where-Object Name -eq 'focuser-ui.exe')[0]
-            $bytes = [IO.File]::ReadAllBytes($ui.FullName)
-            if ($bytes.Length -lt 64 -or [BitConverter]::ToUInt16($bytes, 0) -ne 0x5a4d) { throw 'Missing DOS signature' }
-            $pe = [BitConverter]::ToInt32($bytes, 0x3c)
-            if ($pe -lt 64 -or $pe -gt $bytes.Length - 6 -or
-                [BitConverter]::ToUInt32($bytes, $pe) -ne 0x4550 -or
-                [BitConverter]::ToUInt16($bytes, $pe + 4) -ne 0x8664) { throw 'Packaged UI is not a Windows x64 PE' }
-            $utf16 = [Text.Encoding]::Unicode
-            $even = $utf16.GetString($bytes)
-            $odd = $utf16.GetString($bytes, 1, $bytes.Length - 1)
-            foreach ($label in 'Open Focuser', 'Quit') {
-              if (-not ($even.Contains($label) -or $odd.Contains($label))) { throw "Missing tray label $label" }
-            }
+            python packaging-tools/.github/scripts/package_inventory.py tray-image $ui.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           $digest = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
           "$digest  $installerName" | Set-Content (Join-Path $stage "$installerName.sha256") -Encoding ascii

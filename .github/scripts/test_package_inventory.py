@@ -13,6 +13,28 @@ from slint_payload import check_inventory, zip_inventory
 
 
 class InventoryTests(unittest.TestCase):
+    def test_tray_image_requires_x64_pe_and_both_labels(self):
+        header = bytearray(64)
+        header[:2] = b"MZ"
+        header[0x3c:0x40] = (64).to_bytes(4, "little")
+        header += b"PE\0\0\x64\x86"
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp, "focuser-ui.exe")
+            for encoding in ("utf-8", "utf-16-le"):
+                labels = "Open Focuser\0Quit".encode(encoding)
+                with self.subTest(encoding=encoding):
+                    image.write_bytes(header + b"x" + labels)
+                    package.verify_tray_image(image)
+            for missing in ("Open Focuser", "Quit"):
+                with self.subTest(missing=missing):
+                    present = "Quit" if missing == "Open Focuser" else "Open Focuser"
+                    image.write_bytes(header + present.encode("utf-8"))
+                    with self.assertRaisesRegex(ValueError, f"Missing tray label {missing}"):
+                        package.verify_tray_image(image)
+            image.write_bytes(header[:-2] + b"\x4c\x01" + labels)
+            with self.assertRaisesRegex(ValueError, "not a Windows x64 PE"):
+                package.verify_tray_image(image)
+
     def test_bad_paths(self):
         for name in ("/x", "C:/x", "../x", "x/../y", "x//y", "x/./y", "x:y",
                      "x\\y", "x\x00.ext", "NUL.txt", "x.", "x "):

@@ -96,6 +96,20 @@ def verify_nsis(extractor, archive, root, identity, app_version, source_sha, bin
     return [{"path": name, "sha256": sha} for name, sha in sorted(hashes.items())]
 
 
+def verify_tray_image(executable):
+    image = executable.read_bytes()
+    if len(image) < 64 or image[:2] != b"MZ":
+        raise ValueError("Missing DOS signature")
+    pe = int.from_bytes(image[0x3c:0x40], "little")
+    if not 64 <= pe <= len(image) - 6 or image[pe:pe + 6] != b"PE\0\0\x64\x86":
+        raise ValueError("Packaged UI is not a Windows x64 PE")
+    for label in ("Open Focuser", "Quit"):
+        # Rust tray rows store UTF-8 strings and convert them for Win32 at runtime.
+        # Older Win32 menus store wide labels directly in the executable.
+        if not any(label.encode(encoding) in image for encoding in ("utf-8", "utf-16-le")):
+            raise ValueError(f"Missing tray label {label} in UTF-8 or UTF-16LE")
+
+
 def verify_package(archive, stage):
     tree_inventory(stage, PACKAGE)
     with zipfile.ZipFile(archive) as package:
@@ -113,6 +127,8 @@ if __name__ == "__main__":
         files = verify_nsis(extractor, archive, root, identity, os.environ["NATIVE_APP_VERSION"],
                             os.environ["SOURCE_SHA"], json.loads(os.environ["SLINT_BINARY_SHA256"]))
         evidence.write_text(json.dumps(files), encoding="utf-8")
+    elif command == "tray-image":
+        verify_tray_image(Path(args[0]))
     elif command == "stage":
         tree_inventory(Path(args[0]), PACKAGE)
     elif command == "zip":
