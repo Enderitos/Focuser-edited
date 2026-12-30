@@ -65,6 +65,21 @@ fn weekly_slots_round_trip_without_losing_overnight_or_second_precision() {
     assert!(read_list(&state, id).unwrap().schedule.is_none());
 }
 
+fn protect_list(state: &AppState, id: EntityId) {
+    execute(
+        state,
+        Command::EnableProtection {
+            list_id: id,
+            duration_minutes: Some(60),
+            lock: None,
+            prevent_uninstall: true,
+            prevent_service_stop: true,
+            prevent_modification: true,
+        },
+    )
+    .unwrap();
+}
+
 #[test]
 fn engine_refuses_locked_schedule_allowance_and_protection_edits() {
     use chrono::Datelike;
@@ -86,43 +101,138 @@ fn engine_refuses_locked_schedule_allowance_and_protection_edits() {
         },
     )
     .unwrap();
+    protect_list(&state, id);
+
+    let operations = [
+        (
+            "change schedule",
+            schedule_command(id, &format!("{tomorrow} 12:00 13:00"), false).unwrap(),
+        ),
+        ("remove schedule", schedule_command(id, "", true).unwrap()),
+        ("raise shared allowance", shared_command(id, "25").unwrap()),
+        ("remove shared allowance", shared_command(id, "").unwrap()),
+        (
+            "disable scheduled protection",
+            Command::ConfigureScheduledProtection {
+                list_id: id,
+                enabled: false,
+                lock: None,
+            },
+        ),
+    ];
+    for (operation, command) in operations {
+        let result = execute(&state, command);
+        assert!(
+            matches!(result, Err(CommandError::Protected)),
+            "{operation}: {result:?}"
+        );
+    }
+
+    // The locked list has no rule that can match example.com. Updating and
+    // resetting that budget must remain independent of the list's locks.
+    state
+        .engine
+        .lock()
+        .unwrap()
+        .db()
+        .increment_allowance_usage(allowance, 25)
+        .unwrap();
     execute(
         &state,
-        Command::EnableProtection {
-            list_id: id,
-            duration_minutes: Some(60),
-            lock: None,
-            prevent_uninstall: true,
-            prevent_service_stop: true,
-            prevent_modification: true,
-        },
+        daily_command(allowance, UPDATE, "600", false, false).unwrap(),
+    )
+    .unwrap();
+    execute(
+        &state,
+        daily_command(allowance, UPDATE, "600", false, true).unwrap(),
+    )
+    .unwrap();
+    execute(
+        &state,
+        daily_command(allowance, RESET, "", false, false).unwrap(),
     )
     .unwrap();
 
-    for command in [
-        schedule_command(id, "Tue 10:00 11:00", false).unwrap(),
-        schedule_command(id, "", true).unwrap(),
-        shared_command(id, "25").unwrap(),
-        shared_command(id, "").unwrap(),
-        daily_command(allowance, UPDATE, "600", false, false).unwrap(),
-        daily_command(allowance, RESET, "", false, false).unwrap(),
-        Command::ConfigureScheduledProtection {
-            list_id: id,
-            enabled: false,
-            lock: None,
-        },
-    ] {
-        assert_protected(&state, command);
-    }
     let list = read_list(&state, id).unwrap();
+    assert!(list.is_modification_protected());
     assert_eq!(list.schedule.unwrap().time_slots[0].day, tomorrow);
     assert_eq!(list.shared_allowance.unwrap().minutes, 15);
     assert!(list.scheduled_protection.is_some());
     let CommandResult::Allowances(rows) = execute(&state, Command::AllowanceList).unwrap() else {
         panic!("unexpected allowance response");
     };
-    assert_eq!(rows[0].allowance.daily_limit_secs, 300);
+    assert_eq!(rows[0].allowance.id, allowance);
+    assert_eq!(rows[0].allowance.daily_limit_secs, 600);
+    assert!(!rows[0].allowance.strict_mode);
     assert!(rows[0].allowance.enabled);
+    assert_eq!(rows[0].used_today_secs, 0);
+}
+
+#[test]
+fn daily_allowance_matching_locked_rule_rejects_weakening_and_preserves_usage() {
+    let (state, id) = state_with_list();
+    let allowance = daily(&state);
+    execute(
+        &state,
+        Command::AddWebsiteRule {
+            list_id: id,
+            rule: focuser_common::types::WebsiteMatchType::Domain("example.com".into()),
+        },
+    )
+    .unwrap();
+    state
+        .engine
+        .lock()
+        .unwrap()
+        .db()
+        .increment_allowance_usage(allowance, 25)
+        .unwrap();
+    protect_list(&state, id);
+
+    let operations = [
+        (
+            "raise matching budget",
+            daily_command(allowance, UPDATE, "600", true, true).unwrap(),
+        ),
+        (
+            "relax focused accounting",
+            daily_command(allowance, UPDATE, "300", false, true).unwrap(),
+        ),
+        (
+            "reset matching usage",
+            daily_command(allowance, RESET, "", false, false).unwrap(),
+        ),
+    ];
+    for (operation, command) in operations {
+        let result = execute(&state, command);
+        assert!(
+            matches!(result, Err(CommandError::AllowanceConflict(_))),
+            "{operation}: {result:?}"
+        );
+    }
+    let CommandResult::Allowances(rows) = execute(&state, Command::AllowanceList).unwrap() else {
+        panic!("unexpected allowance response");
+    };
+    assert_eq!(rows[0].allowance.daily_limit_secs, 300);
+    assert_eq!(rows[0].used_today_secs, 25);
+
+    execute(
+        &state,
+        daily_command(allowance, UPDATE, "240", true, true).unwrap(),
+    )
+    .unwrap();
+    let CommandResult::Allowances(rows) = execute(&state, Command::AllowanceList).unwrap() else {
+        panic!("unexpected allowance response");
+    };
+    let row = &rows[0];
+    assert_eq!(row.allowance.id, allowance);
+    assert_eq!(row.allowance.daily_limit_secs, 240);
+    assert!(row.allowance.strict_mode);
+    assert!(row.allowance.enabled);
+    assert_eq!(row.used_today_secs, 25);
+    let list = read_list(&state, id).unwrap();
+    assert!(list.is_modification_protected());
+    assert_eq!(list.websites.len(), 1);
 }
 
 #[test]
