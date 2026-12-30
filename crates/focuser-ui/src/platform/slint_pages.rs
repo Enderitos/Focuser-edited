@@ -1909,6 +1909,20 @@ mod tests {
                         draw(&surface, width, height),
                     );
                     view.invoke_cancel_pending();
+                    view.set_allowance_action_error(
+                        "This allowance could overlap rules in the protected block list “Weekday focus”.".into(),
+                    );
+                    view.window().request_redraw();
+                    at += 100;
+                    tick(at);
+                    save_frame(
+                        &directory,
+                        &format!("allowance-conflict-{width}.ppm"),
+                        width,
+                        height,
+                        draw(&surface, width, height),
+                    );
+                    view.set_allowance_action_error("".into());
                     let position = LogicalPosition::new(92.0, 370.0);
                     view.window().dispatch_event(WindowEvent::PointerPressed {
                         position,

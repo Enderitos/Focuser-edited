@@ -287,6 +287,7 @@ export component AllowancesPage inherits Rectangle {
 
     Timer { interval: 5s; running: root.refreshing; triggered => { root.refresh(); } }
     action-message := Copy {
+        y: 0px;
         visible: root.action-error != "";
         text: root.action-error;
         color: Theme.error;
