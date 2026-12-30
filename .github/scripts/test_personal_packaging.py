@@ -76,6 +76,7 @@ class PersonalPackagingTests(unittest.TestCase):
                   patch.object(policy, "api", side_effect=[self.run, {"jobs": self.strict_jobs},
                                                             {"total_count": 1, "artifacts": [artifact]}]),
                   patch.object(policy, "output", side_effect=command),
+                  patch.object(policy, "approved_lock_hashes", return_value={self.lock}),
                   patch.object(policy.subprocess, "run",
                                side_effect=lambda _args, stdout, **_: stdout.write(archive.read_bytes())),
                   patch.object(policy, "digest", side_effect=lambda path:
@@ -84,8 +85,46 @@ class PersonalPackagingTests(unittest.TestCase):
             verified = json.loads(result.read_text())
             self.assertIn("Supplementary WMI collection failed", verified.pop("historical_stage8"))
             self.assertEqual(verified, self.approved)
-            with self.assertRaisesRegex(ValueError, "manifest"):
-                policy.verify_archive({**self.approved, "source_sha": self.workflow}, archive, self.lock)
+            with self.assertRaisesRegex(ValueError, "manifest field source_sha mismatch"):
+                policy.verify_archive({**self.approved, "source_sha": self.workflow}, archive, {self.lock})
+            with self.assertRaisesRegex(ValueError, "manifest field cargo_lock_sha256 mismatch"):
+                policy.verify_archive(self.approved, archive, {"0" * 64})
+
+    def test_real_manifest_schema_with_lf_and_crlf_and_tampering(self):
+        manifest = json.loads((Path(__file__).parent / "fixtures" /
+                               "strict-runtime-manifest.json").read_text(encoding="utf-8-sig"))
+        record = dict(source_sha=manifest["source_sha"], workflow_sha=manifest["workflow_sha"],
+                      run=int(manifest["run_id"]), attempt=int(manifest["run_attempt"]),
+                      executable_sha256=hashlib.sha256(b"strict executable").hexdigest())
+        # The fixture preserves the actual manifest schema and CRLF hash.
+        self.assertEqual(manifest["cargo_lock_sha256"],
+                         "b38c5eef0b096828b5a825e5f506720f296648fd371b32b1b988178e26d71213")
+        manifest["executable"]["sha256"] = record["executable_sha256"]
+        blob = b"version = 4\n\n[[package]]\nname = \"example\"\n"
+        lf = hashlib.sha256(blob).hexdigest()
+        crlf = hashlib.sha256(blob.replace(b"\n", b"\r\n")).hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory, "strict.zip")
+            for lock in (lf, crlf, "0" * 64):
+                manifest["cargo_lock_sha256"] = lock
+                with zipfile.ZipFile(archive, "w") as bundle:
+                    bundle.writestr("focuser-slint-test.exe", b"strict executable")
+                    bundle.writestr("manifest.json", json.dumps(manifest).encode("utf-8-sig"))
+                record["archive_sha256"] = slint_payload.digest(archive)
+                if lock == "0" * 64:
+                    with self.assertRaisesRegex(ValueError, "cargo_lock_sha256 mismatch"):
+                        policy.verify_archive(record, archive, {lf, crlf})
+                else:
+                    policy.verify_archive(record, archive, {lf, crlf})
+        for checkout, valid in ((blob, True), (blob.replace(b"\n", b"\r\n"), True),
+                                (blob + b"tampered", False)):
+            with (patch.object(policy.subprocess, "check_output", return_value=blob),
+                  patch.object(policy, "digest", return_value=hashlib.sha256(checkout).hexdigest())):
+                if valid:
+                    self.assertEqual(policy.approved_lock_hashes(), {lf, crlf})
+                else:
+                    with self.assertRaisesRegex(ValueError, "Checked-out"):
+                        policy.approved_lock_hashes()
 
     def test_bad_workflow_identity_failed_jobs_and_expired_artifacts_are_rejected(self):
         for change in ({"head_sha": self.source}, {"path": ".github/workflows/untrusted.yml"},

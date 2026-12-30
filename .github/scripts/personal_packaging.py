@@ -84,7 +84,20 @@ def verify_statement(record, results):
                 for result in results), "Strict attestation does not bind the approved artifact and attempt")
 
 
-def verify_archive(record, archive, lock_hash):
+def approved_lock_hashes():
+    # Git supplies the exact blob from the already verified source commit.
+    # Accept only its original bytes or Git's Windows CRLF checkout.
+    blob = subprocess.check_output(["git", "show", "HEAD:Cargo.lock"])
+    if b"\r" in blob:
+        raise ValueError("Approved Cargo.lock blob contains unexpected CR bytes")
+    hashes = {hashlib.sha256(blob).hexdigest(),
+              hashlib.sha256(blob.replace(b"\n", b"\r\n")).hexdigest()}
+    require(digest(Path("Cargo.lock")) in hashes,
+            "Checked-out Cargo.lock differs from the approved Git blob")
+    return hashes
+
+
+def verify_archive(record, archive, lock_hashes):
     check_digest(archive, record["archive_sha256"])
     exe = "focuser-slint-test.exe"
     with zipfile.ZipFile(archive) as bundle:
@@ -92,11 +105,17 @@ def verify_archive(record, archive, lock_hash):
         manifest = json.loads(bundle.read("manifest.json").decode("utf-8-sig"))
         expected = {"repository": REPO, "source_sha": record["source_sha"],
                     "workflow_sha": record["workflow_sha"], "run_id": str(record["run"]),
-                    "run_attempt": str(record["attempt"]), "cargo_lock_sha256": lock_hash,
+                    "run_attempt": str(record["attempt"]),
                     "workflow_ref": f"{REPO}/{STRICT_WORKFLOW}@refs/heads/{STRICT_BRANCH}"}
-        require(all(manifest.get(key) == value for key, value in expected.items())
-                and manifest.get("executable") == {"name": exe, "sha256": record["executable_sha256"]},
-                "Strict runtime manifest identity mismatch")
+        actual_lock = manifest.get("cargo_lock_sha256")
+        require(actual_lock in lock_hashes,
+                f"Strict runtime manifest field cargo_lock_sha256 mismatch: "
+                f"expected one of {sorted(lock_hashes)!r}, got {actual_lock!r}")
+        expected["executable"] = {"name": exe, "sha256": record["executable_sha256"]}
+        for key, value in expected.items():
+            actual = manifest.get(key)
+            require(actual == value,
+                    f"Strict runtime manifest field {key} mismatch: expected {value!r}, got {actual!r}")
         with bundle.open(exe) as stream:
             require(hashlib.file_digest(stream, "sha256").hexdigest() == record["executable_sha256"],
                     "Strict runtime executable digest mismatch")
@@ -131,7 +150,7 @@ def verify_strict(destination):
             "--deny-self-hosted-runners", "--predicate-type", PREDICATE, "--format", "json",
         ))
         verify_statement(record, results)
-        verify_archive(record, archive, digest(Path("Cargo.lock")))
+        verify_archive(record, archive, approved_lock_hashes())
     # Record only verified fields. Repository configuration may contain other notes.
     fields = ("source_sha", "source_tree", "workflow_sha", "run", "attempt", "artifact",
               "archive_sha256", "executable_sha256", "result")
