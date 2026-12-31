@@ -439,32 +439,10 @@ unsafe fn message_loop(
     #[cfg(feature = "native-slint")]
     let mut window_process = WindowProcess::new(elevated);
     let mut message = MSG::default();
-    let mut acrylic = None::<(menu::Session, OpenPopup, Vec<menu::GrantEntry>, i64)>;
     // SAFETY: The window, icon descriptor and message storage stay live on
     // the GUI thread for the loop. The override window owns its controls.
     unsafe {
         loop {
-            if let Some(result) = acrylic.as_mut().and_then(|(popup, ..)| popup.update())
-                && let Some((popup, _open, grants, now_ms)) = acrylic.take()
-            {
-                drop(popup);
-                let chosen = match result {
-                    menu::Outcome::Command(command) => command,
-                    menu::Outcome::Dismissed => 0,
-                    menu::Outcome::Escape => {
-                        let _ = Shell_NotifyIconW(NIM_SETFOCUS, icon);
-                        0
-                    }
-                    menu::Outcome::Fallback => {
-                        let selection = menu::fallback(window, icon.uID, &grants, now_ms);
-                        countdown.refresh(icon, state, false);
-                        selection
-                    }
-                };
-                if handle_menu_selection(state, icon, &grants, chosen) {
-                    return Ok(false);
-                }
-            }
             #[cfg(feature = "native-slint")]
             window_process.reopen_pending(state);
             // A modal menu may dispatch the wake-up message itself. Service
@@ -506,12 +484,6 @@ unsafe fn message_loop(
                 }
                 _ => {}
             }
-            if acrylic
-                .as_ref()
-                .is_some_and(|(popup, ..)| popup.handle(&message))
-            {
-                continue;
-            }
             match message.message {
                 super::maintenance::SHUTDOWN | super::maintenance::UPGRADE_SHUTDOWN
                     if message.hwnd == window && elevated =>
@@ -534,30 +506,22 @@ unsafe fn message_loop(
                         }
                     }
                 }
-                TRAY_ACTION if message.hwnd == window => {
-                    match message.wParam.0 {
-                        OPEN => SHOW_WEBSITES_REQUESTED.store(true, Ordering::Relaxed),
-                        TRAY_MENU => {
-                            let Some(open) = OpenPopup::begin(window) else {
-                                continue;
-                            };
-                            let (grants, now_ms) = menu_grants(state);
-                            match menu::open(window, icon.uID, &grants, now_ms) {
-                                menu::Menu::Acrylic(popup) => {
-                                    acrylic = Some((popup, open, grants, now_ms));
-                                }
-                                menu::Menu::Native(selection) => {
-                                    // Tracking can consume timer and refresh messages.
-                                    countdown.refresh(icon, state, false);
-                                    if handle_menu_selection(state, icon, &grants, selection) {
-                                        return Ok(false);
-                                    }
-                                }
-                            }
+                TRAY_ACTION if message.hwnd == window => match message.wParam.0 {
+                    OPEN => SHOW_WEBSITES_REQUESTED.store(true, Ordering::Relaxed),
+                    TRAY_MENU => {
+                        let Some(_open) = OpenPopup::begin(window) else {
+                            continue;
+                        };
+                        let (grants, now_ms) = menu_grants(state);
+                        let selection = menu::open(window, icon.uID, &grants, now_ms);
+                        drop(open);
+                        countdown.refresh(icon, state, false);
+                        if handle_menu_selection(state, icon, &grants, selection) {
+                            return Ok(false);
                         }
-                        _ => {}
                     }
-                }
+                    _ => {}
+                },
                 WORKER if message.hwnd == window => {
                     if api::EXTENSION_PROMPT_REQUESTED.swap(false, Ordering::Relaxed)
                         && let Some(prompt) = api::take_browser_prompt()
@@ -694,19 +658,35 @@ fn dispatch_menu_selection(
     grants: &[menu::GrantEntry],
     selection: usize,
 ) -> usize {
-    let selected = match selection {
-        menu::CANCEL_ALL if grants.len() > 1 => grants,
+    let (one, list) = match selection {
+        menu::CANCEL_ALL if grants.len() > 1 => (None, None),
+        menu::CANCEL_ALL => return 0,
         index if index >= menu::FIRST_GRANT => {
-            let Some(entry) = grants.get(index - menu::FIRST_GRANT) else {
-                return 0;
-            };
-            std::slice::from_ref(entry)
+            let index = index - menu::FIRST_GRANT;
+            if index < grants.len() {
+                (Some(index), None)
+            } else {
+                let Some(entry) = grants.get(index - grants.len()) else {
+                    return 0;
+                };
+                if grants
+                    .iter()
+                    .filter(|other| other.list_id == entry.list_id)
+                    .count()
+                    < 2
+                {
+                    return 0;
+                }
+                (None, Some(entry.list_id))
+            }
         }
         _ => return selection,
     };
-    if let Err(error) =
-        state.cancel_website_overrides(selected.iter().map(|entry| (entry.list_id, &entry.grant)))
-    {
+    let selected = grants.iter().enumerate().filter_map(|(index, entry)| {
+        (one.is_none_or(|one| one == index) && list.is_none_or(|id| id == entry.list_id))
+            .then_some((entry.list_id, &entry.grant))
+    });
+    if let Err(error) = state.cancel_website_overrides(selected) {
         tracing::warn!(%error, "Could not cancel Intentional Overrides");
         balloon(
             icon,
@@ -1105,6 +1085,10 @@ mod tests {
         let lists = ["Focus", "Study", "Work"].map(|name| {
             let mut list = BlockList::new(name);
             list.websites.push(WebsiteRule::domain("example.test"));
+            if name == "Study" {
+                list.websites.push(WebsiteRule::domain("more.test"));
+                list.websites.push(WebsiteRule::domain("other.test"));
+            }
             list.intentional_override = Some(IntentionalOverride {
                 enabled: true,
                 question: "Why?".into(),
@@ -1122,7 +1106,10 @@ mod tests {
         });
         let state = AppState::new_headless(BlockEngine::new(db).unwrap());
         let url = "https://example.test/";
-        for id in lists {
+        for (id, url) in lists.into_iter().map(|id| (id, url)).chain([
+            (lists[1], "https://more.test/"),
+            (lists[1], "https://other.test/"),
+        ]) {
             let OverrideReply::Verified { ticket } = state
                 .website_override(OverrideRequest::answer(url.into(), id, "Work".into()))
                 .unwrap()
@@ -1137,17 +1124,32 @@ mod tests {
             ));
         }
         let (grants, _) = menu_grants(&state);
-        assert_eq!(grants.len(), 3);
+        assert_eq!(grants.len(), 5);
         let icon = NOTIFYICONDATAW::default();
         assert!(!handle_menu_selection(&state, &icon, &grants, 0));
         assert!(!handle_menu_selection(&state, &icon, &grants, QUIT));
         assert_eq!(
-            dispatch_menu_selection(&state, &icon, &grants, menu::FIRST_GRANT + 3),
+            dispatch_menu_selection(&state, &icon, &grants, menu::FIRST_GRANT + 2 * grants.len()),
             0
         );
-        assert_eq!(menu_grants(&state).0.len(), 3);
+        assert_eq!(menu_grants(&state).0.len(), 5);
         assert_eq!(
             dispatch_menu_selection(&state, &icon, &grants, menu::FIRST_GRANT + 1),
+            0
+        );
+        let (remaining, _) = menu_grants(&state);
+        assert_eq!(remaining.len(), 4);
+        let study = remaining
+            .iter()
+            .position(|entry| entry.list_id == lists[1])
+            .unwrap();
+        assert_eq!(
+            dispatch_menu_selection(
+                &state,
+                &icon,
+                &remaining,
+                menu::FIRST_GRANT + remaining.len() + study
+            ),
             0
         );
         let (remaining, _) = menu_grants(&state);

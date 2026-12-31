@@ -1,6 +1,4 @@
 //! Track short-lived Win32 menus on the tray thread.
-mod acrylic;
-pub(super) use acrylic::{Outcome, Session};
 
 use focuser_common::types::EntityId;
 use focuser_core::intentional_override::SiteGrant;
@@ -142,6 +140,38 @@ fn rows(grants: &[GrantEntry], now_ms: i64) -> Vec<Row> {
             }
             overrides.push(Row::separator());
             overrides.push(Row::command("Cancel all overrides", CANCEL_ALL));
+            let mut lists = Vec::new();
+            for (index, entry) in grants.iter().enumerate() {
+                if grants[..index]
+                    .iter()
+                    .any(|prior| prior.list_id == entry.list_id)
+                {
+                    continue;
+                }
+                let count = grants
+                    .iter()
+                    .filter(|other| other.list_id == entry.list_id)
+                    .count();
+                if count > 1 {
+                    let name = if grants.iter().any(|other| {
+                        other.list_id != entry.list_id && other.list_name == entry.list_name
+                    }) {
+                        format!("{} [{}]", entry.list_name, entry.list_id)
+                    } else {
+                        entry.list_name.clone()
+                    };
+                    lists.push(Row::command(
+                        format!("{name} ({count} overrides)"),
+                        FIRST_GRANT + grants.len() + index,
+                    ));
+                }
+            }
+            if !lists.is_empty() {
+                overrides.push(Row {
+                    label: "Cancel overrides by block list".into(),
+                    action: Action::Submenu(lists),
+                });
+            }
             items.push(Row {
                 label: "Cancel override".into(),
                 action: Action::Submenu(overrides),
@@ -183,35 +213,7 @@ impl Drop for PhysicalDpi {
     }
 }
 
-pub(super) enum Menu {
-    Acrylic(Session),
-    Native(usize),
-}
-
-pub(super) fn open(window: HWND, icon_id: u32, grants: &[GrantEntry], now_ms: i64) -> Menu {
-    let _dpi = PhysicalDpi::enter();
-    let items = rows(grants, now_ms);
-    match anchor(window, icon_id) {
-        Ok(anchor) => {
-            if let Some(accent) = acrylic::acrylic_accent() {
-                match Session::open(window, anchor, &items, accent) {
-                    Ok(popup) => return Menu::Acrylic(popup),
-                    Err(error) => tracing::debug!(%error, "Using the system tray menu"),
-                }
-            }
-            Menu::Native(native(window, anchor, &items).unwrap_or_else(|error| {
-                tracing::warn!(%error, "Could not open the Focuser tray menu");
-                0
-            }))
-        }
-        Err(error) => {
-            tracing::warn!(%error, "Could not determine the tray menu position");
-            Menu::Native(0)
-        }
-    }
-}
-
-pub(super) fn fallback(window: HWND, icon_id: u32, grants: &[GrantEntry], now_ms: i64) -> usize {
+pub(super) fn open(window: HWND, icon_id: u32, grants: &[GrantEntry], now_ms: i64) -> usize {
     let _dpi = PhysicalDpi::enter();
     anchor(window, icon_id)
         .and_then(|position| native(window, position, &rows(grants, now_ms)))
@@ -285,6 +287,33 @@ mod tests {
                 let mut buffer = [0; 32];
                 let length = GetMenuStringW(menu.0, index as u32, Some(&mut buffer), MF_BYPOSITION);
                 assert_eq!(String::from_utf16_lossy(&buffer[..length as usize]), label);
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_popups_release_their_submenus() {
+        let list_id = focuser_common::types::new_id();
+        let grants = ["example.com", "other.test"].map(|host| GrantEntry {
+            list_id,
+            list_name: "Focus".into(),
+            grant: SiteGrant {
+                hostname: host.into(),
+                expires_at_ms: 120_000,
+            },
+        });
+        for _ in 0..64 {
+            let menu = Popup::new(&grants, 0).unwrap();
+            let root = menu.0;
+            // SAFETY: The live menu owns both submenus until it is dropped.
+            unsafe {
+                let overrides = GetSubMenu(root, 1);
+                let lists = GetSubMenu(overrides, 4);
+                assert_eq!(GetMenuItemID(lists, 0), (FIRST_GRANT + grants.len()) as u32);
+                drop(menu);
+                assert!(!IsMenu(root).as_bool());
+                assert!(!IsMenu(overrides).as_bool());
+                assert!(!IsMenu(lists).as_bool());
             }
         }
     }
