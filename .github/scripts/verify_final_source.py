@@ -38,7 +38,8 @@ def git(*args):
     return subprocess.check_output(["git", *args]).decode("utf-8")
 
 
-PERSONAL_SOURCE = "4833de2eeb8aacff2d6e17ab04693a1869e900b6"
+PERSONAL_SOURCE = "12fb492eecb6360eb26eb99418a7222a449fd13f"
+PERSONAL_TREE = "1f5e64368ed3c9c7dda26b3ae7042f7870850a4c"
 
 
 def verify(personal=False):
@@ -46,6 +47,8 @@ def verify(personal=False):
     if personal:
         if git("rev-parse", "HEAD").strip() != PERSONAL_SOURCE:
             raise ValueError("Expected the exact reviewed personal-validation source")
+        if git("rev-parse", "HEAD^{tree}").strip() != PERSONAL_TREE:
+            raise ValueError("Expected the exact reviewed personal-validation source tree")
         if git("diff", "--name-only", "HEAD", "--"):
             raise ValueError("Expected the exact reviewed personal-validation source and a clean checkout")
     else:
@@ -79,5 +82,5 @@ def verify(personal=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--personal-4833de2", action="store_true")
-    verify(parser.parse_args().personal_4833de2)
+    parser.add_argument("--personal", action="store_true")
+    verify(parser.parse_args().personal)

@@ -12,6 +12,10 @@ on:
         description: Full source SHA with successful Windows validation (native installers)
         type: string
         default: 92c060d73a51c00c66bfe11401fcdffb42f0f949
+      payload_run_id:
+        description: Successful Slint preview run ID (required for the personal packaging branch)
+        type: string
+        required: false
       baseline_sha:
         description: Approved baseline source SHA
         required: true
@@ -43,6 +47,7 @@ jobs:
     with:
       variant: ${{ inputs.variant }}
       source_sha: ${{ inputs.source_sha }}
+      payload_run_id: ${{ inputs.payload_run_id }}
 
   compare:
     if: inputs.variant == 'security-comparison'

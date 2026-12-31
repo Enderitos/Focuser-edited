@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 env:
-  SOURCE_SHA: ${{ github.repository == 'Enderitos/Focuser-edited' && github.ref_name == 'codex/focuser-1.0-personal-4833de2' && github.event_name == 'workflow_dispatch' && '4833de2eeb8aacff2d6e17ab04693a1869e900b6' || github.sha }}
+  SOURCE_SHA: ${{ github.repository == 'Enderitos/Focuser-edited' && github.ref_name == 'codex/focuser-1.0-personal-4833de2' && github.event_name == 'workflow_dispatch' && '12fb492eecb6360eb26eb99418a7222a449fd13f' || github.sha }}
   PERSONAL_EXCEPTION: ${{ github.repository == 'Enderitos/Focuser-edited' && github.ref_name == 'codex/focuser-1.0-personal-4833de2' && github.event_name == 'workflow_dispatch' }}
   SOURCE_BRANCH: ${{ github.ref_name }}
   PREVIEW_CI: ${{ github.run_id }}
@@ -58,6 +58,15 @@ jobs:
           if ($env:GITHUB_SHA -cne $env:GITHUB_WORKFLOW_SHA) { throw 'Unexpected payload workflow revision.' }
           "PAYLOAD_WORKFLOW=.github/workflows/windows-slint-preview.yml" >> $env:GITHUB_ENV
           "PAYLOAD_WORKFLOW_SHA=$env:GITHUB_WORKFLOW_SHA" >> $env:GITHUB_ENV
+      - name: Verify the pinned personal checkout
+        if: env.PERSONAL_EXCEPTION == 'true'
+        shell: pwsh
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $env:SOURCE_SHA) { throw 'Unexpected personal source commit.' }
+          $tree = git rev-parse 'HEAD^{tree}'
+          if ($LASTEXITCODE -ne 0 -or $tree -cne '1f5e64368ed3c9c7dda26b3ae7042f7870850a4c') { throw 'Unexpected personal source tree.' }
+          if (git status --porcelain) { throw 'Personal source is dirty.' }
       - name: Check native runtime dependencies
         shell: pwsh
         run: |
@@ -134,6 +143,38 @@ jobs:
         run: ./crates/focuser-ui/nsis/slint-scheduled.test.ps1 -ReportHostedShellLimitation
       - name: Test payload rejection paths
         run: python .github/scripts/test_slint_payload.py
+      # Run classic fallback checks after staging the Slint release payload.
+      - name: Test the classic native tray and browser synchronization
+        if: env.PERSONAL_EXCEPTION == 'true'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ErrorActionPreference = 'Stop'
+          $target = 'x86_64-pc-windows-msvc'
+          $deps = cargo tree --locked --target $target -p focuser-ui --no-default-features --features native-tray --prefix none
+          if ($deps -match '^(slint |i-slint-|tauri(?:-| )|wry |webview2)') { throw 'Unexpected Slint or webview dependency in the fallback' }
+          $classic = @('--locked', '--release', '--target', $target, '-p', 'focuser-ui', '-p', 'focuser-native', '--no-default-features', '--features', 'focuser-ui/native-tray')
+          cargo build @classic
+          cargo test @classic --bin focuser-ui platform:: -- --skip platform::tray::tests::native_tray_dispatches_shell_and_http_events
+          cargo test @classic --bin focuser-ui -- platform::tray::tests::native_tray_dispatches_shell_and_http_events --exact
+          cargo test @classic --bin focuser-ui machine_install::tests::
+          cargo test @classic --bin focuser-ui -- api::tests:: --test-threads=1
+          cargo test @classic --bin focuser-ui blocker::tests::
+          cargo test @classic --bin focuser-native --test native_messaging
+          cargo test @classic -p focuser-app --lib mindful_unlock
+      - name: Test native removal and account cleanup decisions
+        if: env.PERSONAL_EXCEPTION == 'true'
+        shell: powershell
+        run: ./crates/focuser-ui/nsis/native-uninstall.test.ps1
+      - name: Test safe application data deletion and hosts preservation
+        if: env.PERSONAL_EXCEPTION == 'true'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ErrorActionPreference = 'Stop'
+          $classic = @('--locked', '--release', '--target', 'x86_64-pc-windows-msvc', '-p', 'focuser-ui', '-p', 'focuser-native', '--no-default-features', '--features', 'focuser-ui/native-tray', '--bin', 'focuser-ui')
+          cargo test @classic machine_install::uninstall_data::tests::
+          cargo test @classic blocker::tests::uninstall_preserves_unrelated_hosts_entries -- --exact
       - name: Confirm Defender stayed active
         if: ${{ !cancelled() && (github.ref_name == 'codex/focuser-1.0-final' || env.PERSONAL_EXCEPTION == 'true') }}
         shell: powershell

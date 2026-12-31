@@ -9,6 +9,9 @@ on:
       source_sha:
         type: string
         required: true
+      payload_run_id:
+        type: string
+        required: false
 
 env:
   PREVIEW_BUILD: ${{ inputs.variant == 'native-slint' }}
@@ -35,6 +38,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NATIVE_VARIANT: ${{ inputs.variant }}
+          PERSONAL_PAYLOAD_RUN_ID: ${{ inputs.payload_run_id }}
           FINAL_STRICT_APPROVAL: ${{ vars.FOCUSER_1_0_STRICT_APPROVAL }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -54,17 +58,12 @@ jobs:
           if ($final) {
             if ($env:GITHUB_REPOSITORY -cne 'Enderitos/Focuser-edited' -or
                 $env:NATIVE_VARIANT -cne 'native-slint' -or
-                ($personalException -and $env:SOURCE_SHA -cne '4833de2eeb8aacff2d6e17ab04693a1869e900b6') -or
+                ($personalException -and $env:SOURCE_SHA -cne '12fb492eecb6360eb26eb99418a7222a449fd13f') -or
                 (!$personalException -and $env:SOURCE_SHA -cne $env:GITHUB_SHA) -or
                 $env:GITHUB_SHA -cne $env:PACKAGING_WORKFLOW_SHA) {
               throw 'Personal 1.0 setup requires the exact upstream Slint source and workflow revision.'
             }
-            if ($personalException) {
-              # Approval covers functional runtime equivalence only. The
-              # corrected binary has no exact-source personal-PC transcript.
-              "INHERITED_RUNTIME_SOURCE=978c79a3c673c3c8ceb343db2d70ce69b3e71040" >> $env:GITHUB_ENV
-              "INHERITED_RUNTIME_RUN=52804675228" >> $env:GITHUB_ENV
-            } else {
+            if (-not $personalException) {
               if ($env:FINAL_STRICT_APPROVAL -cnotmatch "\A$($env:SOURCE_SHA):([0-9a-f]{64})\z") {
                 throw 'Missing the reviewed exact-source strict Windows runtime transcript digest. Stage 8 evidence is historical.'
               }
@@ -167,27 +166,42 @@ jobs:
               $previewSha = 'c34c571d6d4ca63f54e61f6df1b1ed5529eb9678'
             }
             if ($personalException) {
-              # The payload workflow checks out the separately pinned application
-              # SHA. The signed manifest binds its source tree and each binary.
+              if ($env:PERSONAL_PAYLOAD_RUN_ID -cnotmatch '\A[1-9][0-9]*\z') {
+                throw 'Supply the successful personal Slint preview run ID.'
+              }
               $env:SOURCE_BRANCH = $env:GITHUB_REF_NAME
-              # The payload was independently validated before the packaging-only UTF-8 fix.
-              $previewSha = 'd077fcd52b3f2ce1c39398713803ca19ee95a065'
-              $previewRunId = 52852390132
-              $requiredPreview += 'Scan the personal payload before upload'
+              $previewSha = $env:PACKAGING_WORKFLOW_SHA
+              $previewRunId = $env:PERSONAL_PAYLOAD_RUN_ID
+              $requiredPreview += @('Verify the pinned personal checkout',
+                'Test the classic native tray and browser synchronization',
+                'Test native removal and account cleanup decisions',
+                'Test safe application data deletion and hosts preservation',
+                'Scan the personal payload before upload')
             }
             $preview = Find-ValidatedRun $previewWorkflow 'preview' $requiredPreview $previewSha $previewRunId
             if (-not $preview) { throw "No successful $previewWorkflow validation and authenticated payload for $env:SOURCE_SHA on $env:SOURCE_BRANCH" }
             $signedSteps = @('Attest immutable Slint payload', 'Verify published payload through the installer download path')
             $signed = Find-ValidatedRun $previewWorkflow 'provenance' $signedSteps $previewSha $preview.id
             if (-not $signed -or $signed.run_attempt -ne $preview.run_attempt) { throw 'Missing validated Slint provenance for this attempt' }
+            "PREVIEW_ATTEMPT=$($preview.run_attempt)" >> $env:GITHUB_ENV
+            "PREVIEW_CI=$($preview.id)" >> $env:GITHUB_ENV
             if ($personalException) {
               "PAYLOAD_SOURCE_BRANCH=$env:SOURCE_BRANCH" >> $env:GITHUB_ENV
               "PAYLOAD_WORKFLOW=.github/workflows/windows-slint-preview.yml" >> $env:GITHUB_ENV
               "PAYLOAD_WORKFLOW_SHA=$previewSha" >> $env:GITHUB_ENV
-              $env:SOURCE_BRANCH = 'codex/focuser-1.0-final'
+              $env:SOURCE_BRANCH = 'codex/focuser-1.0-ui-refinement'
+              $validation = Find-ValidatedRun 'windows-tray-dashboard-checks.yml' 'focused' @(
+                'Verify Defender is active', 'Test native tray and protected Quit',
+                'Test Dashboard and Slint lifecycle', 'Compile the classic native fallback'
+              ) $env:SOURCE_SHA 52956923744
+              if (-not $validation) { throw 'Missing successful Windows validation for the pinned application commit.' }
+              "EXACT_SOURCE_WINDOWS_CI=$($validation.id)" >> $env:GITHUB_ENV
+              "ORDINARY_CI=$($preview.id)" >> $env:GITHUB_ENV
+              "UNINSTALL_CI=$($preview.id)" >> $env:GITHUB_ENV
+              "STRICT_PERSONAL_INVENTORY=true" >> $env:GITHUB_ENV
+              Write-Output 'Personal testing only. Exact-source personal-PC runtime has not been verified.'
+              return
             }
-            "PREVIEW_ATTEMPT=$($preview.run_attempt)" >> $env:GITHUB_ENV
-            "PREVIEW_CI=$($preview.id)" >> $env:GITHUB_ENV
           }
 
           if ($watchdog) { $env:SOURCE_BRANCH = 'codex/stage-6d-scheduling-startup' }
@@ -273,7 +287,7 @@ jobs:
         if: env.PERSONAL_EXCEPTION == 'true'
         shell: powershell
         run: |
-          python packaging-tools/.github/scripts/verify_final_source.py --personal-4833de2
+          python packaging-tools/.github/scripts/verify_final_source.py --personal
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./.github/scripts/require_test_defender.ps1
       - name: Fetch and verify the validated Slint payload
@@ -442,8 +456,10 @@ jobs:
             feature = $feature
             preview_ci = if ($preview) { $env:PREVIEW_CI } else { $null }
             preview_attempt = $env:PREVIEW_ATTEMPT
-            inherited_functional_runtime_source = $env:INHERITED_RUNTIME_SOURCE
-            inherited_functional_runtime_run = $env:INHERITED_RUNTIME_RUN
+            exact_source_windows_ci = $env:EXACT_SOURCE_WINDOWS_CI
+            payload_signer_workflow = $env:PAYLOAD_WORKFLOW
+            payload_signer_sha = $env:PAYLOAD_WORKFLOW_SHA
+            exact_source_personal_pc_runtime = if ($env:PERSONAL_EXCEPTION -ceq 'true') { 'Unverified' } else { $null }
             strict_runtime_transcript_sha256 = $env:FINAL_STRICT_TRANSCRIPT_SHA256
             slint_artifact_id = $env:SLINT_ARTIFACT_ID
             slint_archive_sha256 = $env:SLINT_ARCHIVE_SHA256
