@@ -1859,7 +1859,7 @@ mod tests {
         }
         let state = Arc::new(AppState::new_headless(BlockEngine::new(db).unwrap()));
         let view = WebsitesWindow::new().unwrap();
-        bind(&view, Backend::local(state)).unwrap();
+        bind(&view, Backend::local(state.clone())).unwrap();
         view.global::<Theme>().set_reduced_motion(true);
         view.show().unwrap();
         view.invoke_open_allowance(2, r"C:\Program Files\Creative Studio\studio.exe".into());
@@ -1906,6 +1906,19 @@ mod tests {
                 .iter()
                 .any(|row| !row.app && row.protected && row.spent)
         );
+        let today = chrono::Local::now().date_naive().to_string();
+        let engine = state.engine.lock().unwrap();
+        for (target, attempts) in [
+            ("example.com", 24),
+            ("studio.exe", 12),
+            ("docs.example.com", 7),
+        ] {
+            engine
+                .db()
+                .record_usage_on(target, &today, attempts, 40)
+                .unwrap();
+        }
+        drop(engine);
         let mut application_callbacks = 0;
         let mut at = 0;
         for (width, height) in [(1200, 850), (760, 700)] {
@@ -1967,6 +1980,63 @@ mod tests {
                     height,
                     frame.clone(),
                 );
+                if page == navigation::DASHBOARD {
+                    view.set_dashboard_focus_running(true);
+                    view.set_dashboard_focus_time("24:58".into());
+                    view.set_dashboard_focus_digits(labels(["2", "4", ":", "5", "8"]));
+                    view.set_dashboard_focus_progress(0.34);
+                    view.set_dashboard_focus_phase("Focus".into());
+                    view.set_dashboard_focus_detail("Round 1 of 4".into());
+                    view.window().request_redraw();
+                    at += 100;
+                    tick(at);
+                    save_frame(
+                        &directory,
+                        &format!("focus-countdown-{width}.ppm"),
+                        width,
+                        height,
+                        draw(&surface, width, height),
+                    );
+                    view.global::<Theme>().set_reduced_motion(false);
+                    view.set_dashboard_focus_time("24:57".into());
+                    publish_countdown("24:57", view.get_dashboard_focus_digits(), |digits| {
+                        view.set_dashboard_focus_digits(digits);
+                    });
+                    view.window().request_redraw();
+                    tick(at);
+                    draw(&surface, width, height);
+                    at += 75;
+                    tick(at);
+                    view.window().request_redraw();
+                    save_frame(
+                        &directory,
+                        &format!("focus-countdown-transition-{width}.ppm"),
+                        width,
+                        height,
+                        draw(&surface, width, height),
+                    );
+                    view.global::<Theme>().set_reduced_motion(true);
+                    view.set_dashboard_focus_running(false);
+                    view.window().dispatch_event(WindowEvent::PointerScrolled {
+                        position: LogicalPosition::new(width as f32 / 2.0, height as f32 / 2.0),
+                        delta_x: 0.0,
+                        delta_y: -850.0,
+                    });
+                    for (mode, name) in [(0, "bars"), (1, "individual"), (2, "detailed")] {
+                        view.set_dashboard_chart(mode);
+                        view.window().request_redraw();
+                        at += 100;
+                        tick(at);
+                        save_frame(
+                            &directory,
+                            &format!("statistics-{name}-{width}.ppm"),
+                            width,
+                            height,
+                            draw(&surface, width, height),
+                        );
+                    }
+                    view.set_dashboard_chart(0);
+                }
                 let dispatched = drain_callbacks();
                 if page == navigation::APPLICATIONS {
                     application_callbacks += dispatched;

@@ -766,21 +766,31 @@ fn block_list_shortcuts_and_override_share_the_row_when_space_allows() {
     view.show().unwrap();
 
     let directory = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW");
-    for (index, width) in [1200, 760, 430].into_iter().enumerate() {
-        surface.set_size(PhysicalSize::new(width, 320));
+    for (index, (width, scale_factor)) in [(1200, 1.0), (760, 1.0), (760, 1.5), (430, 1.0)]
+        .into_iter()
+        .enumerate()
+    {
+        view.window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+        let physical_width = (width as f32 * scale_factor) as u32;
+        let physical_height = (320.0 * scale_factor) as u32;
+        surface.set_size(PhysicalSize::new(physical_width, physical_height));
         tick(index as u64);
         view.window().request_redraw();
         if let Some(directory) = &directory {
             save_frame(
                 std::path::Path::new(directory),
-                &format!("block-list-long-name-{width}.ppm"),
-                width as usize,
-                320,
-                draw(&surface, width as usize, 320),
+                &format!(
+                    "block-list-long-name-{width}-{}.ppm",
+                    (scale_factor * 100.0) as u32
+                ),
+                physical_width as usize,
+                physical_height as usize,
+                draw(&surface, physical_width as usize, physical_height as usize),
             );
         }
         assert_eq!(view.get_card_width(), width as f32);
-        if width == 1200 {
+        if width >= 760 {
             assert_eq!(view.get_override_row_offset(), 0.0);
         } else {
             assert!(view.get_count_row_bottom() > 0.0);
@@ -795,17 +805,27 @@ fn allowance_card_wraps_controls_as_a_group() {
     let view = super::AllowanceCardLayoutTestWindow::new().unwrap();
     view.show().unwrap();
     let directory = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW");
-    for (index, width) in [1100, 560].into_iter().enumerate() {
-        surface.set_size(PhysicalSize::new(width, 320));
+    for (index, (width, scale_factor)) in [(1100, 1.0), (560, 1.0), (560, 1.5)]
+        .into_iter()
+        .enumerate()
+    {
+        view.window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+        let physical_width = (width as f32 * scale_factor) as u32;
+        let physical_height = (320.0 * scale_factor) as u32;
+        surface.set_size(PhysicalSize::new(physical_width, physical_height));
         tick(index as u64);
         view.window().request_redraw();
         if let Some(directory) = &directory {
             save_frame(
                 std::path::Path::new(directory),
-                &format!("allowance-card-{width}.ppm"),
-                width as usize,
-                320,
-                draw(&surface, width as usize, 320),
+                &format!(
+                    "allowance-card-{width}-{}.ppm",
+                    (scale_factor * 100.0) as u32
+                ),
+                physical_width as usize,
+                physical_height as usize,
+                draw(&surface, physical_width as usize, physical_height as usize),
             );
         }
         if width == 1100 {

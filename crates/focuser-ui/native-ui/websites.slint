@@ -104,28 +104,31 @@ component ListShortcuts inherits HorizontalLayout {
     callback rules(int, int);
     spacing: Theme.control-gap;
     ActionButton {
+        content-inset: 6px;
         preferred-width: self.content-width;
         horizontal-stretch: 0;
         icon: @image-url("globe.svg");
-        label: root.item.sites + " sites";
+        label: root.item.sites == 1 ? "1 site" : root.item.sites + " sites";
         hint: "Website rules for " + root.item.title;
         control-height: Theme.compact-control-height;
         clicked => { root.rules(0, 0); }
     }
     ActionButton {
+        content-inset: 6px;
         preferred-width: self.content-width;
         horizontal-stretch: 0;
         icon: @image-url("app-window.svg");
-        label: root.item.apps + " apps";
+        label: root.item.apps == 1 ? "1 app" : root.item.apps + " apps";
         hint: "Application rules for " + root.item.title;
         control-height: Theme.compact-control-height;
         clicked => { root.rules(5, 0); }
     }
     ActionButton {
+        content-inset: 6px;
         preferred-width: self.content-width;
         horizontal-stretch: 0;
         icon: @image-url("shield-check.svg");
-        label: root.item.exceptions + " exceptions";
+        label: root.item.exceptions == 1 ? "1 exception" : root.item.exceptions + " exceptions";
         hint: "Website exceptions for " + root.item.title;
         control-height: Theme.compact-control-height;
         clicked => { root.rules(0, 1); }
@@ -173,6 +176,7 @@ component ListCard inherits Card {
     callback override-toggle();
     callback rules(int, int);
     in property <bool> wide: Theme.viewport-width >= Theme.wide-layout;
+    vertical-stretch: 0;
     out property <length> override-row-offset: options.y;
     out property <length> count-row-bottom: shortcuts.y + shortcuts.height;
     VerticalLayout {
@@ -182,35 +186,32 @@ component ListCard inherits Card {
             spacing: Theme.control-gap;
             VerticalLayout {
                 horizontal-stretch: 1;
-                if !root.editing: VerticalLayout {
-                    spacing: 4px;
-                    HorizontalLayout {
-                        spacing: Theme.control-gap;
-                        ActionButton {
-                            hint: "Edit name of " + root.item.title;
-                            enabled: !root.item.restricted;
-                            preferred-width: list-name.preferred-width + 20px;
-                            horizontal-stretch: 1;
-                            min-width: 0px;
-                            control-height: max(Theme.compact-control-height, list-name.preferred-height + 8px);
-                            clicked => { root.start-rename(); }
-                            list-name := Copy {
-                                x: 10px;
-                                width: max(1px, parent.width - 20px);
-                                text: root.item.title;
-                                wrap: char-wrap;
-                                font-weight: Theme.heading-weight;
-                                accessible-role: none;
-                            }
-                        }
-                        if root.wide: ListStatus { item: root.item; }
-                        if root.wide: ListShortcuts {
-                            item: root.item;
-                            alignment: start;
-                            rules(page, tab) => { root.rules(page, tab); }
+                if !root.editing: HorizontalLayout {
+                    spacing: Theme.control-gap;
+                    ActionButton {
+                        hint: "Edit name of " + root.item.title;
+                        enabled: !root.item.restricted;
+                        preferred-width: list-name.preferred-width + 12px;
+                        horizontal-stretch: 0;
+                        min-width: 0px;
+                        control-height: max(Theme.compact-control-height, list-name.preferred-height + 8px);
+                        clicked => { root.start-rename(); }
+                        list-name := Copy {
+                            x: 6px;
+                            width: max(1px, parent.width - 12px);
+                            text: root.item.title;
+                            wrap: word-wrap;
+                            font-weight: Theme.heading-weight;
+                            accessible-role: none;
                         }
                     }
-                    if !root.wide: ListStatus { item: root.item; }
+                    ListStatus { item: root.item; }
+                    if root.wide: ListShortcuts {
+                        item: root.item;
+                        alignment: start;
+                        rules(page, tab) => { root.rules(page, tab); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
                 }
                 if root.editing: HorizontalLayout {
                     spacing: 6px;
@@ -271,11 +272,12 @@ component ListCard inherits Card {
             }
         }
         bottom := Rectangle {
-            property <bool> wrapped: !root.wide;
+            property <bool> wrapped: !root.wide
+                && shortcuts.preferred-width + options.preferred-width + Theme.control-gap > self.width;
             height: self.wrapped ? shortcuts.height + Theme.control-gap + options.height : max(shortcuts.height, options.height);
             shortcuts := ListShortcuts {
                 x: 0px;
-                y: 0px;
+                y: parent.wrapped ? 0px : (parent.height - self.height) / 2;
                 item: root.item;
                 visible: !root.wide;
                 width: self.visible ? min(parent.width, self.preferred-width) : 0px;
@@ -286,8 +288,8 @@ component ListCard inherits Card {
             options := HorizontalLayout {
                 width: self.preferred-width;
                 height: self.preferred-height;
-                x: parent.width - self.width;
-                y: parent.wrapped ? shortcuts.height + Theme.control-gap : 0px;
+                x: parent.wrapped ? 0px : parent.width - self.width;
+                y: parent.wrapped ? shortcuts.height + Theme.control-gap : (parent.height - self.height) / 2;
                 spacing: Theme.control-gap;
                 Copy {
                     text: "Intentional Override";
@@ -311,6 +313,8 @@ component ListCard inherits Card {
                     }
                 }
                 ListIconButton {
+                    width: Theme.compact-control-height;
+                    control-height: Theme.compact-control-height;
                     icon: @image-url("settings.svg");
                     hint: root.item.override_locked ? "Override settings · Locked" : "Override settings";
                     clicked => { root.override-settings(); }

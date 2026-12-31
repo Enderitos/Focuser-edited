@@ -154,7 +154,7 @@ export component DailyCard inherits Card {
             height: self.stacked ? summary.height + Theme.control-gap + controls.height : max(summary.height, controls.height);
             summary := HorizontalLayout {
                 x: 0px;
-                y: 0px;
+                y: parent.stacked ? 0px : (parent.height - self.height) / 2;
                 width: parent.stacked ? parent.width : max(0px, parent.width - parent.actions-width);
                 height: self.preferred-height;
                 spacing: Theme.control-gap;
@@ -183,24 +183,6 @@ export component DailyCard inherits Card {
                         wrap: char-wrap;
                         accessible-label: root.item.target;
                     }
-                    HorizontalLayout {
-                        alignment: start;
-                        spacing: Theme.control-gap;
-                        Caption {
-                            text: root.item.enabled ? "Active" : "Inactive";
-                            color: root.item.enabled ? Theme.success : Theme.muted;
-                            vertical-alignment: center;
-                        }
-                        Toggle {
-                            compact: true;
-                            checked: root.item.enabled;
-                            enabled: !root.edit-locked;
-                            hint: root.edit-locked ? root.locked-hint : "Enable allowance for " + root.item.target;
-                            if root.edit-locked: Tooltip { text: @markdown("\{root.locked-hint}"); }
-                            clicked => { root.toggle-enabled(); }
-                        }
-                        if root.item.spent && root.item.enabled: Badge { label: "Exhausted"; warning: true; }
-                    }
                     if root.item.shared-pause: Caption {
                         text: "Paused while shared allowance is active.";
                         color: Theme.warning;
@@ -210,7 +192,7 @@ export component DailyCard inherits Card {
             }
             controls := HorizontalLayout {
                 x: parent.width - self.width;
-                y: parent.stacked ? summary.height + Theme.control-gap : 0px;
+                y: parent.stacked ? summary.height + Theme.control-gap : (parent.height - self.height) / 2;
                 width: min(parent.width, self.preferred-width);
                 height: self.preferred-height;
                 alignment: end;
@@ -280,12 +262,23 @@ export component DailyCard inherits Card {
         }
         HorizontalLayout {
             spacing: Theme.control-gap;
-            Caption { text: root.item.usage; }
+            Caption { text: root.item.usage; vertical-alignment: center; }
+            if root.item.spent && root.item.enabled: Badge { label: "Exhausted"; warning: true; }
             Rectangle { horizontal-stretch: 1; }
             if root.item.protected: Caption {
                 text: "Protected";
+                vertical-alignment: center;
                 color: Theme.accent-text;
                 Tooltip { text: @markdown("\{root.item.protection-status}"); }
+            }
+            Caption { text: "Enabled"; vertical-alignment: center; }
+            Toggle {
+                compact: true;
+                checked: root.item.enabled;
+                enabled: !root.edit-locked;
+                hint: root.edit-locked ? root.locked-hint : "Enable allowance for " + root.item.target;
+                if root.edit-locked: Tooltip { text: @markdown("\{root.locked-hint}"); }
+                clicked => { root.toggle-enabled(); }
             }
         }
     }
@@ -317,6 +310,8 @@ export component AllowancesPage inherits Rectangle {
     in-out property <string> edit-id;
     in property <int> protected-edit-limit;
     in-out property <int> filter: 0;
+    // The layout adds a card gap on both sides of each section spacer.
+    private property <length> section-spacer: Theme.section-gap - 2 * Theme.card-gap;
 
     Timer { interval: 5s; running: root.refreshing; triggered => { root.refresh(); } }
     action-message := Copy {
@@ -354,12 +349,12 @@ export component AllowancesPage inherits Rectangle {
                 VerticalLayout {
                     padding: Theme.card-inset;
                     spacing: Theme.control-gap;
-                    HorizontalLayout {
-                        spacing: Theme.control-gap;
-                        alignment: start;
-                        VerticalLayout {
+                    Rectangle {
+                        height: max(type-field.preferred-height, target-field.preferred-height);
+                        type-field := VerticalLayout {
+                            x: 0px;
+                            width: (parent.width - Theme.control-gap) * 0.35;
                             spacing: 5px;
-                            width: min(220px, parent.width * 0.40);
                             Caption { text: "Type"; }
                             kind-picker := ComboBox {
                                 enabled: root.edit-id == "";
@@ -370,11 +365,10 @@ export component AllowancesPage inherits Rectangle {
                                 accessible-label: "Allowance type";
                             }
                         }
-                        VerticalLayout {
+                        target-field := VerticalLayout {
+                            x: type-field.width + Theme.control-gap;
+                            width: parent.width - self.x;
                             spacing: 5px;
-                            min-width: 100px;
-                            horizontal-stretch: 1;
-                            preferred-width: 240px;
                             Caption { text: ["Domain", "Executable", "Full path", "Title text", "Folder"][root.kind]; }
                             LineEdit {
                                 min-width: 100px;
@@ -386,22 +380,23 @@ export component AllowancesPage inherits Rectangle {
                             }
                         }
                     }
-                    HorizontalLayout {
-                        spacing: Theme.control-gap;
-                        alignment: start;
-                        VerticalLayout {
-                            spacing: 5px;
-                            Caption { text: "Daily limit"; }
+                    Rectangle {
+                        property <bool> wrapped: form-options.preferred-width + Theme.control-gap + add-button.preferred-width > self.width;
+                        height: self.wrapped ? form-options.height + Theme.control-gap + add-button.height : max(form-options.height, add-button.height);
+                        form-options := HorizontalLayout {
+                            x: 0px;
+                            width: self.preferred-width;
+                            height: self.preferred-height;
+                            y: parent.wrapped ? 0px : (parent.height - self.height) / 2;
+                            spacing: Theme.control-gap;
+                            Caption { text: "Daily limit"; vertical-alignment: center; }
                             limit := Minutes {
                                 value: root.minutes;
                                 label: "Daily limit";
                                 maximum: root.protected-edit-limit > 0 && root.edit-id != "" ? root.protected-edit-limit : 1440;
                                 committed(value) => { root.minutes = value; }
                             }
-                        }
-                        VerticalLayout {
-                            spacing: 7px;
-                            Caption { text: "Only while focused"; wrap: word-wrap; }
+                            Caption { text: "Only while focused"; vertical-alignment: center; }
                             Toggle {
                                 checked: root.focused;
                                 enabled: root.edit-id == "" || root.protected-edit-limit == 0;
@@ -409,16 +404,15 @@ export component AllowancesPage inherits Rectangle {
                                 clicked => { root.focused = !root.focused; }
                             }
                         }
-                        VerticalLayout {
-                            alignment: end;
-                            add-button := ContentButton {
-                                label: root.edit-id == "" ? "Add allowance" : "Save allowance";
-                                min-width: 64px;
-                                primary: true;
-                                enabled: root.load-error == "" && root.target != ""
-                                    && (root.edit-id == "" || root.protected-edit-limit == 0 || limit.amount < root.protected-edit-limit);
-                                clicked => { root.add(root.kind == 4 && root.subfolders ? 5 : root.kind, root.target, limit.amount, root.focused); }
-                            }
+                        add-button := ContentButton {
+                            x: parent.width - self.width;
+                            y: parent.wrapped ? form-options.height + Theme.control-gap : (parent.height - self.height) / 2;
+                            width: self.preferred-width;
+                            label: root.edit-id == "" ? "Add allowance" : "Save allowance";
+                            primary: true;
+                            enabled: root.load-error == "" && root.target != ""
+                                && (root.edit-id == "" || root.protected-edit-limit == 0 || limit.amount < root.protected-edit-limit);
+                            clicked => { root.add(root.kind == 4 && root.subfolders ? 5 : root.kind, root.target, limit.amount, root.focused); }
                         }
                     }
                     if root.kind == 4: ContentButton {
@@ -444,7 +438,7 @@ export component AllowancesPage inherits Rectangle {
                 Copy { text: root.load-error; color: Theme.error; wrap: word-wrap; horizontal-stretch: 1; }
                 ScheduleButton { label: "Retry"; outlined: true; clicked => { root.refresh(); } }
             }
-            Rectangle { height: Theme.section-gap - Theme.card-gap; }
+            Rectangle { height: root.section-spacer; }
             HorizontalLayout {
                 spacing: Theme.control-gap;
                 Copy {
@@ -452,7 +446,7 @@ export component AllowancesPage inherits Rectangle {
                     font-weight: Theme.heading-weight;
                     font-size: Theme.section-title-size;
                     vertical-alignment: center;
-                    horizontal-stretch: 1;
+                    horizontal-stretch: 0;
                 }
                 ComboBox {
                     width: max(112px, self.label-width);
@@ -460,6 +454,7 @@ export component AllowancesPage inherits Rectangle {
                     current-index <=> root.filter;
                     accessible-label: "Filter existing allowances";
                 }
+                Rectangle { horizontal-stretch: 1; }
             }
             if root.rows.length == 0 && root.load-error == "": EmptyState {
                 icon: @image-url("hourglass.svg");
@@ -467,7 +462,7 @@ export component AllowancesPage inherits Rectangle {
                 description: "Add a daily allowance above or select a different filter.";
             }
             VerticalLayout {
-                spacing: Theme.control-gap;
+                spacing: Theme.card-gap;
                 alignment: start;
                 for row in root.rows: daily-card := DailyCard {
                     motion-id: row.id;
@@ -489,7 +484,7 @@ export component AllowancesPage inherits Rectangle {
                     }
                 }
             }
-            Rectangle { height: Theme.section-gap - Theme.card-gap; }
+            Rectangle { height: root.section-spacer; }
             Copy { text: "Shared allowances"; font-weight: Theme.heading-weight; font-size: Theme.section-title-size; }
             Caption {
                 text: "Each budget covers a block list's scheduled hours. Daily allowances pause while a shared allowance is active.";

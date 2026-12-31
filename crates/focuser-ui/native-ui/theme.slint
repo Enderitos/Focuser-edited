@@ -140,6 +140,7 @@ export component CountdownText inherits HorizontalLayout {
     in property <length> font-size: Theme.body-size;
     in property <int> font-weight: Theme.control-weight;
     in property <color> tint: Theme.ink;
+    alignment: Theme.schedule-layout ? stretch : start;
     accessible-role: text;
     accessible-label: root.label;
     if root.characters.length == 0: Text {
@@ -151,7 +152,7 @@ export component CountdownText inherits HorizontalLayout {
     }
     for character in root.characters: Rectangle {
         width: character == ":" ? root.font-size * 0.34 : root.font-size * 0.67;
-        height: digit.preferred-height;
+        height: digit.preferred-height + (Theme.schedule-layout ? 0px : 2px);
         motion := ValueMotion { value: character; }
         digit := Text {
             text: character;
