@@ -1,5 +1,5 @@
 import { CheckBox, ScrollView } from "std-widgets.slint";
-import { ActionButton, Copy, Theme, LineEdit, GlassSurface } from "theme.slint";
+import { ActionButton, ContentButton, Copy, Theme, LineEdit, GlassSurface } from "theme.slint";
 import { ProtectionUnlock } from "protection.slint";
 
 // Keep the same single-line editing rules while laying out wrapped text.
@@ -117,7 +117,7 @@ export component OverrideAnswerEdit inherits Rectangle {
         input := TextInput {
             // The Fluent scrollbar overlays the viewport. Reserve its gutter
             // so toggling it cannot change the wrap threshold or hide text.
-            width: max(1px, scroll.visible-width - 14px);
+            width: max(1px, scroll.visible-width - Theme.scrollbar-gutter);
             height: max(root.row-height, self.preferred-height);
             font-size: Theme.body-size;
             color: root.enabled ? Theme.ink : Theme.muted;
@@ -172,53 +172,91 @@ export component OverrideSettings inherits VerticalLayout {
     callback cancel-unlock;
     callback close;
 
-    spacing: 10px;
-    Copy { text: "Intentional Override · " + root.list-name; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; wrap: word-wrap; }
-    Copy {
-        text: root.locked || root.list-locked ? root.protection
-            : "Set the question and answer required to temporarily open a blocked website on this list.";
-        color: root.locked || root.list-locked ? Theme.warning : Theme.muted;
-        wrap: word-wrap;
-    }
-    if !root.unlocking: VerticalLayout {
-        spacing: Theme.control-gap;
-        enabled-control := CheckBox {
-            text: "Enable Intentional Override";
-            checked: root.configured-enabled;
-            enabled: !root.locked && !root.list-locked;
-        }
-        question := LineEdit {
-            text: root.saved-question;
-            placeholder-text: "Question";
-            accessible-label: "Question";
-            enabled: !root.locked && !root.list-locked;
-        }
-        answer := OverrideAnswerEdit {
-            placeholder-text: root.configured ? "Leave blank to keep the saved answer" : "Correct answer";
-            enabled: !root.locked && !root.list-locked;
-        }
-        HorizontalLayout {
-            alignment: end;
+    in property <length> available-height;
+    in property <string> initial-answer;
+    private property <string> draft-question: root.saved-question;
+    private property <string> draft-answer: root.initial-answer;
+    private property <bool> draft-enabled: root.configured-enabled;
+    out property <length> footer-bottom: footer.y + footer.height;
+    out property <length> scroll-offset: scroll.content-y;
+
+    height: min(root.available-height, body.preferred-height + footer.preferred-height + self.spacing);
+    spacing: Theme.card-gap;
+    scroll := ScrollView {
+        min-height: 0px;
+        vertical-stretch: 1;
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        content-height: body.height;
+        body := VerticalLayout {
+            x: 0px;
+            width: max(0px, scroll.visible-width - Theme.scrollbar-gutter);
+            height: self.preferred-height;
             spacing: Theme.control-gap;
-            ActionButton { label: "Close"; outlined: true; clicked => { root.close(); } }
-            if root.unlockable: ActionButton {
-                label: "Unlock existing settings";
-                clicked => { root.start-unlock(); }
+            Copy {
+                text: "Intentional Override · " + root.list-name;
+                font-size: Theme.section-title-size;
+                font-weight: Theme.heading-weight;
+                wrap: word-wrap;
             }
-            if !root.locked && !root.list-locked: ActionButton {
-                label: "Save"; primary: true;
-                enabled: question.text != "" && (root.configured || answer.text != "");
-                clicked => { root.save(enabled-control.checked, question.text, answer.text); }
+            Copy {
+                text: root.locked || root.list-locked ? root.protection
+                    : "Set the question and answer required to temporarily open a blocked website on this list.";
+                color: root.locked || root.list-locked ? Theme.warning : Theme.muted;
+                wrap: word-wrap;
+            }
+            if !root.unlocking: VerticalLayout {
+                spacing: Theme.control-gap;
+                CheckBox {
+                    text: "Enable Intentional Override";
+                    checked <=> root.draft-enabled;
+                    enabled: !root.locked && !root.list-locked;
+                }
+                LineEdit {
+                    text <=> root.draft-question;
+                    placeholder-text: "Question";
+                    accessible-label: "Question";
+                    enabled: !root.locked && !root.list-locked;
+                }
+                OverrideAnswerEdit {
+                    text <=> root.draft-answer;
+                    placeholder-text: root.configured ? "Leave blank to keep the saved answer" : "Correct answer";
+                    enabled: !root.locked && !root.list-locked;
+                }
+            }
+            if root.unlocking: ProtectionUnlock {
+                action: "Unlock existing settings";
+                challenge: root.challenge;
+                response: root.response;
+                type-key(key) => { root.type-key(key); }
+                unlock(response) => { root.unlock(response); }
+                cancel => { root.cancel-unlock(); }
+            }
+            if root.notice != "": Copy {
+                text: root.notice;
+                color: Theme.warning;
+                wrap: word-wrap;
+                accessible-live-region: polite;
             }
         }
     }
-    if root.unlocking: ProtectionUnlock {
-        action: "Unlock existing settings";
-        challenge: root.challenge;
-        response: root.response;
-        type-key(key) => { root.type-key(key); }
-        unlock(response) => { root.unlock(response); }
-        cancel => { root.cancel-unlock(); }
+    footer := HorizontalLayout {
+        alignment: end;
+        spacing: Theme.control-gap;
+        if !root.unlocking: ContentButton {
+            label: root.locked || root.list-locked ? "Close" : "Cancel";
+            outlined: true;
+            clicked => { root.close(); }
+        }
+        if !root.unlocking && root.unlockable: ContentButton {
+            label: "Unlock existing settings";
+            clicked => { root.start-unlock(); }
+        }
+        if !root.unlocking && !root.locked && !root.list-locked: ContentButton {
+            label: "Save";
+            primary: true;
+            enabled: root.draft-question != "" && (root.configured || root.draft-answer != "");
+            clicked => { root.save(root.draft-enabled, root.draft-question, root.draft-answer); }
+        }
     }
-    if root.notice != "": Copy { text: root.notice; color: Theme.warning; wrap: word-wrap; accessible-live-region: polite; }
 }

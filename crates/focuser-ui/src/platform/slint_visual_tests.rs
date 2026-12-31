@@ -288,7 +288,16 @@ fn dropdown_measures_long_labels_at_windows_scale_factors() {
         assert!((170.0..=344.0).contains(&popup_width) && popup_width > 200.0);
         view.invoke_open_picker();
         assert!(view.get_popup_open());
-        draw(&surface, width, height);
+        let pixels = draw(&surface, width, height);
+        if let Some(directory) = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW") {
+            save_frame(
+                std::path::Path::new(&directory),
+                &format!("dropdown-open-360-{}.ppm", (scale_factor * 100.0) as u32),
+                width,
+                height,
+                pixels,
+            );
+        }
         view.invoke_close_picker();
         assert!(!view.get_popup_open());
     }
@@ -343,6 +352,15 @@ fn dropdown_cascades_with_pointer_keys_and_window_edges() {
     tick(1);
     assert!(view.get_submenu_open());
     assert!(!view.get_submenu_opens_left());
+    if let Some(directory) = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW") {
+        save_frame(
+            std::path::Path::new(&directory),
+            "dropdown-cascade-640.ppm",
+            640,
+            320,
+            draw(&surface, 640, 320),
+        );
+    }
     hover(204., 154.);
     click(204., 154.);
     assert_eq!(view.get_current_index(), 2);
@@ -767,4 +785,61 @@ fn chart_line_trace_completes_and_replays_only_on_request() {
     assert!(view.get_progress() < 1.0);
     view.global::<super::Theme>().set_reduced_motion(true);
     assert_eq!(view.get_progress(), 1.0);
+}
+
+#[test]
+fn dashboard_preview_override_footer_stays_visible_at_scaled_sizes() {
+    use slint::platform::Key;
+    let (surface, tick) = setup();
+    let view = super::OverrideFooterTestWindow::new().unwrap();
+    view.global::<Theme>().set_reduced_motion(true);
+    view.show().unwrap();
+    for (index, (w, h, scale_factor)) in [
+        (800, 540, 1.0_f32),
+        (420, 270, 1.0),
+        (420, 270, 1.25),
+        (420, 270, 1.5),
+        (420, 270, 2.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        view.window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+        let width = (w as f32 * scale_factor) as usize;
+        let height = (h as f32 * scale_factor) as usize;
+        surface.set_size(PhysicalSize::new(width as u32, height as u32));
+        view.invoke_open();
+        tick(index as u64 * 100);
+        assert!(view.get_opened());
+        let pixels = draw(&surface, width, height);
+        tick(index as u64 * 100 + 1);
+        let footer = view.get_footer_bottom();
+        assert!(footer > 42.0 && footer <= view.get_footer_limit() + 1.0);
+        if let Some(directory) = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW") {
+            save_frame(
+                std::path::Path::new(&directory),
+                &format!("override-footer-{w}-{}.ppm", (scale_factor * 100.0) as u32),
+                width,
+                height,
+                pixels,
+            );
+        }
+
+        view.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new((w / 2) as f32, (h / 2) as f32),
+            delta_x: 0.0,
+            delta_y: -600.0,
+        });
+        tick(index as u64 * 100 + 2);
+        if h == 270 {
+            assert!(view.get_scroll_offset() < 0.0);
+        }
+        assert_eq!(view.get_footer_bottom(), footer);
+        for key in [Key::Tab, Key::Tab, Key::Escape] {
+            view.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        }
+        assert!(!view.get_opened());
+    }
 }

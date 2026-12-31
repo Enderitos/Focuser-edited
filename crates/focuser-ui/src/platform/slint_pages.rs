@@ -1957,6 +1957,25 @@ mod tests {
                     height,
                     frame,
                 );
+                if page == navigation::SETTINGS {
+                    view.window().dispatch_event(WindowEvent::PointerScrolled {
+                        position: LogicalPosition::new(width as f32 / 2.0, height as f32 / 2.0),
+                        delta_x: 0.0,
+                        delta_y: -6000.0,
+                    });
+                    view.window().request_redraw();
+                    at += 100;
+                    tick(at);
+                    let bottom = draw(&surface, width, height);
+                    assert_ne!(first, bottom, "Settings scrolls to the bottom content");
+                    save_frame(
+                        &directory,
+                        &format!("settings-bottom-{width}.ppm"),
+                        width,
+                        height,
+                        bottom,
+                    );
+                }
                 if page == navigation::ALLOWANCES {
                     view.invoke_open_allowance_protection(website.id.clone());
                     assert_eq!(view.get_mindful_step(), "before");

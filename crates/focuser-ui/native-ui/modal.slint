@@ -27,14 +27,14 @@ export component Modal inherits PopupWindow {
                 width: min(root.panel-width, parent.width - 32px) * (1 - 0.025 * entrance.distance);
                 height: min(body.preferred-height, parent.height - 32px);
                 opacity: 1 - entrance.distance;
-                ScrollView {
+                panel-scroll := ScrollView {
                     width: parent.width;
                     height: parent.height;
                     horizontal-scrollbar-policy: always-off;
                     content-width: self.visible-width;
                     content-height: body.preferred-height;
                     body := VerticalLayout {
-                        width: parent.width;
+                        width: panel-scroll.visible-width;
                         height: self.preferred-height;
                         padding: Theme.page-inset;
                         spacing: Theme.card-gap;

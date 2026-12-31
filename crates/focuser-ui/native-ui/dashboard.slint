@@ -318,17 +318,17 @@ export component DashboardPage inherits VerticalLayout {
     callback dashboard-target-selected(int);
     callback dashboard-clear();
     callback dashboard-retry();
-    padding-left: Theme.viewport-width < 840px ? Theme.compact-inset : Theme.page-inset;
+    padding-left: Theme.page-inset;
     padding-right: self.padding-left;
-    padding-top: 10px;
-    padding-bottom: 10px;
+    padding-top: Theme.page-inset;
+    padding-bottom: Theme.page-inset;
     spacing: Theme.card-gap;
 
     ScrollView {
         vertical-stretch: 1;
         content-width: self.visible-width;
         VerticalLayout {
-            width: parent.width;
+            width: max(0px, parent.width - Theme.scrollbar-gutter);
             alignment: start;
             spacing: Theme.section-gap;
             if root.dashboard-overview-error != "": Copy {

@@ -1,6 +1,6 @@
 import { Modal } from "modal.slint";
 import { AboutSlint, ScrollView } from "std-widgets.slint";
-import { ActionButton, HoldAction, Card, Copy, Theme, Toggle, LineEdit } from "theme.slint";
+import { ContentButton, HoldAction, Card, Copy, Theme, Toggle, LineEdit } from "theme.slint";
 
 export struct SettingsValues {
     ready: bool,
@@ -105,7 +105,7 @@ component SettingNumber inherits SettingRow {
             field.text = root.value;
         }
     }
-    ActionButton {
+    ContentButton {
         label: "Save";
         hint: "Save " + root.label;
         outlined: true;
@@ -124,7 +124,7 @@ export component SettingsPage inherits VerticalLayout {
     callback browser-action(int);
     property <string> pending;
 
-    padding: self.width < 720px ? Theme.compact-inset : Theme.page-inset;
+    padding: Theme.page-inset;
     spacing: Theme.section-gap;
     VerticalLayout {
         vertical-stretch: 0;
@@ -158,8 +158,8 @@ export component SettingsPage inherits VerticalLayout {
             }
             HorizontalLayout {
                 spacing: Theme.control-gap;
-                ActionButton { label: "Cancel"; outlined: true; clicked => { root.pending = ""; } }
-                if root.pending == "import": ActionButton {
+                ContentButton { label: "Cancel"; outlined: true; clicked => { root.pending = ""; } }
+                if root.pending == "import": ContentButton {
                     label: "Choose file…";
                     primary: true;
                     clicked => { root.action(root.pending); root.pending = ""; }
@@ -179,10 +179,10 @@ export component SettingsPage inherits VerticalLayout {
         content-width: self.visible-width;
         content-height: body.preferred-height;
         body := VerticalLayout {
-            width: min(Theme.content-max-width, scroll.visible-width);
-            x: (scroll.visible-width - self.width) / 2;
+            width: min(Theme.content-max-width, max(0px, scroll.visible-width - Theme.scrollbar-gutter));
+            x: max(0px, (scroll.visible-width - Theme.scrollbar-gutter - self.width) / 2);
             height: self.preferred-height;
-            padding-right: 12px;
+            padding-bottom: Theme.control-gap;
             spacing: Theme.section-gap;
             Section {
                 heading: "Startup";
@@ -239,7 +239,7 @@ export component SettingsPage inherits VerticalLayout {
                 for browser[index] in root.browsers: SettingRow {
                     label: browser.name;
                     description: browser.detail;
-                    if browser.action != "": ActionButton {
+                    if browser.action != "": ContentButton {
                         label: browser.action;
                         hint: browser.action + " for " + browser.name;
                         outlined: true;
@@ -266,11 +266,11 @@ export component SettingsPage inherits VerticalLayout {
                 SettingRow {
                     label: "Chime";
                     description: root.values.sound-file == "" ? "Built-in chime" : root.values.sound-file;
-                    ActionButton { label: "Play"; outlined: true; enabled: root.pending == ""; clicked => { root.action("preview-sound"); } }
-                    if root.values.sound-file != "": ActionButton {
+                    ContentButton { label: "Play"; outlined: true; enabled: root.pending == ""; clicked => { root.action("preview-sound"); } }
+                    if root.values.sound-file != "": ContentButton {
                         label: "Use built-in"; outlined: true; enabled: root.pending == ""; clicked => { root.action("builtin-sound"); }
                     }
-                    ActionButton { label: "Choose audio…"; outlined: true; enabled: root.pending == ""; clicked => { root.action("choose-sound"); } }
+                    ContentButton { label: "Choose audio…"; outlined: true; enabled: root.pending == ""; clicked => { root.action("choose-sound"); } }
                 }
             }
             Section {
@@ -280,8 +280,8 @@ export component SettingsPage inherits VerticalLayout {
                     description: root.values.restore-locked
                         ? "Import is unavailable while protection is active."
                         : "Move block lists, rules, schedules, allowance settings and portable preferences between installations.";
-                    ActionButton { label: "Export…"; outlined: true; enabled: root.pending == ""; clicked => { root.action("export"); } }
-                    ActionButton {
+                    ContentButton { label: "Export…"; outlined: true; enabled: root.pending == ""; clicked => { root.action("export"); } }
+                    ContentButton {
                         label: "Import…";
                         primary: true;
                         enabled: root.pending == "" && !root.values.restore-locked;
@@ -291,7 +291,7 @@ export component SettingsPage inherits VerticalLayout {
                 SettingRow {
                     label: "Recovery backups";
                     description: "Focuser saves a local copy of your previous configuration before each import.";
-                    ActionButton { label: "Open backups"; outlined: true; enabled: root.pending == ""; clicked => { root.action("backups"); } }
+                    ContentButton { label: "Open backups"; outlined: true; enabled: root.pending == ""; clicked => { root.action("backups"); } }
                 }
             }
             Section {
@@ -306,7 +306,7 @@ export component SettingsPage inherits VerticalLayout {
                 SettingRow {
                     label: "Reset preferences";
                     description: "Restore defaults for browser, sound and other preferences.";
-                    ActionButton { label: "Reset…"; outlined: true; enabled: root.pending == "" && !root.values.locked; clicked => { root.pending = "reset"; } }
+                    ContentButton { label: "Reset…"; outlined: true; enabled: root.pending == "" && !root.values.locked; clicked => { root.pending = "reset"; } }
                 }
                 SettingRow {
                     label: "Delete all data";
@@ -324,12 +324,12 @@ export component SettingsPage inherits VerticalLayout {
                 SettingRow {
                     label: root.values.version;
                     description: "Built with Rust and Slint.";
-                    ActionButton { label: "Releases"; outlined: true; clicked => { root.action("updates"); } }
-                    ActionButton { label: "Repository"; outlined: true; clicked => { root.action("repository"); } }
+                    ContentButton { label: "Releases"; outlined: true; clicked => { root.action("updates"); } }
+                    ContentButton { label: "Repository"; outlined: true; clicked => { root.action("repository"); } }
                 }
                 SettingRow {
                     label: "Project credits";
-                    ActionButton { label: "Rust"; outlined: true; clicked => { root.action("rust"); } }
+                    ContentButton { label: "Rust"; outlined: true; clicked => { root.action("rust"); } }
                 }
                 HorizontalLayout {
                     alignment: start;
@@ -343,13 +343,13 @@ export component SettingsPage inherits VerticalLayout {
                 }
                 SettingRow {
                     label: "Licenses";
-                    ActionButton { label: "Focuser (MIT)"; outlined: true; clicked => { root.action("focuser-license"); } }
-                    ActionButton { label: "Rust"; hint: "Rust licenses"; outlined: true; clicked => { root.action("rust-licenses"); } }
-                    ActionButton { label: "Slint"; hint: "Slint licenses"; outlined: true; clicked => { root.action("slint-licenses"); } }
+                    ContentButton { label: "Focuser (MIT)"; outlined: true; clicked => { root.action("focuser-license"); } }
+                    ContentButton { label: "Rust"; hint: "Rust licenses"; outlined: true; clicked => { root.action("rust-licenses"); } }
+                    ContentButton { label: "Slint"; hint: "Slint licenses"; outlined: true; clicked => { root.action("slint-licenses"); } }
                 }
                 SettingRow {
-                    ActionButton { label: "Inter"; outlined: true; clicked => { root.action("inter-license"); } }
-                    ActionButton { label: "Lucide"; outlined: true; clicked => { root.action("lucide-license"); } }
+                    ContentButton { label: "Inter"; outlined: true; clicked => { root.action("inter-license"); } }
+                    ContentButton { label: "Lucide"; outlined: true; clicked => { root.action("lucide-license"); } }
                 }
             }
         }

@@ -297,15 +297,17 @@ export component AllowancesPage inherits Rectangle {
         width: parent.width;
         height: self.visible ? self.preferred-height + 8px : 0px;
     }
-    ScrollView {
+    allowance-scroll := ScrollView {
         y: action-message.height;
         height: parent.height - self.y;
+        horizontal-scrollbar-policy: always-off;
         content-width: self.visible-width;
-        VerticalLayout {
-            width: min(parent.width, Theme.content-max-width);
-            x: (parent.width - self.width) / 2;
-            padding-top: 12px;
-            padding-bottom: 12px;
+        content-height: allowance-body.height;
+        allowance-body := VerticalLayout {
+            width: min(Theme.content-max-width, max(0px, allowance-scroll.visible-width - Theme.scrollbar-gutter));
+            x: max(0px, (allowance-scroll.visible-width - Theme.scrollbar-gutter - self.width) / 2);
+            height: self.preferred-height;
+            padding-bottom: Theme.control-gap;
             spacing: Theme.card-gap;
             alignment: start;
             if root.website-warning: AllowanceWarning {

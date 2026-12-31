@@ -68,6 +68,7 @@ export global Theme {
     out property <length> card-gap: 12px;
     out property <length> section-gap: 20px;
     out property <length> control-gap: 8px;
+    out property <length> scrollbar-gutter: 16px;
     out property <length> content-max-width: 1440px;
     out property <color> canvas: #0b0b11;
     out property <color> card: #14141c;
@@ -528,7 +529,9 @@ export component ComboBox inherits Rectangle {
     border-radius: 8px;
     border-width: root.has-focus && root.enabled ? 2px : 1px;
     border-color: root.has-focus && root.enabled ? Theme.accent-text : Theme.border;
-    background: pointer.has-hover && root.enabled ? Theme.accent-surface : Theme.field;
+    background: pointer.pressed && root.enabled ? Theme.accent-border
+        : pointer.has-hover && root.enabled ? Theme.accent-surface : Theme.field;
+    animate background { duration: Theme.feedback-duration; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     forward-focus: keys;
     accessible-role: combobox;
     accessible-enabled: root.enabled;
@@ -743,7 +746,7 @@ export component ComboBox inherits Rectangle {
             }
             primary-panel := Rectangle {
                 x: root.submenu-opens-left ? root.child-width + root.menu-width - self.width : 0px;
-                y: 6px;
+                y: 6px * root.popup-progress;
                 width: root.menu-width * root.primary-scale;
                 height: (root.primary-height - 6px) * root.primary-scale;
                 opacity: root.popup-progress;
@@ -937,6 +940,11 @@ export component ActionButton inherits Rectangle {
             vertical-alignment: center;
         }
     }
+}
+
+export component ContentButton inherits ActionButton {
+    preferred-width: self.content-width;
+    horizontal-stretch: 0;
 }
 
 export component Toggle inherits ActionButton {
