@@ -46,24 +46,34 @@ component Section inherits VerticalLayout {
     }
 }
 
-component SettingRow inherits HorizontalLayout {
+component SettingRow inherits Rectangle {
     in property <string> label;
     in property <string> description;
-    spacing: 16px;
-    VerticalLayout {
-        horizontal-stretch: 1;
-        alignment: center;
+    private property <bool> stacked: actions.preferred-width > 0px
+        && self.width - actions.preferred-width < 180px;
+
+    vertical-stretch: 0;
+    min-height: root.stacked ? copy.preferred-height + 6px + actions.preferred-height
+        : max(copy.preferred-height, actions.preferred-height);
+    preferred-height: self.min-height;
+
+    copy := VerticalLayout {
+        width: root.stacked || actions.preferred-width == 0px ? parent.width
+            : max(0px, parent.width - actions.width - 16px);
+        height: self.preferred-height;
+        y: root.stacked ? 0px : (parent.height - self.height) / 2;
         spacing: 3px;
-        Copy { text: root.label; font-weight: Theme.control-weight; wrap: word-wrap; }
+        if root.label != "": Copy { text: root.label; font-weight: Theme.control-weight; wrap: word-wrap; }
         if root.description != "": Caption { text: root.description; }
     }
-    VerticalLayout {
-        alignment: center;
-        HorizontalLayout {
-            spacing: 6px;
-            alignment: end;
-            @children
-        }
+    actions := HorizontalLayout {
+        width: min(parent.width, self.preferred-width);
+        height: self.preferred-height;
+        x: parent.width - self.width;
+        y: root.stacked ? copy.height + 6px : (parent.height - self.height) / 2;
+        spacing: 6px;
+        alignment: end;
+        @children
     }
 }
 
@@ -324,7 +334,7 @@ export component SettingsPage inherits VerticalLayout {
                 HorizontalLayout {
                     alignment: start;
                     Rectangle {
-                        width: 280px;
+                        width: min(280px, parent.width);
                         height: 95px;
                         AboutSlint {}
                         // Use the interactive shell even when Focuser is elevated.
@@ -336,6 +346,8 @@ export component SettingsPage inherits VerticalLayout {
                     ActionButton { label: "Focuser (MIT)"; outlined: true; clicked => { root.action("focuser-license"); } }
                     ActionButton { label: "Rust"; hint: "Rust licenses"; outlined: true; clicked => { root.action("rust-licenses"); } }
                     ActionButton { label: "Slint"; hint: "Slint licenses"; outlined: true; clicked => { root.action("slint-licenses"); } }
+                }
+                SettingRow {
                     ActionButton { label: "Inter"; outlined: true; clicked => { root.action("inter-license"); } }
                     ActionButton { label: "Lucide"; outlined: true; clicked => { root.action("lucide-license"); } }
                 }

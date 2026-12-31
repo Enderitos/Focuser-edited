@@ -435,6 +435,61 @@ fn dropdown_safe_triangle_expires_without_leaving_a_timer() {
 }
 
 #[test]
+fn dropdown_crosses_child_padding_in_both_directions() {
+    for (picker_x, direction) in [(12.0, 1.0), (450.0, -1.0)] {
+        std::thread::spawn(move || {
+            let (surface, tick) = setup();
+            let view = super::DropdownTestWindow::new().unwrap();
+            view.set_list_index(0);
+            view.set_branch_index(1);
+            view.set_labels(slint::ModelRc::new(slint::VecModel::from(vec![
+                "Website".into(),
+                "Executable name".into(),
+                "Full executable path".into(),
+                "Window title contains".into(),
+                "Executable folder".into(),
+            ])));
+            view.global::<Theme>().set_reduced_motion(true);
+            view.show().unwrap();
+            surface.set_size(PhysicalSize::new(640, 320));
+            tick(0);
+            view.set_picker_x(picker_x);
+            view.invoke_open_picker();
+            let seam = if direction > 0.0 {
+                picker_x + view.get_popup_width()
+            } else {
+                picker_x
+            };
+            for (ms, offset, y) in [
+                (1, -50.0, 112.0),
+                (60, -20.0, 126.0),
+                (120, -2.0, 140.0),
+                (180, 2.0, 144.0),
+            ] {
+                tick(ms);
+                view.window().dispatch_event(WindowEvent::PointerMoved {
+                    position: LogicalPosition::new(seam + direction * offset, y),
+                });
+                assert!(
+                    view.get_submenu_open(),
+                    "direction {direction}, offset {offset}"
+                );
+            }
+            tick(490);
+            assert!(view.get_submenu_open(), "child padding cancels grace");
+            let position = LogicalPosition::new(25.0, 280.0);
+            view.window().dispatch_event(WindowEvent::PointerPressed {
+                position,
+                button: PointerEventButton::Left,
+            });
+            assert!(!view.get_popup_open());
+        })
+        .join()
+        .unwrap();
+    }
+}
+
+#[test]
 fn dropdown_animates_and_accepts_keys_before_opening_finishes() {
     use super::DropdownTestWindow;
     use slint::platform::Key;

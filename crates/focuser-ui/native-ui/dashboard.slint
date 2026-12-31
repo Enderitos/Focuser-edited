@@ -115,11 +115,13 @@ component FocusDial inherits VerticalLayout {
         }
         MetricValue {
             width: parent.width;
-            y: 19px;
+            height: parent.height;
+            motion-offset: 0px;
             text: root.value;
             font-size: 20px;
             font-weight: 650;
             horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
     Copy { text: root.label; font-size: Theme.caption-size; color: Theme.muted; horizontal-alignment: center; }

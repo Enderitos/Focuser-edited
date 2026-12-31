@@ -109,6 +109,7 @@ export component MetricValue inherits Rectangle {
     in property <color> tint: Theme.ink;
     in property <TextHorizontalAlignment> horizontal-alignment: left;
     in property <TextVerticalAlignment> vertical-alignment: top;
+    in property <length> motion-offset: 5px;
     preferred-width: value-text.preferred-width;
     preferred-height: value-text.preferred-height;
     motion := ValueMotion { value: root.text; appear: true; duration: 280ms; }
@@ -116,7 +117,7 @@ export component MetricValue inherits Rectangle {
         text: root.text;
         width: parent.width;
         height: parent.height;
-        y: 5px * motion.distance;
+        y: root.motion-offset * motion.distance;
         opacity: 1 - motion.distance;
         font-size: root.font-size * (1 - 0.10 * motion.distance);
         font-weight: root.font-weight;
@@ -440,7 +441,7 @@ export component ComboBox inherits Rectangle {
         root.branch-open = false;
     }
 
-    function track-pointer(index: int, x: length, y: length, panel-x: length, panel-y: length) {
+    function track-pointer(index: int, x: length, y: length, popup-x: length, popup-y: length) {
         if !root.expanded || !root.cascading { return; }
         if index == root.branch-index {
             root.open-branch();
@@ -449,13 +450,22 @@ export component ComboBox inherits Rectangle {
             root.anchor-pointer-x = x;
             root.anchor-pointer-y = y;
         } else if root.branch-open {
-            let near-x = panel-x + (root.submenu-opens-left ? 0px : root.menu-width);
-            let top = panel-y + root.child-top - 8px;
+            let near-x = popup-x + (root.submenu-opens-left ? root.child-width : root.menu-width);
+            let child-y = popup-y + 6px + root.child-top;
+            let child-x = root.submenu-opens-left ? near-x - root.child-width * root.child-scale : near-x;
+            // The backdrop receives moves over the child's border and scroll padding.
+            if x >= child-x && x < child-x + root.child-width * root.child-scale
+                && y >= child-y && y < child-y + root.child-height * root.child-scale {
+                root.cancel-grace();
+                root.anchor-valid = false;
+                return;
+            }
+            let top = child-y - 8px;
             let dx = near-x - root.anchor-pointer-x;
             let ratio = dx == 0px ? -1 : (x - root.anchor-pointer-x) / dx;
             let upper = root.anchor-pointer-y + (top - root.anchor-pointer-y) * ratio;
             let lower = root.anchor-pointer-y + ((top + root.child-height + 16px) - root.anchor-pointer-y) * ratio;
-            if root.anchor-valid && ratio > 0 && ratio <= 1 && y >= upper && y <= lower {
+            if root.anchor-valid && ratio >= 0 && ratio <= 1 && y >= upper && y <= lower {
                 if !root.grace {
                     root.grace = true;
                     grace-timer.start();
@@ -726,7 +736,7 @@ export component ComboBox inherits Rectangle {
                     if event.kind == PointerEventKind.move && event.touch-finger-id == 0 {
                         root.track-pointer(-1, self.absolute-position.x + self.mouse-x,
                             self.absolute-position.y + self.mouse-y,
-                            primary-panel.absolute-position.x, primary-panel.absolute-position.y);
+                            menu-keys.absolute-position.x, menu-keys.absolute-position.y);
                     }
                 }
                 clicked => { root.close-menu(); }
@@ -769,7 +779,7 @@ export component ComboBox inherits Rectangle {
                             highlighted: index == scroll.selected-index;
                             chosen => { root.choose-primary(index); }
                             hovered => { if self.branch { root.open-branch(); } }
-                            moved(x, y) => { root.track-pointer(index, x, y, primary-panel.absolute-position.x, primary-panel.absolute-position.y); }
+                            moved(x, y) => { root.track-pointer(index, x, y, menu-keys.absolute-position.x, menu-keys.absolute-position.y); }
                         }
                     }
                 }
@@ -787,6 +797,15 @@ export component ComboBox inherits Rectangle {
                 border-width: 1px;
                 border-color: Theme.accent-border;
                 clip: true;
+                TouchArea {
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.move && event.touch-finger-id == 0 {
+                            root.cancel-grace();
+                            root.anchor-valid = false;
+                        }
+                    }
+                    clicked => { root.close-menu(); }
+                }
                 child-scroll := ScrollView {
                     x: 4px; y: 4px;
                     width: parent.width - 8px; height: parent.height - 8px;
@@ -808,7 +827,8 @@ export component ComboBox inherits Rectangle {
                         if index >= root.branch-index: DropdownRow {
                             label: label;
                             highlighted: index == root.branch-index + root.child-index;
-                            hovered => { root.cancel-grace(); root.child-index = index - root.branch-index; }
+                            hovered => { root.cancel-grace(); root.anchor-valid = false; root.child-index = index - root.branch-index; }
+                            moved(x, y) => { root.cancel-grace(); root.anchor-valid = false; }
                             chosen => {
                                 root.select(index);
                                 root.close-menu();
