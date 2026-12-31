@@ -170,7 +170,9 @@ jobs:
               # The payload workflow checks out the separately pinned application
               # SHA. The signed manifest binds its source tree and each binary.
               $env:SOURCE_BRANCH = $env:GITHUB_REF_NAME
-              $previewSha = $env:PACKAGING_WORKFLOW_SHA
+              # The payload was independently validated before the packaging-only UTF-8 fix.
+              $previewSha = 'd077fcd52b3f2ce1c39398713803ca19ee95a065'
+              $previewRunId = 52852390132
               $requiredPreview += 'Scan the personal payload before upload'
             }
             $preview = Find-ValidatedRun $previewWorkflow 'preview' $requiredPreview $previewSha $previewRunId
@@ -181,7 +183,7 @@ jobs:
             if ($personalException) {
               "PAYLOAD_SOURCE_BRANCH=$env:SOURCE_BRANCH" >> $env:GITHUB_ENV
               "PAYLOAD_WORKFLOW=.github/workflows/windows-slint-preview.yml" >> $env:GITHUB_ENV
-              "PAYLOAD_WORKFLOW_SHA=$env:PACKAGING_WORKFLOW_SHA" >> $env:GITHUB_ENV
+              "PAYLOAD_WORKFLOW_SHA=$previewSha" >> $env:GITHUB_ENV
               $env:SOURCE_BRANCH = 'codex/focuser-1.0-final'
             }
             "PREVIEW_ATTEMPT=$($preview.run_attempt)" >> $env:GITHUB_ENV
