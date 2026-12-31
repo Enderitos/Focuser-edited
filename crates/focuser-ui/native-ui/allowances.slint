@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Card, Copy, Theme, ComboBox, LineEdit, HoldAction, SegmentedTabs, AnimatedFill } from "theme.slint";
+import { Card, Copy, Theme, ComboBox, LineEdit, HoldAction, ContentButton, EmptyState, AnimatedFill } from "theme.slint";
 import { ScheduleButton, Toggle } from "schedule.slint";
 
 export struct AllowanceRow {
@@ -57,7 +57,7 @@ component Minutes inherits Rectangle {
     out property <int> amount: entry.text.is-float() ? clamp(round(entry.text.to-float()), 1, root.maximum) : root.value;
     callback committed(int);
     width: 98px;
-    height: 32px;
+    height: Theme.compact-control-height;
     border-radius: 6px;
     border-color: entry.has-focus ? Theme.accent-text : Theme.border;
     border-width: 1px;
@@ -131,7 +131,7 @@ component Badge inherits Rectangle {
     }
 }
 
-component DailyCard inherits Card {
+export component DailyCard inherits Card {
     in property <AllowanceRow> item;
     in property <bool> unavailable;
     private property <bool> edit-locked: root.unavailable || root.item.protected;
@@ -144,95 +144,122 @@ component DailyCard inherits Card {
     callback remove();
     vertical-stretch: 0;
 
+    out property <length> controls-offset: controls.y;
     VerticalLayout {
-        padding: 10px;
-        spacing: 6px;
-        HorizontalLayout {
-            spacing: 10px;
-            Rectangle {
-                width: Theme.control-height;
-                height: Theme.control-height;
-                y: (parent.height - self.height) / 2;
-                border-radius: 8px;
-                background: root.item.tint;
-                Image {
-                    source: root.item.app ? @image-url("app-window.svg") : @image-url("globe.svg");
-                    colorize: Theme.accent-text;
-                    width: Theme.icon-size;
-                    height: Theme.icon-size;
-                }
-            }
-            VerticalLayout {
-                horizontal-stretch: 1;
-                HorizontalLayout {
-                    spacing: 6px;
-                    Copy { text: root.item.name; font-weight: Theme.heading-weight; overflow: elide; vertical-alignment: center; }
-                    if root.item.spent && root.item.enabled: Badge { label: "Exhausted"; warning: true; }
-                    if !root.item.enabled: Badge { label: "Paused"; }
-                    Rectangle { horizontal-stretch: 1; }
-                }
-                if root.item.name != root.item.target: Caption {
-                    text: root.item.target;
-                    overflow: elide;
-                    accessible-label: root.item.target;
-                    Tooltip { text: @markdown("\{root.item.target}"); }
-                }
-                HorizontalLayout {
-                    alignment: start;
-                    ScheduleButton {
-                        label: root.item.focused ? "Counted only while focused" : "Counted whenever open";
-                        hint: root.edit-locked ? root.locked-hint : "Change counting mode for " + root.item.target;
-                        if root.edit-locked: Tooltip { text: @markdown("\{root.locked-hint}"); }
-                        enabled: !root.edit-locked;
-                        control-height: 22px;
-                        clicked => { root.toggle-focused(); }
+        padding: Theme.card-inset;
+        spacing: Theme.control-gap;
+        Rectangle {
+            property <bool> stacked: self.width < actions-width + 230px;
+            property <length> actions-width: controls.preferred-width + Theme.control-gap;
+            height: self.stacked ? summary.height + Theme.control-gap + controls.height : max(summary.height, controls.height);
+            summary := HorizontalLayout {
+                x: 0px;
+                y: 0px;
+                width: parent.stacked ? parent.width : max(0px, parent.width - parent.actions-width);
+                height: self.preferred-height;
+                spacing: Theme.control-gap;
+                Rectangle {
+                    width: Theme.control-height;
+                    height: Theme.control-height;
+                    border-radius: 8px;
+                    background: root.item.tint;
+                    Image {
+                        source: root.item.app ? @image-url("app-window.svg") : @image-url("globe.svg");
+                        colorize: Theme.accent-text;
+                        width: Theme.icon-size;
+                        height: Theme.icon-size;
                     }
                 }
-                if root.item.shared-pause: Caption { text: "Paused while shared allowance is active."; color: Theme.warning; }
-            }
-            VerticalLayout {
-                alignment: center;
-                Minutes {
-                    value: root.item.minutes;
-                    label: "Daily limit for " + root.item.target;
-                    maximum: root.item.protected ? root.item.minutes : 1440;
-                    disabled-hint: "This allowance is at the minimum limit.";
-                    enabled: !root.unavailable && (!root.item.protected || root.item.minutes > 1);
-                    committed(value) => { root.set-minutes(value); }
+                VerticalLayout {
+                    spacing: 4px;
+                    horizontal-stretch: 1;
+                    Copy {
+                        text: root.item.name;
+                        font-weight: Theme.heading-weight;
+                        wrap: word-wrap;
+                    }
+                    if root.item.name != root.item.target: Caption {
+                        text: root.item.target;
+                        wrap: char-wrap;
+                        accessible-label: root.item.target;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: Theme.control-gap;
+                        Caption {
+                            text: root.item.enabled ? "Active" : "Inactive";
+                            color: root.item.enabled ? Theme.success : Theme.muted;
+                            vertical-alignment: center;
+                        }
+                        Toggle {
+                            compact: true;
+                            checked: root.item.enabled;
+                            enabled: !root.edit-locked;
+                            hint: root.edit-locked ? root.locked-hint : "Enable allowance for " + root.item.target;
+                            if root.edit-locked: Tooltip { text: @markdown("\{root.locked-hint}"); }
+                            clicked => { root.toggle-enabled(); }
+                        }
+                        if root.item.spent && root.item.enabled: Badge { label: "Exhausted"; warning: true; }
+                    }
+                    if root.item.shared-pause: Caption {
+                        text: "Paused while shared allowance is active.";
+                        color: Theme.warning;
+                        wrap: word-wrap;
+                    }
                 }
             }
-            VerticalLayout {
-                alignment: center;
-                Toggle {
-                    checked: root.item.enabled;
+            controls := HorizontalLayout {
+                x: parent.width - self.width;
+                y: parent.stacked ? summary.height + Theme.control-gap : 0px;
+                width: min(parent.width, self.preferred-width);
+                height: self.preferred-height;
+                alignment: end;
+                spacing: Theme.control-gap;
+                lock-button := ContentButton {
+                    width: Theme.control-height;
+                    icon: root.item.protected ? @image-url("lock.svg") : @image-url("lock-open.svg");
+                    icon-color: root.item.protected ? Theme.accent-text : Theme.muted;
+                    enabled: !root.unavailable && (root.item.protected ? root.item.can-unlock : root.item.enabled);
+                    hint: root.item.protected ? (root.item.can-unlock ? "Mindful Unlock" : root.item.protection-status)
+                        : root.item.enabled ? "Lock " + root.item.target : "Enable this allowance before locking it.";
+                    Tooltip { text: @markdown("\{lock-button.hint}"); }
+                    clicked => { root.protection(); }
+                }
+                HoldAction {
+                    icon: @image-url("rotate-ccw.svg");
+                    hint: root.edit-locked ? root.locked-hint : "Reset today's usage for " + root.item.target;
                     enabled: !root.edit-locked;
-                    hint: root.edit-locked ? root.locked-hint : "Enable allowance for " + root.item.target;
-                    if root.edit-locked: Tooltip { text: @markdown("\{root.locked-hint}"); }
-                    clicked => { root.toggle-enabled(); }
+                    width: Theme.control-height;
+                    completed => { root.reset(); }
                 }
-            }
-            lock-button := ScheduleButton {
-                icon: root.item.protected ? @image-url("lock.svg") : @image-url("lock-open.svg");
-                icon-color: root.item.protected ? Theme.accent-text : Theme.muted;
-                enabled: !root.unavailable && (root.item.protected ? root.item.can-unlock : root.item.enabled);
-                hint: root.item.protected ? (root.item.can-unlock ? "Mindful Unlock" : root.item.protection-status)
-                    : root.item.enabled ? "Lock " + root.item.target : "Enable this allowance before locking it.";
-                Tooltip { text: @markdown("\{lock-button.hint}"); }
-                clicked => { root.protection(); }
-            }
-            HoldAction {
-                icon: @image-url("rotate-ccw.svg");
-                hint: root.edit-locked ? root.locked-hint : "Reset today's usage for " + root.item.target;
-                enabled: !root.edit-locked;
-                width: Theme.control-height;
-                completed => { root.reset(); }
-            }
-            HoldAction {
-                icon: @image-url("trash-2.svg");
-                hint: root.item.protected ? root.locked-hint : "Delete allowance for " + root.item.target;
-                enabled: !root.edit-locked;
-                width: Theme.control-height;
-                completed => { root.remove(); }
+                HoldAction {
+                    icon: @image-url("trash-2.svg");
+                    hint: root.item.protected ? root.locked-hint : "Delete allowance for " + root.item.target;
+                    enabled: !root.edit-locked;
+                    width: Theme.control-height;
+                    completed => { root.remove(); }
+                }
+                Rectangle { width: 1px; height: Theme.compact-control-height; y: (parent.height - self.height) / 2; background: Theme.border; }
+                VerticalLayout {
+                    spacing: 4px;
+                    Caption { text: "Daily limit"; }
+                    Minutes {
+                        value: root.item.minutes;
+                        label: "Daily limit for " + root.item.target;
+                        maximum: root.item.protected ? root.item.minutes : 1440;
+                        disabled-hint: "This allowance is at the minimum limit.";
+                        enabled: !root.unavailable && (!root.item.protected || root.item.minutes > 1);
+                        committed(value) => { root.set-minutes(value); }
+                    }
+                }
+                Caption { text: "Only while focused"; vertical-alignment: center; }
+                Toggle {
+                    checked: root.item.focused;
+                    enabled: !root.edit-locked;
+                    hint: root.edit-locked ? root.locked-hint : "Only while focused for " + root.item.target;
+                    if root.edit-locked: Tooltip { text: @markdown("\{root.locked-hint}"); }
+                    clicked => { root.toggle-focused(); }
+                }
             }
         }
         Rectangle {
@@ -255,7 +282,11 @@ component DailyCard inherits Card {
             spacing: Theme.control-gap;
             Caption { text: root.item.usage; }
             Rectangle { horizontal-stretch: 1; }
-            if root.item.protected: Caption { text: root.item.protection-status; color: Theme.accent-text; }
+            if root.item.protected: Caption {
+                text: "Protected";
+                color: Theme.accent-text;
+                Tooltip { text: @markdown("\{root.item.protection-status}"); }
+            }
         }
     }
 }
@@ -318,16 +349,7 @@ export component AllowancesPage inherits Rectangle {
                 title: "Application allowances cannot be measured on this desktop";
                 description: "Those apps stay blocked while the active window cannot be measured.";
             }
-            HorizontalLayout {
-                spacing: Theme.control-gap;
-                Copy { text: "Daily allowances"; font-weight: Theme.heading-weight; font-size: Theme.section-title-size; vertical-alignment: center; horizontal-stretch: 1; }
-                SegmentedTabs {
-                    width: min(294px, parent.width * 0.5);
-                    labels: ["All", "Websites", "Apps"];
-                    current-index: root.filter;
-                    chosen(index) => { root.filter = index; }
-                }
-            }
+            Copy { text: "Daily allowances"; font-weight: Theme.heading-weight; font-size: Theme.section-title-size; }
             Card {
                 VerticalLayout {
                     padding: Theme.card-inset;
@@ -337,7 +359,7 @@ export component AllowancesPage inherits Rectangle {
                         alignment: start;
                         VerticalLayout {
                             spacing: 5px;
-                            width: min(kind-picker.label-width, parent.width * 0.33);
+                            width: min(220px, parent.width * 0.40);
                             Caption { text: "Type"; }
                             kind-picker := ComboBox {
                                 enabled: root.edit-id == "";
@@ -351,17 +373,22 @@ export component AllowancesPage inherits Rectangle {
                         VerticalLayout {
                             spacing: 5px;
                             min-width: 100px;
-                            preferred-width: 224px;
+                            horizontal-stretch: 1;
+                            preferred-width: 240px;
                             Caption { text: ["Domain", "Executable", "Full path", "Title text", "Folder"][root.kind]; }
                             LineEdit {
                                 min-width: 100px;
                                 text <=> root.target;
                                 enabled: root.edit-id == "";
                                 placeholder-text: ["youtube.com", "steam.exe", "C:/Games/game.exe", "Window title", "C:/Games"][root.kind];
-                                accessible-label: root.kind == 0 ? "Domain" : "Executable";
+                                accessible-label: ["Domain", "Executable", "Full path", "Title text", "Folder"][root.kind];
                                 accepted => { if add-button.enabled { add-button.clicked(); } }
                             }
                         }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.control-gap;
+                        alignment: start;
                         VerticalLayout {
                             spacing: 5px;
                             Caption { text: "Daily limit"; }
@@ -374,7 +401,6 @@ export component AllowancesPage inherits Rectangle {
                         }
                         VerticalLayout {
                             spacing: 7px;
-                            width: 84px;
                             Caption { text: "Only while focused"; wrap: word-wrap; }
                             Toggle {
                                 checked: root.focused;
@@ -385,8 +411,8 @@ export component AllowancesPage inherits Rectangle {
                         }
                         VerticalLayout {
                             alignment: end;
-                            add-button := ScheduleButton {
-                                label: root.edit-id == "" ? "Add" : "Save";
+                            add-button := ContentButton {
+                                label: root.edit-id == "" ? "Add allowance" : "Save allowance";
                                 min-width: 64px;
                                 primary: true;
                                 enabled: root.load-error == "" && root.target != ""
@@ -395,13 +421,13 @@ export component AllowancesPage inherits Rectangle {
                             }
                         }
                     }
-                    if root.kind == 4: ScheduleButton {
+                    if root.kind == 4: ContentButton {
                         label: root.subfolders ? "Include subfolders ✓" : "Include subfolders";
                         enabled: root.edit-id == "";
                         outlined: true;
                         clicked => { root.subfolders = !root.subfolders; }
                     }
-                    if root.edit-id != "": ScheduleButton {
+                    if root.edit-id != "": ContentButton {
                         label: "Cancel edit"; outlined: true;
                         clicked => { root.edit-id = ""; root.target = ""; root.minutes = 30; }
                     }
@@ -418,18 +444,27 @@ export component AllowancesPage inherits Rectangle {
                 Copy { text: root.load-error; color: Theme.error; wrap: word-wrap; horizontal-stretch: 1; }
                 ScheduleButton { label: "Retry"; outlined: true; clicked => { root.refresh(); } }
             }
-            if root.rows.length == 0 && root.load-error == "": Card {
-                VerticalLayout {
-                    padding: 24px;
-                    spacing: Theme.control-gap;
-                    Image { source: @image-url("hourglass.svg"); colorize: Theme.muted; width: 24px; height: 24px; }
-                    Copy { text: "No matching daily allowances"; font-weight: Theme.heading-weight; horizontal-alignment: center; }
-                    Caption {
-                        text: "An allowance is a daily budget rather than a wall, thirty minutes of something and then it closes for the day.";
-                        horizontal-alignment: center;
-                        wrap: word-wrap;
-                    }
+            Rectangle { height: Theme.section-gap - Theme.card-gap; }
+            HorizontalLayout {
+                spacing: Theme.control-gap;
+                Copy {
+                    text: "Existing allowances";
+                    font-weight: Theme.heading-weight;
+                    font-size: Theme.section-title-size;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
                 }
+                ComboBox {
+                    width: max(112px, self.label-width);
+                    model: ["All", "Websites", "Apps"];
+                    current-index <=> root.filter;
+                    accessible-label: "Filter existing allowances";
+                }
+            }
+            if root.rows.length == 0 && root.load-error == "": EmptyState {
+                icon: @image-url("hourglass.svg");
+                heading: "No matching daily allowances";
+                description: "Add a daily allowance above or select a different filter.";
             }
             VerticalLayout {
                 spacing: Theme.control-gap;
@@ -454,6 +489,7 @@ export component AllowancesPage inherits Rectangle {
                     }
                 }
             }
+            Rectangle { height: Theme.section-gap - Theme.card-gap; }
             Copy { text: "Shared allowances"; font-weight: Theme.heading-weight; font-size: Theme.section-title-size; }
             Caption {
                 text: "Each budget covers a block list's scheduled hours. Daily allowances pause while a shared allowance is active.";
@@ -462,8 +498,8 @@ export component AllowancesPage inherits Rectangle {
             if root.shared.length == 0 && root.load-error == "": Caption { text: "No block lists yet."; }
             for row in root.shared: Card {
                 VerticalLayout {
-                    padding: 10px;
-                    spacing: 6px;
+                    padding: Theme.card-inset;
+                    spacing: Theme.control-gap;
                     HorizontalLayout {
                         spacing: Theme.control-gap;
                         if row.locked: Image {

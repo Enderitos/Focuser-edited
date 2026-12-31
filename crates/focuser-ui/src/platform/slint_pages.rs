@@ -1936,6 +1936,13 @@ mod tests {
                 at += 100;
                 tick(at);
                 let frame = draw(&surface, width, height);
+                save_frame(
+                    &directory,
+                    &format!("{label}-{width}.ppm"),
+                    width,
+                    height,
+                    frame.clone(),
+                );
                 if page == navigation::APPLICATIONS {
                     assert_ne!(
                         first, frame,
@@ -1950,13 +1957,6 @@ mod tests {
                         button: PointerEventButton::Left,
                     });
                 }
-                save_frame(
-                    &directory,
-                    &format!("{label}-{width}.ppm"),
-                    width,
-                    height,
-                    frame,
-                );
                 if page == navigation::SETTINGS {
                     view.window().dispatch_event(WindowEvent::PointerScrolled {
                         position: LogicalPosition::new(width as f32 / 2.0, height as f32 / 2.0),
@@ -1967,14 +1967,14 @@ mod tests {
                     at += 100;
                     tick(at);
                     let bottom = draw(&surface, width, height);
-                    assert_ne!(first, bottom, "Settings scrolls to the bottom content");
                     save_frame(
                         &directory,
                         &format!("settings-bottom-{width}.ppm"),
                         width,
                         height,
-                        bottom,
+                        bottom.clone(),
                     );
+                    assert_ne!(first, bottom, "Settings scrolls to the bottom content");
                 }
                 if page == navigation::ALLOWANCES {
                     view.invoke_open_allowance_protection(website.id.clone());
@@ -2004,33 +2004,18 @@ mod tests {
                         draw(&surface, width, height),
                     );
                     view.set_allowance_action_error("".into());
-                    let position = LogicalPosition::new(92.0, 370.0);
-                    view.window().dispatch_event(WindowEvent::PointerPressed {
-                        position,
-                        button: PointerEventButton::Left,
-                    });
-                    view.window().dispatch_event(WindowEvent::PointerReleased {
-                        position,
-                        button: PointerEventButton::Left,
-                    });
-                    view.window().dispatch_event(WindowEvent::KeyPressed {
-                        text: slint::platform::Key::RightArrow.into(),
-                    });
+                    view.set_allowance_kind(4);
                     view.window().request_redraw();
                     at += 100;
                     tick(at);
                     save_frame(
                         &directory,
-                        &format!("allowance-type-{width}.ppm"),
+                        &format!("allowance-folder-{width}.ppm"),
                         width,
                         height,
                         draw(&surface, width, height),
                     );
-                    for _ in 0..2 {
-                        view.window().dispatch_event(WindowEvent::KeyPressed {
-                            text: slint::platform::Key::Escape.into(),
-                        });
-                    }
+                    view.set_allowance_kind(0);
                 }
             }
         }

@@ -164,7 +164,8 @@ fn hold_fill_is_full_height_clipped_and_clears_on_release() {
         g: 0x3b,
         b: 0x50,
     };
-    for y in [13, 30, 48] {
+    let bottom = 10 + view.global::<Theme>().get_control_height() as usize;
+    for y in [13, (10 + bottom) / 2, bottom - 4] {
         assert_eq!(holding[pixel(25, y)], fill);
         assert_eq!(holding[pixel(150, y)], pressed[pixel(150, y)]);
     }
@@ -532,6 +533,16 @@ fn dropdown_animates_and_accepts_keys_before_opening_finishes() {
     assert!(view.get_popup_open());
     assert_eq!(view.get_popup_progress(), 0.0);
     tick(80);
+    if let Some(directory) = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW") {
+        view.window().request_redraw();
+        save_frame(
+            std::path::Path::new(&directory),
+            "dropdown-opening-80ms.ppm",
+            360,
+            260,
+            draw(&surface, 360, 260),
+        );
+    }
     let in_flight = view.get_popup_progress();
     assert!((0.0..1.0).contains(&in_flight));
     view.window().dispatch_event(WindowEvent::KeyPressed {
@@ -742,15 +753,55 @@ fn block_list_shortcuts_and_override_share_the_row_when_space_allows() {
     let view = super::ListCardLayoutTestWindow::new().unwrap();
     view.show().unwrap();
 
-    surface.set_size(PhysicalSize::new(800, 320));
-    tick(0);
-    assert_eq!(view.get_card_width(), 800.0);
-    assert_eq!(view.get_override_row_offset(), 0.0);
+    let directory = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW");
+    for (index, width) in [1200, 760, 430].into_iter().enumerate() {
+        surface.set_size(PhysicalSize::new(width, 320));
+        tick(index as u64);
+        view.window().request_redraw();
+        if let Some(directory) = &directory {
+            save_frame(
+                std::path::Path::new(directory),
+                &format!("block-list-long-name-{width}.ppm"),
+                width as usize,
+                320,
+                draw(&surface, width as usize, 320),
+            );
+        }
+        assert_eq!(view.get_card_width(), width as f32);
+        if width == 1200 {
+            assert_eq!(view.get_override_row_offset(), 0.0);
+        } else {
+            assert!(view.get_count_row_bottom() > 0.0);
+            assert!(view.get_override_row_offset() >= view.get_count_row_bottom() + 8.0);
+        }
+    }
+}
 
-    surface.set_size(PhysicalSize::new(430, 320));
-    tick(1);
-    assert_eq!(view.get_card_width(), 430.0);
-    assert!(view.get_override_row_offset() > 0.0);
+#[test]
+fn allowance_card_wraps_controls_as_a_group() {
+    let (surface, tick) = setup();
+    let view = super::AllowanceCardLayoutTestWindow::new().unwrap();
+    view.show().unwrap();
+    let directory = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW");
+    for (index, width) in [1100, 560].into_iter().enumerate() {
+        surface.set_size(PhysicalSize::new(width, 320));
+        tick(index as u64);
+        view.window().request_redraw();
+        if let Some(directory) = &directory {
+            save_frame(
+                std::path::Path::new(directory),
+                &format!("allowance-card-{width}.ppm"),
+                width as usize,
+                320,
+                draw(&surface, width as usize, 320),
+            );
+        }
+        if width == 1100 {
+            assert_eq!(view.get_controls_offset(), 0.0);
+        } else {
+            assert!(view.get_controls_offset() > 40.0);
+        }
+    }
 }
 
 #[test]
@@ -838,10 +889,13 @@ fn dashboard_preview_override_footer_stays_visible_at_scaled_sizes() {
         view.window().request_redraw();
         let after = draw(&surface, width, height);
         save_preview("scrolled", after.clone());
-        // The panel leaves a 16 px outer margin and 22 px inner padding.
-        // Compare the entire 42 px footer, including both button edges.
-        let bottom = ((h - 38) as f32 * scale_factor).round() as usize;
-        let top = ((h - 80) as f32 * scale_factor).round() as usize;
+        let theme = view.global::<Theme>();
+        let padding = theme.get_page_inset();
+        let footer_height = theme.get_control_height();
+        // Compare the entire fixed footer, including both button edges.
+        let bottom_y = h as f32 - 16.0 - padding;
+        let bottom = (bottom_y * scale_factor).round() as usize;
+        let top = ((bottom_y - footer_height) * scale_factor).round() as usize;
         assert_eq!(
             &before[top * width..bottom * width],
             &after[top * width..bottom * width]
@@ -854,9 +908,9 @@ fn dashboard_preview_override_footer_stays_visible_at_scaled_sizes() {
             );
         }
 
-        let right = (w + (w - 32).min(478)) as f32 / 2.0 - 22.0;
+        let right = (w + (w - 32).min(478)) as f32 / 2.0 - padding;
         let click_footer = |inset| {
-            let position = LogicalPosition::new(right - inset, (h - 59) as f32);
+            let position = LogicalPosition::new(right - inset, bottom_y - footer_height / 2.0);
             view.window().dispatch_event(WindowEvent::PointerPressed {
                 position,
                 button: PointerEventButton::Left,

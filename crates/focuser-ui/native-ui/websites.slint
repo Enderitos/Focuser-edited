@@ -15,7 +15,7 @@ import { TimedProtection } from "protection.slint";
 import { OverrideAnswerEdit, OverrideSettings } from "override-settings.slint";
 import { SchedulePage, ScheduleCell, ScheduleDay, ScheduleSpan } from "schedule.slint";
 export { ScheduleCell, ScheduleDay, ScheduleSpan }
-import { AllowancesPage, AllowanceRow, SharedAllowanceRow } from "allowances.slint";
+import { AllowancesPage, DailyCard, AllowanceRow, SharedAllowanceRow } from "allowances.slint";
 export { AllowanceRow, SharedAllowanceRow }
 
 component AccentButton inherits ContentButton {
@@ -132,6 +132,32 @@ component ListShortcuts inherits HorizontalLayout {
     }
 }
 
+component ListStatus inherits HorizontalLayout {
+    in property <ListRow> item;
+    alignment: start;
+    spacing: Theme.control-gap;
+    Copy {
+        text: root.item.active ? "Active" : "Inactive";
+        color: root.item.active ? Theme.success : Theme.muted;
+        font-size: Theme.secondary-size;
+        vertical-alignment: center;
+    }
+    if root.item.protected: Copy {
+        text: "Protected";
+        color: Theme.accent-text;
+        font-size: Theme.secondary-size;
+        vertical-alignment: center;
+        Tooltip { text: @markdown("\{root.item.protection}"); }
+    }
+    if root.item.temporary: Copy {
+        text: "Temporary edit";
+        color: Theme.warning;
+        font-size: Theme.secondary-size;
+        vertical-alignment: center;
+        Tooltip { text: @markdown("\{root.item.protection}"); }
+    }
+}
+
 component ListCard inherits Card {
     in property <ListRow> item;
     in property <bool> editing;
@@ -146,49 +172,45 @@ component ListCard inherits Card {
     callback override-settings();
     callback override-toggle();
     callback rules(int, int);
+    in property <bool> wide: Theme.viewport-width >= Theme.wide-layout;
     out property <length> override-row-offset: options.y;
+    out property <length> count-row-bottom: shortcuts.y + shortcuts.height;
     VerticalLayout {
-        padding: Theme.card-gap;
-        spacing: 4px;
+        padding: Theme.card-inset;
+        spacing: Theme.control-gap;
         HorizontalLayout {
             spacing: Theme.control-gap;
             VerticalLayout {
                 horizontal-stretch: 1;
-                if !root.editing: HorizontalLayout {
-                    spacing: Theme.card-gap;
-                    title-button := ActionButton {
-                        label: root.item.title;
-                        hint: "Edit name of " + root.item.title;
-                        enabled: !root.item.restricted;
-                        label-weight: Theme.heading-weight;
-                        control-height: Theme.compact-control-height;
-                        preferred-width: self.content-width;
-                        horizontal-stretch: 0;
-                        min-width: 60px;
-                        max-width: 240px;
-                        clicked => { root.start-rename(); }
+                if !root.editing: VerticalLayout {
+                    spacing: 4px;
+                    HorizontalLayout {
+                        spacing: Theme.control-gap;
+                        ActionButton {
+                            hint: "Edit name of " + root.item.title;
+                            enabled: !root.item.restricted;
+                            preferred-width: list-name.preferred-width + 20px;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            control-height: max(Theme.compact-control-height, list-name.preferred-height + 8px);
+                            clicked => { root.start-rename(); }
+                            list-name := Copy {
+                                x: 10px;
+                                width: max(1px, parent.width - 20px);
+                                text: root.item.title;
+                                wrap: char-wrap;
+                                font-weight: Theme.heading-weight;
+                                accessible-role: none;
+                            }
+                        }
+                        if root.wide: ListStatus { item: root.item; }
+                        if root.wide: ListShortcuts {
+                            item: root.item;
+                            alignment: start;
+                            rules(page, tab) => { root.rules(page, tab); }
+                        }
                     }
-                    if Theme.viewport-width >= 840px: ListShortcuts {
-                        item: root.item;
-                        alignment: start;
-                        rules(page, tab) => { root.rules(page, tab); }
-                    }
-                    Copy {
-                        text: root.item.active ? "Active" : "Inactive";
-                        color: root.item.active ? Theme.success : Theme.muted;
-                        font-size: Theme.secondary-size;
-                        vertical-alignment: center;
-                    }
-                    if root.item.protection != "": Copy {
-                        text: root.item.protection;
-                        color: root.item.restricted ? Theme.warning : Theme.muted;
-                        font-size: Theme.secondary-size;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        horizontal-stretch: 1;
-                        min-width: 0px;
-                    }
-                    Rectangle { horizontal-stretch: 1; }
+                    if !root.wide: ListStatus { item: root.item; }
                 }
                 if root.editing: HorizontalLayout {
                     spacing: 6px;
@@ -249,11 +271,13 @@ component ListCard inherits Card {
             }
         }
         bottom := Rectangle {
-            property <bool> wrapped: shortcuts.visible && shortcuts.preferred-width + options.preferred-width + Theme.control-gap > self.width;
+            property <bool> wrapped: !root.wide;
             height: self.wrapped ? shortcuts.height + Theme.control-gap + options.height : max(shortcuts.height, options.height);
             shortcuts := ListShortcuts {
+                x: 0px;
+                y: 0px;
                 item: root.item;
-                visible: Theme.viewport-width < 840px;
+                visible: !root.wide;
                 width: self.visible ? min(parent.width, self.preferred-width) : 0px;
                 height: self.visible ? self.preferred-height : 0px;
                 alignment: start;
@@ -325,7 +349,7 @@ export component OverrideFooterTestWindow inherits Window {
             configured-enabled: true;
             saved-question: "What are you trying to accomplish by opening this website during a protected focus session?";
             initial-answer: "I am opening this site to check the source material for a specific work task before returning to my project.";
-            notice: "The answer can be longer than one line. Use the settings on this block list to choose what question is shown before temporarily opening a blocked website.";
+            notice: "Preview test: a long validation message wraps inside the scrollable form.";
             close => { modal.close(); }
             save(enabled, question, answer) => {
                 if enabled && question == self.saved-question && answer == self.initial-answer {
@@ -337,12 +361,23 @@ export component OverrideFooterTestWindow inherits Window {
     }
 }
 
+export component AllowanceCardLayoutTestWindow inherits Window {
+    out property <length> controls-offset: card.controls-offset;
+    card := DailyCard {
+        width: parent.width;
+        item: { name: "Long application target", target: "C:/Program Files/Creative Studio/studio.exe",
+                app: true, enabled: true, focused: true, minutes: 45, usage: "12 min used · 33 min left", progress: 0.27 };
+    }
+}
+
 export component ListCardLayoutTestWindow inherits Window {
+    changed width => { Theme.viewport-width = root.width; }
     out property <length> card-width: card.width;
+    out property <length> count-row-bottom: card.count-row-bottom;
     out property <length> override-row-offset: card.override-row-offset;
     card := ListCard {
         width: parent.width;
-        item: { title: "Work", sites: 25, apps: 12, exceptions: 3 };
+        item: { title: "Work and research with a long descriptive block list name", sites: 25, apps: 12, exceptions: 3 };
     }
 }
 
@@ -394,6 +429,7 @@ export component WebsitesWindow inherits Window {
     callback app-icons-ready();
     callback page-changed(int);
     changed page => {
+        Theme.schedule-layout = root.page == 2;
         root.cancel-row-motion();
         if (root.dashboard-section) { root.remembered-dashboard-page = root.page; }
         if (root.rules-section) { root.remembered-rules-page = root.page; }
@@ -1101,7 +1137,13 @@ export component WebsitesWindow inherits Window {
                                 }
                             }
                         }
-                        if root.rules.length == 0: EmptyState { heading: root.empty-message; }
+                        if root.rules.length == 0: EmptyState {
+                            icon: root.tab == 1 ? @image-url("shield-check.svg") : @image-url("globe.svg");
+                            heading: root.empty-message;
+                            description: root.tab == 1
+                                ? "Add an exception above or change your search."
+                                : "Add a website rule above or change your search.";
+                        }
                         if root.rules.length > 0: ListView {
                             vertical-stretch: 1;
                             for entry in root.rules: rule-card := RuleCard {
@@ -1155,8 +1197,9 @@ export component WebsitesWindow inherits Window {
                     spacing: Theme.section-gap;
                     if root.block-lists.length > 0: HorizontalLayout {
                         Copy {
-                            text: root.block-lists.length + (root.block-lists.length == 1 ? " block list" : " block lists");
-                            color: Theme.muted;
+                            text: "Block Lists";
+                            font-size: Theme.section-title-size;
+                            font-weight: Theme.heading-weight;
                             vertical-alignment: center;
                             horizontal-stretch: 1;
                         }
@@ -1171,6 +1214,7 @@ export component WebsitesWindow inherits Window {
                         spacing: Theme.control-gap;
                         if root.warning != "": Copy { text: root.warning; color: Theme.warning; wrap: word-wrap; }
                         if root.block-lists.length == 0: EmptyState {
+                            icon: @image-url("list-checks.svg");
                             heading: "No block lists yet";
                             description: "Create a block list to group the sites and apps you want blocked together.";
                             HorizontalLayout {

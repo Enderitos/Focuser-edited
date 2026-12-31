@@ -59,15 +59,20 @@ export global Theme {
     out property <length> section-title-size: 20px;
     out property <length> page-title-size: 32px;
     out property <length> icon-size: 17px;
-    out property <length> control-height: 42px;
+    // Schedule keeps its existing dimensions, including those of shared controls.
+    in-out property <bool> schedule-layout;
+    out property <length> control-height: schedule-layout ? 42px : 40px;
     out property <length> compact-control-height: 36px;
     in-out property <length> viewport-width: 760px;
     out property <length> compact-inset: 18px;
-    out property <length> page-inset: 22px;
-    out property <length> card-inset: 14px;
+    out property <length> page-inset: schedule-layout ? 22px : 24px;
+    out property <length> card-inset: schedule-layout ? 14px : 16px;
     out property <length> card-gap: 12px;
-    out property <length> section-gap: 20px;
+    out property <length> section-gap: schedule-layout ? 20px : 28px;
     out property <length> control-gap: 8px;
+    out property <length> wide-layout: 1000px;
+    out property <length> card-radius: schedule-layout ? 14px : 12px;
+    out property <length> button-inset: schedule-layout ? 12px : 14px;
     out property <length> scrollbar-gutter: 16px;
     out property <length> content-max-width: 1440px;
     out property <color> canvas: #0b0b11;
@@ -196,7 +201,7 @@ export component Card inherits Rectangle {
         entrance := ValueMotion { appear: true; duration: 200ms; }
         width: parent.width;
         height: parent.height;
-        border-radius: 14px;
+        border-radius: Theme.card-radius;
         background: Theme.accent.with-alpha(0.16 * entrance.distance);
         y: 3px * entrance.distance;
         accessible-role: none;
@@ -205,7 +210,7 @@ export component Card inherits Rectangle {
     background: Theme.card-surface;
     border-color: Theme.border;
     border-width: 1px;
-    border-radius: 14px;
+    border-radius: Theme.card-radius;
 }
 
 export component RowExit inherits Card {
@@ -858,9 +863,16 @@ export component LineEdit inherits StandardLineEdit {
 export component EmptyState inherits VerticalLayout {
     in property <string> heading;
     in property <string> description;
-    vertical-stretch: 1;
+    in property <image> icon;
+    vertical-stretch: Theme.schedule-layout ? 1 : 0;
     alignment: center;
-    spacing: 9px;
+    spacing: Theme.schedule-layout ? 9px : Theme.control-gap;
+    if root.icon != @image-url(""): Image {
+        source: root.icon;
+        width: Theme.icon-size;
+        height: Theme.icon-size;
+        colorize: Theme.muted;
+    }
     Copy { text: root.heading; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; horizontal-alignment: center; }
     if root.description != "": Copy { text: root.description; color: Theme.muted; wrap: word-wrap; horizontal-alignment: center; }
     @children
@@ -868,7 +880,7 @@ export component EmptyState inherits VerticalLayout {
 
 export component ActionButton inherits Rectangle {
     in property <string> label;
-    in property <length> content-inset: 12px;
+    in property <length> content-inset: Theme.button-inset;
     in property <string> hint: label;
     in property <image> icon;
     in property <color> icon-color: enabled ? (primary ? Theme.accent-foreground : Theme.ink) : Theme.disabled-ink;

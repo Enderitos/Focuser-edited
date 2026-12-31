@@ -71,7 +71,7 @@ component SettingRow inherits Rectangle {
         height: self.preferred-height;
         x: parent.width - self.width;
         y: root.stacked ? copy.height + 6px : (parent.height - self.height) / 2;
-        spacing: 6px;
+        spacing: Theme.control-gap;
         alignment: end;
         @children
     }
@@ -185,7 +185,7 @@ export component SettingsPage inherits VerticalLayout {
             padding-bottom: Theme.control-gap;
             spacing: Theme.section-gap;
             Section {
-                heading: "Startup";
+                heading: "General";
                 SettingToggle {
                     label: "Start Focuser at sign-in";
                     description: !root.values.startup-available
@@ -203,7 +203,7 @@ export component SettingsPage inherits VerticalLayout {
                 }
             }
             Section {
-                heading: "Browser enforcement";
+                heading: "Browser integration";
                 SettingToggle {
                     label: "Close unsupported browsers";
                     description: "Close browsers without full extension coverage while blocking is active.";
@@ -232,9 +232,8 @@ export component SettingsPage inherits VerticalLayout {
                     enabled: root.pending == "" && !(root.values.locked && root.values.guard-extensions);
                     toggled(value) => { root.save("guard_extensions_page", value ? "true" : "false"); }
                 }
-            }
-            Section {
-                heading: "Browser extensions";
+                Rectangle { height: 1px; background: Theme.border; }
+                Copy { text: "Official extensions"; font-weight: Theme.heading-weight; }
                 Caption { text: "Install the official Focuser extension and allow it in private windows for full coverage."; }
                 for browser[index] in root.browsers: SettingRow {
                     label: browser.name;

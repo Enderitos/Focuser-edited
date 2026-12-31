@@ -1,8 +1,8 @@
 name: Windows native UI refinement
 
 on:
-  push:
-    branches: [codex/focuser-1.0-ui-refinement]
+  # Branch pushes use the same UI suite in windows-tray-dashboard-checks.yml.
+  workflow_dispatch:
 
 permissions:
   contents: read

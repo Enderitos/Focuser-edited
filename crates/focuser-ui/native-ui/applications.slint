@@ -1,5 +1,5 @@
 import { ListView } from "std-widgets.slint";
-import { Theme, Copy, Card, LineEdit, ComboBox, ActionButton, HoldAction } from "theme.slint";
+import { Theme, Copy, Card, LineEdit, ComboBox, ContentButton, HoldAction, EmptyState } from "theme.slint";
 
 export struct ApplicationRow { id: string, target: string, name: string, mode: string, allowance-kind: int, icon: image, icon-key: string }
 export struct DiscoveredApp { path: string, name: string, covered: bool, duplicate: bool, icon: image }
@@ -58,10 +58,10 @@ export component ApplicationsPage inherits Rectangle {
                     alignment: start;
                     ComboBox { width: min(self.label-width, parent.width * 0.42); model: ["Executable name", "Full executable path", "Window title contains", "Executable folder"]; current-index <=> root.kind; accessible-label: "Matching mode"; }
                     LineEdit { horizontal-stretch: 1; max-width: 540px; text <=> root.value; placeholder-text: root.kind == 0 ? "game.exe" : root.kind == 1 ? "C:/Program Files/Game/game.exe" : root.kind == 2 ? "Window title" : "C:/Games"; accessible-label: "Application target"; accepted => { root.add(); } }
-                    ActionButton { label: "Add"; primary: true; enabled: root.selected >= 0 && root.value != ""; clicked => { root.add(); } }
-                    if root.kind != 3: ActionButton { label: "Browse"; icon: @image-url("folder-open.svg"); outlined: true; clicked => { root.browse(); } }
+                    ContentButton { label: "Add rule"; primary: true; enabled: root.selected >= 0 && root.value != ""; clicked => { root.add(); } }
+                    if root.kind != 3: ContentButton { label: "Browse"; icon: @image-url("folder-open.svg"); outlined: true; clicked => { root.browse(); } }
                 }
-                if root.kind == 3: ActionButton {
+                if root.kind == 3: ContentButton {
                     label: root.subfolders ? "Include subfolders ✓" : "Include subfolders";
                     outlined: true;
                     control-height: Theme.compact-control-height;
@@ -80,13 +80,15 @@ export component ApplicationsPage inherits Rectangle {
         HorizontalLayout {
             spacing: Theme.control-gap;
             LineEdit { text <=> root.rule-query; horizontal-stretch: 1; placeholder-text: "Search blocked rules"; accessible-label: "Search blocked applications"; edited => { root.search(self.text, false); } }
-            ActionButton { label: root.confirm-clear ? "Cancel" : "Clear unprotected rules…"; outlined: true; clicked => { root.confirm-clear = !root.confirm-clear; } }
+            ContentButton { label: root.confirm-clear ? "Cancel" : "Clear unprotected rules…"; outlined: true; clicked => { root.confirm-clear = !root.confirm-clear; } }
             if root.confirm-clear: HoldAction { label: "Hold to clear all lists"; completed => { root.clear(); root.confirm-clear = false; } }
         }
-        if root.rows.length == 0: Copy {
-            text: root.selected < 0 ? "Create a block list in Dashboard to add rules." : root.rule-query != "" ? "No matching rules." : "No application rules. Add a rule above or block a discovered executable.";
-            color: Theme.muted;
-            wrap: word-wrap;
+        if root.rows.length == 0: EmptyState {
+            icon: @image-url("app-window.svg");
+            heading: root.rule-query == "" ? "No application rules" : "No matching rules";
+            description: root.selected < 0 ? "Add a block list from Dashboard to start blocking applications."
+                : root.rule-query != "" ? "Try a different search."
+                : "Add a rule above or block a discovered executable.";
         }
         if root.rows.length > 0: ListView {
             vertical-stretch: root.discovered.length > 0 ? 1 : 0;
@@ -126,7 +128,7 @@ export component ApplicationsPage inherits Rectangle {
             spacing: Theme.control-gap;
             Copy { text: "Discovered applications"; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; vertical-alignment: center; }
             LineEdit { text <=> root.discovery-query; horizontal-stretch: 1; placeholder-text: "Filter executables"; accessible-label: "Filter discovered applications"; edited => { root.search(self.text, true); } }
-            ActionButton { label: root.discovery-busy ? "Scanning…" : "Refresh"; outlined: true; enabled: !root.discovery-busy; clicked => { root.discover(); } }
+            ContentButton { label: root.discovery-busy ? "Scanning…" : "Refresh"; outlined: true; enabled: !root.discovery-busy; clicked => { root.discover(); } }
         }
         Copy {
             text: root.discovery-notice == "" ? "Refresh to search standard install folders. Block matches the exact executable path."
@@ -152,7 +154,7 @@ export component ApplicationsPage inherits Rectangle {
                         Copy { text: row.name; overflow: elide; }
                         Copy { text: row.path; font-size: Theme.caption-size; color: Theme.muted; overflow: elide; }
                     }
-                    ActionButton {
+                    ContentButton {
                         label: row.covered ? "Covered" : row.duplicate ? "Rule exists" : "Block path";
                         hint: row.covered ? "An enabled rule already covers this executable" : row.duplicate ? "A path rule already exists" : "Block exact executable path";
                         control-height: Theme.compact-control-height;
