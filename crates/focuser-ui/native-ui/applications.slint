@@ -42,7 +42,6 @@ export component ApplicationsPage inherits Rectangle {
     callback block(string);
     callback request-icon(string);
     callback schedule();
-    callback allowance(int, string);
     VerticalLayout {
         padding-left: Theme.page-inset; padding-right: Theme.page-inset;
         padding-top: 8px; padding-bottom: 10px;
@@ -113,11 +112,6 @@ export component ApplicationsPage inherits Rectangle {
                             if self.preferred-width > self.width: Tooltip { text: @markdown("\{row.target}"); }
                         }
                     }
-                    if row.allowance-kind >= 0: ActionButton {
-                        label: "Allowance…"; outlined: true; control-height: Theme.compact-control-height;
-                        hint: "Set or edit allowance for " + row.name;
-                        clicked => { root.allowance(row.allowance-kind, row.target); }
-                    }
                     HoldAction { label: "Remove"; control-height: Theme.compact-control-height; completed => {
                         let bounds = app-card.absolute-position;
                         let width = app-card.width;
@@ -159,10 +153,6 @@ export component ApplicationsPage inherits Rectangle {
                         horizontal-stretch: 1;
                         Copy { text: row.name; overflow: elide; }
                         Copy { text: row.path; font-size: Theme.caption-size; color: Theme.muted; overflow: elide; }
-                    }
-                    ActionButton {
-                        label: "Allowance…"; outlined: true; control-height: Theme.compact-control-height;
-                        clicked => { root.allowance(1, row.path); }
                     }
                     ActionButton {
                         label: row.covered ? "Covered" : row.duplicate ? "Rule exists" : "Block path";

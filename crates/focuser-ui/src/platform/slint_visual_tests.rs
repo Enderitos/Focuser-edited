@@ -726,9 +726,11 @@ fn block_list_shortcuts_and_override_share_the_row_when_space_allows() {
 
     surface.set_size(PhysicalSize::new(800, 320));
     tick(0);
+    assert_eq!(view.get_card_width(), 800.0);
     assert_eq!(view.get_override_row_offset(), 0.0);
 
     surface.set_size(PhysicalSize::new(430, 320));
     tick(1);
+    assert_eq!(view.get_card_width(), 430.0);
     assert!(view.get_override_row_offset() > 0.0);
 }

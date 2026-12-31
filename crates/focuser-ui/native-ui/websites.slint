@@ -36,7 +36,6 @@ component RuleCard inherits Card {
     in property <RuleRow> rule;
     in property <bool> exception;
     callback remove();
-    callback allowance(string);
     min-height: 52px;
     HorizontalLayout {
         padding: 6px;
@@ -63,12 +62,6 @@ component RuleCard inherits Card {
                 font-size: Theme.secondary-size;
                 overflow: elide;
             }
-        }
-        if !root.exception && root.rule.kind == "Domain": ActionButton {
-            label: "Allowance…";
-            control-height: Theme.compact-control-height;
-            outlined: true;
-            clicked => { root.allowance(root.rule.title); }
         }
         HoldAction {
             icon: @image-url("trash-2.svg");
@@ -221,6 +214,8 @@ component ListCard inherits Card {
             shortcuts := HorizontalLayout {
                 spacing: 6px;
                 ActionButton {
+                    preferred-width: self.content-width;
+                    horizontal-stretch: 0;
                     icon: @image-url("globe.svg");
                     label: root.item.sites + " sites";
                     hint: "Website rules for " + root.item.title;
@@ -228,6 +223,8 @@ component ListCard inherits Card {
                     clicked => { root.rules(0, 0); }
                 }
                 ActionButton {
+                    preferred-width: self.content-width;
+                    horizontal-stretch: 0;
                     icon: @image-url("app-window.svg");
                     label: root.item.apps + " apps";
                     hint: "Application rules for " + root.item.title;
@@ -235,6 +232,8 @@ component ListCard inherits Card {
                     clicked => { root.rules(5, 0); }
                 }
                 ActionButton {
+                    preferred-width: self.content-width;
+                    horizontal-stretch: 0;
                     icon: @image-url("shield-check.svg");
                     label: root.item.exceptions + " exceptions";
                     hint: "Website exceptions for " + root.item.title;
@@ -284,6 +283,7 @@ component ListCard inherits Card {
 
 // Exercise the actual card layout at widths above and below its wrap threshold.
 export component ListCardLayoutTestWindow inherits Window {
+    out property <length> card-width: card.width;
     out property <length> override-row-offset: card.override-row-offset;
     card := ListCard {
         width: parent.width;
@@ -782,7 +782,6 @@ export component WebsitesWindow inherits Window {
                 browse => { root.app-browse(); }
                 discover => { root.app-discover(); }
                 block(path) => { root.app-block(path); }
-                allowance(kind, target) => { root.open-allowance(kind + 1, target); }
                 request-icon(path) => { root.app-request-icon(path); }
                 schedule => { root.open-schedule(""); }
             }
@@ -1062,7 +1061,6 @@ export component WebsitesWindow inherits Window {
                                     root.remove-rule(id, title);
                                     Theme.show-row-exit(id, title, bounds.x, bounds.y, width, height);
                                 }
-                                allowance(value) => { root.open-allowance(0, value); }
                             }
                         }
                     }

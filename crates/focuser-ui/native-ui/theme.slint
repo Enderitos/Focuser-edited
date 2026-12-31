@@ -891,6 +891,7 @@ export component ActionButton inherits Rectangle {
         : pointer.has-hover ? Theme.hover : root.outlined ? Theme.card : transparent;
     in property <length> control-height: Theme.control-height;
     height: root.control-height;
+    out property <length> content-width: content.preferred-width;
     forward-focus: keys;
     accessible-role: button;
     accessible-label: hint;
@@ -911,7 +912,7 @@ export component ActionButton inherits Rectangle {
         mouse-cursor: MouseCursor.pointer;
         clicked => { keys.focus(); root.clicked(); }
     }
-    HorizontalLayout {
+    content := HorizontalLayout {
         x: parent.width * root.press-inset;
         y: parent.height * root.press-inset;
         width: parent.width * (1 - 2 * root.press-inset);
