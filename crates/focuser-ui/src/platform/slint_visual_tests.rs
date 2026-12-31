@@ -811,20 +811,23 @@ fn dashboard_preview_override_footer_stays_visible_at_scaled_sizes() {
         surface.set_size(PhysicalSize::new(width as u32, height as u32));
         view.invoke_open();
         tick(index as u64 * 100);
+        let before = draw(&surface, width, height);
+        let save_preview = |suffix, pixels| {
+            if let Some(directory) = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW") {
+                save_frame(
+                    std::path::Path::new(&directory),
+                    &format!(
+                        "override-footer-{w}-{}-{suffix}.ppm",
+                        (scale_factor * 100.0) as u32
+                    ),
+                    width,
+                    height,
+                    pixels,
+                );
+            }
+        };
+        save_preview("initial", before.clone());
         assert!(view.get_opened());
-        let pixels = draw(&surface, width, height);
-        tick(index as u64 * 100 + 1);
-        let footer = view.get_footer_bottom();
-        assert!(footer > 42.0 && footer <= view.get_footer_limit() + 1.0);
-        if let Some(directory) = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW") {
-            save_frame(
-                std::path::Path::new(&directory),
-                &format!("override-footer-{w}-{}.ppm", (scale_factor * 100.0) as u32),
-                width,
-                height,
-                pixels,
-            );
-        }
 
         view.window().dispatch_event(WindowEvent::PointerScrolled {
             position: LogicalPosition::new((w / 2) as f32, (h / 2) as f32),
@@ -832,10 +835,46 @@ fn dashboard_preview_override_footer_stays_visible_at_scaled_sizes() {
             delta_y: -600.0,
         });
         tick(index as u64 * 100 + 2);
+        view.window().request_redraw();
+        let after = draw(&surface, width, height);
+        save_preview("scrolled", after.clone());
+        // The panel leaves a 16 px outer margin and 22 px inner padding.
+        // Compare the entire 42 px footer, including both button edges.
+        let bottom = ((h - 38) as f32 * scale_factor).round() as usize;
+        let top = ((h - 80) as f32 * scale_factor).round() as usize;
+        assert_eq!(
+            &before[top * width..bottom * width],
+            &after[top * width..bottom * width]
+        );
         if h == 270 {
-            assert!(view.get_scroll_offset() < 0.0);
+            assert_ne!(
+                &before[..top * width],
+                &after[..top * width],
+                "the form scrolls"
+            );
         }
-        assert_eq!(view.get_footer_bottom(), footer);
+
+        let right = (w + (w - 32).min(478)) as f32 / 2.0 - 22.0;
+        let click_footer = |inset| {
+            let position = LogicalPosition::new(right - inset, (h - 59) as f32);
+            view.window().dispatch_event(WindowEvent::PointerPressed {
+                position,
+                button: PointerEventButton::Left,
+            });
+            view.window().dispatch_event(WindowEvent::PointerReleased {
+                position,
+                button: PointerEventButton::Left,
+            });
+        };
+        click_footer(25.0);
+        assert!(!view.get_opened(), "Save must be clickable after scrolling");
+        assert_eq!(view.get_saves(), index as i32 + 1);
+        view.invoke_open();
+        tick(index as u64 * 100 + 3);
+        click_footer(85.0);
+        assert!(!view.get_opened(), "Cancel must be clickable");
+        assert_eq!(view.get_saves(), index as i32 + 1);
+        view.invoke_open();
         for key in [Key::Tab, Key::Tab, Key::Escape] {
             view.window()
                 .dispatch_event(WindowEvent::KeyPressed { text: key.into() });

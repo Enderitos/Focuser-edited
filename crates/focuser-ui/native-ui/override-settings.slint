@@ -152,7 +152,7 @@ export component OverrideAnswerEdit inherits Rectangle {
     }
 }
 
-export component OverrideSettings inherits VerticalLayout {
+export component OverrideSettings inherits Rectangle {
     in property <string> list-name;
     in property <bool> configured;
     in property <bool> configured-enabled;
@@ -177,14 +177,13 @@ export component OverrideSettings inherits VerticalLayout {
     private property <string> draft-question: root.saved-question;
     private property <string> draft-answer: root.initial-answer;
     private property <bool> draft-enabled: root.configured-enabled;
-    out property <length> footer-bottom: footer.y + footer.height;
-    out property <length> scroll-offset: scroll.content-y;
 
-    height: min(root.available-height, body.preferred-height + footer.preferred-height + self.spacing);
-    spacing: Theme.card-gap;
+    height: root.available-height;
     scroll := ScrollView {
-        min-height: 0px;
-        vertical-stretch: 1;
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: max(0px, footer.y - Theme.card-gap);
         horizontal-scrollbar-policy: always-off;
         content-width: self.visible-width;
         content-height: body.height;
@@ -241,6 +240,10 @@ export component OverrideSettings inherits VerticalLayout {
         }
     }
     footer := HorizontalLayout {
+        x: 0px;
+        y: root.height - self.height;
+        width: parent.width;
+        height: root.unlocking ? 0px : Theme.control-height;
         alignment: end;
         spacing: Theme.control-gap;
         if !root.unlocking: ContentButton {

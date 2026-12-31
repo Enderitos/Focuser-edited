@@ -64,7 +64,7 @@ jobs:
       - name: Compile the classic native fallback
         run: cargo check --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-tray
       - name: Upload rendered candidate frames
-        if: ${{ !cancelled() && steps.dashboard.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.defender.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: dashboard-rendered-frames

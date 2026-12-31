@@ -5,6 +5,8 @@ import { GlassSurface, Theme, ValueMotion } from "theme.slint";
 // traversal and restores the parent's previous focus when it closes.
 export component Modal inherits PopupWindow {
     in property <length> panel-width: 550px;
+    in property <bool> fixed-body;
+    out property <length> body-height-limit: max(0px, self.height - 32px - 2 * Theme.page-inset);
     callback cancel();
     close-policy: no-auto-close;
     FocusScope {
@@ -24,18 +26,22 @@ export component Modal inherits PopupWindow {
             background: #000a;
             TouchArea { scroll-event => { return accept; } }
             GlassSurface {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
                 width: min(root.panel-width, parent.width - 32px) * (1 - 0.025 * entrance.distance);
-                height: min(body.preferred-height, parent.height - 32px);
+                height: root.fixed-body ? root.body-height-limit + 2 * Theme.page-inset
+                    : min(body.preferred-height, parent.height - 32px);
                 opacity: 1 - entrance.distance;
                 panel-scroll := ScrollView {
                     width: parent.width;
                     height: parent.height;
                     horizontal-scrollbar-policy: always-off;
                     content-width: self.visible-width;
-                    content-height: body.preferred-height;
+                    vertical-scrollbar-policy: root.fixed-body ? always-off : as-needed;
+                    content-height: root.fixed-body ? self.visible-height : body.preferred-height;
                     body := VerticalLayout {
                         width: panel-scroll.visible-width;
-                        height: self.preferred-height;
+                        height: root.fixed-body ? panel-scroll.visible-height : self.preferred-height;
                         padding: Theme.page-inset;
                         spacing: Theme.card-gap;
                         @children

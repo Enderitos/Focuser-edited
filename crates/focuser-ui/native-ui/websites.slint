@@ -311,20 +311,16 @@ export component DashboardLayoutTestWindow inherits Window {
 export component OverrideFooterTestWindow inherits Window {
     background: Theme.canvas;
     out property <bool> opened: modal.is-open;
-    out property <length> footer-bottom;
-    out property <length> footer-limit: max(0px, root.height - 32px - 2 * Theme.page-inset);
-    out property <length> scroll-offset;
     out property <int> saves;
     public function open() { modal.show(); }
     modal := Modal {
         width: root.width;
         height: root.height;
         panel-width: 478px;
+        fixed-body: true;
         cancel => { modal.close(); }
         settings := OverrideSettings {
-            available-height: root.footer-limit;
-            changed footer-bottom => { root.footer-bottom = self.footer-bottom; }
-            changed scroll-offset => { root.scroll-offset = self.scroll-offset; }
+            available-height: modal.body-height-limit;
             list-name: "Weekday focus and personal projects";
             configured-enabled: true;
             saved-question: "What are you trying to accomplish by opening this website during a protected focus session?";
@@ -1270,6 +1266,7 @@ export component WebsitesWindow inherits Window {
         width: root.width;
         height: root.height;
         panel-width: root.protection-dialog == 2 ? 700px : 478px;
+        fixed-body: root.override-open;
         cancel => { root.cancel-pending(); }
         if root.protection-dialog != 0: VerticalLayout {
             spacing: 10px;
@@ -1349,7 +1346,7 @@ export component WebsitesWindow inherits Window {
             }
         }
         if root.override-open: OverrideSettings {
-            available-height: max(0px, action-modal.height - 32px - 2 * Theme.page-inset);
+            available-height: action-modal.body-height-limit;
             list-name: root.override-title;
             configured: root.override-configured;
             configured-enabled: root.override-enabled;
