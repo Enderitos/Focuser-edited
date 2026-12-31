@@ -35,7 +35,7 @@ component Caption inherits Copy {
 
 component Section inherits VerticalLayout {
     in property <string> heading;
-    spacing: Theme.control-gap;
+    spacing: Theme.card-gap;
     Copy { text: root.heading; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; }
     Card {
         VerticalLayout {
@@ -125,7 +125,7 @@ export component SettingsPage inherits VerticalLayout {
     property <string> pending;
 
     padding: Theme.page-inset;
-    spacing: Theme.section-gap;
+    spacing: Theme.card-gap;
     VerticalLayout {
         vertical-stretch: 0;
         spacing: 5px;

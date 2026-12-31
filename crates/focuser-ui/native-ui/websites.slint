@@ -1043,7 +1043,7 @@ export component WebsitesWindow inherits Window {
                         Card {
                             VerticalLayout {
                                 padding: Theme.card-inset;
-                                spacing: Theme.control-gap;
+                                spacing: Theme.card-gap;
                                 Copy {
                                     text: root.tab == 0 ? "Add website rule" : "Add exception";
                                     font-size: Theme.section-title-size;
@@ -1097,10 +1097,11 @@ export component WebsitesWindow inherits Window {
                                 }
                             }
                         }
+                        Rectangle { height: Theme.section-gap - 2 * Theme.control-gap; }
                         Card {
                             VerticalLayout {
                                 padding: Theme.card-inset;
-                                spacing: 6px;
+                                spacing: Theme.card-gap;
                                 HorizontalLayout {
                                     spacing: Theme.control-gap;
                                     if root.tab == 1: Image {
@@ -1198,7 +1199,7 @@ export component WebsitesWindow inherits Window {
                 }
                 if root.page == 1: VerticalLayout {
                     vertical-stretch: 1;
-                    spacing: Theme.section-gap;
+                    spacing: Theme.card-gap;
                     if root.block-lists.length > 0: HorizontalLayout {
                         Copy {
                             text: "Block Lists";

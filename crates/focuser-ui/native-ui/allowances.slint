@@ -150,7 +150,7 @@ export component DailyCard inherits Card {
         spacing: Theme.control-gap;
         Rectangle {
             property <bool> stacked: self.width < actions-width + 230px;
-            property <length> actions-width: controls.preferred-width + Theme.control-gap;
+            property <length> actions-width: controls.preferred-group-width + Theme.control-gap;
             height: self.stacked ? summary.height + Theme.control-gap + controls.height : max(summary.height, controls.height);
             summary := HorizontalLayout {
                 x: 0px;
@@ -190,57 +190,77 @@ export component DailyCard inherits Card {
                     }
                 }
             }
-            controls := HorizontalLayout {
+            controls := Rectangle {
+                property <length> preferred-group-width: actions.preferred-width + preferences.preferred-width + 2 * Theme.card-gap + 1px;
+                property <bool> wrapped: self.width < self.preferred-group-width;
                 x: parent.width - self.width;
                 y: parent.stacked ? summary.height + Theme.control-gap : (parent.height - self.height) / 2;
-                width: min(parent.width, self.preferred-width);
-                height: self.preferred-height;
-                alignment: end;
-                spacing: Theme.control-gap;
-                lock-button := ContentButton {
-                    width: Theme.control-height;
-                    icon: root.item.protected ? @image-url("lock.svg") : @image-url("lock-open.svg");
-                    icon-color: root.item.protected ? Theme.accent-text : Theme.muted;
-                    enabled: !root.unavailable && (root.item.protected ? root.item.can-unlock : root.item.enabled);
-                    hint: root.item.protected ? (root.item.can-unlock ? "Mindful Unlock" : root.item.protection-status)
-                        : root.item.enabled ? "Lock " + root.item.target : "Enable this allowance before locking it.";
-                    Tooltip { text: @markdown("\{lock-button.hint}"); }
-                    clicked => { root.protection(); }
-                }
-                HoldAction {
-                    icon: @image-url("rotate-ccw.svg");
-                    hint: root.edit-locked ? root.locked-hint : "Reset today's usage for " + root.item.target;
-                    enabled: !root.edit-locked;
-                    width: Theme.control-height;
-                    completed => { root.reset(); }
-                }
-                HoldAction {
-                    icon: @image-url("trash-2.svg");
-                    hint: root.item.protected ? root.locked-hint : "Delete allowance for " + root.item.target;
-                    enabled: !root.edit-locked;
-                    width: Theme.control-height;
-                    completed => { root.remove(); }
-                }
-                Rectangle { width: 1px; height: Theme.compact-control-height; y: (parent.height - self.height) / 2; background: Theme.border; }
-                VerticalLayout {
-                    spacing: 4px;
-                    Caption { text: "Daily limit"; }
-                    Minutes {
-                        value: root.item.minutes;
-                        label: "Daily limit for " + root.item.target;
-                        maximum: root.item.protected ? root.item.minutes : 1440;
-                        disabled-hint: "This allowance is at the minimum limit.";
-                        enabled: !root.unavailable && (!root.item.protected || root.item.minutes > 1);
-                        committed(value) => { root.set-minutes(value); }
+                width: min(parent.width, self.preferred-group-width);
+                height: self.wrapped ? actions.height + Theme.control-gap + preferences.height : max(actions.height, preferences.height);
+                actions := HorizontalLayout {
+                    x: parent.wrapped ? parent.width - self.width : 0px;
+                    y: parent.wrapped ? 0px : (parent.height - self.height) / 2;
+                    width: self.preferred-width;
+                    height: self.preferred-height;
+                    spacing: Theme.control-gap;
+                    lock-button := ContentButton {
+                        width: Theme.control-height;
+                        icon: root.item.protected ? @image-url("lock.svg") : @image-url("lock-open.svg");
+                        icon-color: root.item.protected ? Theme.accent-text : Theme.muted;
+                        enabled: !root.unavailable && (root.item.protected ? root.item.can-unlock : root.item.enabled);
+                        hint: root.item.protected ? (root.item.can-unlock ? "Mindful Unlock" : root.item.protection-status)
+                            : root.item.enabled ? "Lock " + root.item.target : "Enable this allowance before locking it.";
+                        Tooltip { text: @markdown("\{lock-button.hint}"); }
+                        clicked => { root.protection(); }
+                    }
+                    HoldAction {
+                        icon: @image-url("rotate-ccw.svg");
+                        hint: root.edit-locked ? root.locked-hint : "Reset today's usage for " + root.item.target;
+                        enabled: !root.edit-locked;
+                        width: Theme.control-height;
+                        completed => { root.reset(); }
+                    }
+                    HoldAction {
+                        icon: @image-url("trash-2.svg");
+                        hint: root.item.protected ? root.locked-hint : "Delete allowance for " + root.item.target;
+                        enabled: !root.edit-locked;
+                        width: Theme.control-height;
+                        completed => { root.remove(); }
                     }
                 }
-                Caption { text: "Only while focused"; vertical-alignment: center; }
-                Toggle {
-                    checked: root.item.focused;
-                    enabled: !root.edit-locked;
-                    hint: root.edit-locked ? root.locked-hint : "Only while focused for " + root.item.target;
-                    if root.edit-locked: Tooltip { text: @markdown("\{root.locked-hint}"); }
-                    clicked => { root.toggle-focused(); }
+                Rectangle {
+                    visible: !parent.wrapped;
+                    x: actions.width + Theme.card-gap;
+                    width: 1px;
+                    height: Theme.compact-control-height;
+                    background: Theme.border;
+                }
+                preferences := HorizontalLayout {
+                    x: parent.width - self.width;
+                    y: parent.wrapped ? actions.height + Theme.control-gap : (parent.height - self.height) / 2;
+                    width: self.preferred-width;
+                    height: self.preferred-height;
+                    spacing: Theme.card-gap;
+                    VerticalLayout {
+                        spacing: 4px;
+                        Caption { text: "Daily limit"; }
+                        Minutes {
+                            value: root.item.minutes;
+                            label: "Daily limit for " + root.item.target;
+                            maximum: root.item.protected ? root.item.minutes : 1440;
+                            disabled-hint: "This allowance is at the minimum limit.";
+                            enabled: !root.unavailable && (!root.item.protected || root.item.minutes > 1);
+                            committed(value) => { root.set-minutes(value); }
+                        }
+                    }
+                    Caption { text: "Only while focused"; color: Theme.ink; vertical-alignment: center; }
+                    Toggle {
+                        checked: root.item.focused;
+                        enabled: !root.edit-locked;
+                        hint: root.edit-locked ? root.locked-hint : "Only while focused for " + root.item.target;
+                        if root.edit-locked: Tooltip { text: @markdown("\{root.locked-hint}"); }
+                        clicked => { root.toggle-focused(); }
+                    }
                 }
             }
         }
@@ -388,7 +408,7 @@ export component AllowancesPage inherits Rectangle {
                             width: self.preferred-width;
                             height: self.preferred-height;
                             y: parent.wrapped ? 0px : (parent.height - self.height) / 2;
-                            spacing: Theme.control-gap;
+                            spacing: Theme.card-gap;
                             Caption { text: "Daily limit"; vertical-alignment: center; }
                             limit := Minutes {
                                 value: root.minutes;
@@ -396,7 +416,7 @@ export component AllowancesPage inherits Rectangle {
                                 maximum: root.protected-edit-limit > 0 && root.edit-id != "" ? root.protected-edit-limit : 1440;
                                 committed(value) => { root.minutes = value; }
                             }
-                            Caption { text: "Only while focused"; vertical-alignment: center; }
+                            Caption { text: "Only while focused"; color: Theme.ink; vertical-alignment: center; }
                             Toggle {
                                 checked: root.focused;
                                 enabled: root.edit-id == "" || root.protected-edit-limit == 0;

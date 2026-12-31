@@ -48,7 +48,7 @@ export component ApplicationsPage inherits Rectangle {
         Card {
             VerticalLayout {
                 padding: Theme.card-inset;
-                spacing: Theme.control-gap;
+                spacing: Theme.card-gap;
                 HorizontalLayout {
                     spacing: Theme.control-gap;
                     Copy { text: "Add application rule"; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; vertical-alignment: center; horizontal-stretch: 1; }
@@ -76,6 +76,7 @@ export component ApplicationsPage inherits Rectangle {
             color: root.failed || root.rules-error != "" ? Theme.warning : Theme.success;
             wrap: word-wrap;
         }
+        Rectangle { height: Theme.section-gap - 2 * Theme.card-gap; }
         Copy { text: "Blocked applications"; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; }
         HorizontalLayout {
             spacing: Theme.control-gap;
@@ -124,6 +125,7 @@ export component ApplicationsPage inherits Rectangle {
                 }
             }
         }
+        Rectangle { height: Theme.section-gap - 2 * Theme.card-gap; }
         HorizontalLayout {
             spacing: Theme.control-gap;
             Copy { text: "Discovered applications"; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; vertical-alignment: center; }
