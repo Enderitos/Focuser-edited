@@ -158,7 +158,7 @@ component DailyChart inherits VerticalLayout {
         overflow: elide;
     }
     HorizontalLayout {
-        spacing: 8px;
+        spacing: Theme.control-gap;
         height: 206px;
         Rectangle {
             width: 35px;
@@ -374,22 +374,29 @@ export component DashboardPage inherits VerticalLayout {
                     padding: Theme.card-inset;
                     spacing: Theme.control-gap;
                     HorizontalLayout {
-                        spacing: 8px;
+                        spacing: Theme.control-gap;
                         Image { source: @image-url("hourglass.svg"); colorize: Theme.accent-text; width: 17px; height: 17px; }
                         SectionTitle { text: "Focus Session"; }
                         if root.dashboard-focus-running: Copy { text: root.dashboard-focus-phase; color: Theme.accent-text; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        if root.dashboard-focus-available && !root.dashboard-focus-running && root.dashboard-focus-lists.length > 0: Copy { text: "Lock session"; color: Theme.muted; vertical-alignment: center; }
+                        if root.dashboard-focus-available && !root.dashboard-focus-running && root.dashboard-focus-lists.length > 0: Toggle {
+                            checked: root.dashboard-lock-session;
+                            hint: "Lock focus session";
+                            clicked => { root.dashboard-lock-session = !root.dashboard-lock-session; }
+                        }
                     }
                     if !root.dashboard-focus-available: Copy { text: "Focus session status is unavailable."; color: Theme.muted; }
                     if root.dashboard-focus-available && !root.dashboard-focus-running: VerticalLayout {
-                        spacing: 8px;
+                        spacing: Theme.control-gap;
                         if root.dashboard-focus-lists.length == 0: Copy {
                             text: "Create a block list to start a focus session.";
                             color: Theme.muted;
                         }
                         if root.dashboard-focus-lists.length > 0: VerticalLayout {
-                            spacing: 8px;
+                            spacing: Theme.control-gap;
                             HorizontalLayout {
-                                spacing: 8px;
+                                spacing: Theme.control-gap;
                                 BlockListPicker {
                                     horizontal-stretch: 1;
                                     preferred-width: 240px;
@@ -412,7 +419,7 @@ export component DashboardPage inherits VerticalLayout {
                                         root.dashboard-preset-selected(self.current-index);
                                     }
                                 }
-                                ActionButton { label: "Start focus"; primary: true; clicked => { root.dashboard-focus-action(0); } }
+                                ActionButton { label: "Start focus"; horizontal-stretch: 0; primary: true; clicked => { root.dashboard-focus-action(0); } }
                                 Rectangle { horizontal-stretch: 1; }
                             }
                             if !root.dashboard-focus-custom: HorizontalLayout {
@@ -424,20 +431,14 @@ export component DashboardPage inherits VerticalLayout {
                                 Rectangle { horizontal-stretch: 1; }
                             }
                             if root.dashboard-focus-custom: HorizontalLayout {
-                                spacing: 8px;
+                                spacing: Theme.control-gap;
                                 InputMinutes { label: "Focus minutes"; value <=> root.dashboard-work; }
                                 InputMinutes { label: "Short break minutes"; value <=> root.dashboard-short-break; }
                                 InputMinutes { label: "Long break minutes"; value <=> root.dashboard-long-break; }
                                 InputMinutes { label: "Rounds"; value <=> root.dashboard-cycles; }
                             }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                Toggle {
-                                    checked: root.dashboard-lock-session;
-                                    hint: "Lock focus session";
-                                    clicked => { root.dashboard-lock-session = !root.dashboard-lock-session; }
-                                }
-                                Copy { text: "Lock session"; color: Theme.muted; vertical-alignment: center; }
+                            if root.dashboard-lock-session: HorizontalLayout {
+                                spacing: Theme.control-gap;
                                 if root.dashboard-lock-session: LineEdit {
                                     width: 56px;
                                     accessible-label: "Locked rounds";
@@ -498,31 +499,40 @@ export component DashboardPage inherits VerticalLayout {
             }
             VerticalLayout {
                 spacing: Theme.card-gap;
-                SectionTitle { text: "Statistics"; }
-                if root.dashboard-range != 1: Copy {
-                    text: "Last 7 days · " + root.activity-summary;
-                    color: Theme.muted;
-                    wrap: word-wrap;
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    ComboBox {
-                        accessible-label: "Date range";
-                        width: self.label-width;
-                        model: ["Today", "Last 7 days", "Last 30 days", "Last 90 days"];
-                        current-index: root.dashboard-range;
-                        selected => { root.dashboard-range = self.current-index; }
+                Rectangle {
+                    property <bool> wrapped: range-group.preferred-width + clear.preferred-width + Theme.control-gap > self.width;
+                    height: self.wrapped ? range-group.height + Theme.control-gap + clear.height : max(range-group.height, clear.height);
+                    range-group := HorizontalLayout {
+                        width: min(parent.width, self.preferred-width);
+                        height: self.preferred-height;
+                        alignment: start;
+                        spacing: Theme.control-gap;
+                        SectionTitle { text: "Statistics"; vertical-alignment: center; }
+                        ComboBox {
+                            accessible-label: "Date range";
+                            width: self.label-width;
+                            model: ["Today", "Last 7 days", "Last 30 days", "Last 90 days"];
+                            current-index: root.dashboard-range;
+                            selected => { root.dashboard-range = self.current-index; }
+                        }
                     }
-                    Rectangle { horizontal-stretch: 1; }
-                    HoldAction {
+                    clear := HoldAction {
+                        x: parent.width - self.width;
+                        y: parent.wrapped ? range-group.height + Theme.control-gap : 0px;
+                        width: self.preferred-width;
                         label: "Delete history";
                         outlined: true;
                         completed => { root.dashboard-clear(); }
                     }
                 }
+                if root.dashboard-range != 1: Copy {
+                    text: "Last 7 days · " + root.activity-summary;
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
                 if root.dashboard-clear-error != "": Copy { text: root.dashboard-clear-error; color: Theme.error; wrap: word-wrap; }
                 if root.dashboard-stats-error != "": HorizontalLayout {
-                    spacing: 8px;
+                    spacing: Theme.control-gap;
                     Copy { text: root.dashboard-stats-error; color: Theme.error; wrap: word-wrap; vertical-alignment: center; }
                     ActionButton { label: "Retry"; outlined: true; clicked => { root.dashboard-retry(); } }
                 }
@@ -552,7 +562,7 @@ export component DashboardPage inherits VerticalLayout {
                             color: Theme.muted;
                         }
                         if root.dashboard-chart == 1 && root.dashboard-target-count > 0: HorizontalLayout {
-                            spacing: 8px;
+                            spacing: Theme.control-gap;
                             ComboBox {
                                 accessible-label: "Site or app";
                                 width: min(220px, root.width * 0.33);
@@ -622,7 +632,7 @@ export component DashboardPage inherits VerticalLayout {
                             HorizontalLayout {
                                 padding-left: 13px;
                                 padding-right: 13px;
-                                spacing: 8px;
+                                spacing: Theme.control-gap;
                                 Copy { text: row.rank; width: 20px; color: Theme.muted; font-size: Theme.caption-size; vertical-alignment: center; }
                                 Copy { text: row.name; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; font-size: Theme.secondary-size; }
                                 Rectangle {

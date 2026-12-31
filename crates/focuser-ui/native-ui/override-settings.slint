@@ -181,7 +181,7 @@ export component OverrideSettings inherits VerticalLayout {
         wrap: word-wrap;
     }
     if !root.unlocking: VerticalLayout {
-        spacing: 8px;
+        spacing: Theme.control-gap;
         enabled-control := CheckBox {
             text: "Enable Intentional Override";
             checked: root.configured-enabled;
@@ -199,7 +199,7 @@ export component OverrideSettings inherits VerticalLayout {
         }
         HorizontalLayout {
             alignment: end;
-            spacing: 8px;
+            spacing: Theme.control-gap;
             ActionButton { label: "Close"; outlined: true; clicked => { root.close(); } }
             if root.unlockable: ActionButton {
                 label: "Unlock existing settings";

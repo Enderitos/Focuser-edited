@@ -120,165 +120,174 @@ component ListCard inherits Card {
     callback override-settings();
     callback override-toggle();
     callback rules(int, int);
-    min-height: 104px;
+    out property <length> override-row-offset: options.y;
     VerticalLayout {
-        padding: 8px;
-        spacing: 1px;
+        padding: 16px;
+        spacing: Theme.card-gap;
         HorizontalLayout {
-        spacing: 8px;
-        VerticalLayout {
-            horizontal-stretch: 1;
-            if !root.editing: HorizontalLayout {
-                spacing: 12px;
-                title-button := ActionButton {
-                    label: root.item.title;
-                    hint: "Edit name of " + root.item.title;
-                    enabled: !root.item.restricted;
-                    label-weight: Theme.heading-weight;
-                    control-height: Theme.compact-control-height;
-                    min-width: 60px;
-                    max-width: min(240px, root.width * 0.34);
-                    clicked => { root.start-rename(); }
+            spacing: Theme.control-gap;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                if !root.editing: HorizontalLayout {
+                    spacing: Theme.card-gap;
+                    title-button := ActionButton {
+                        label: root.item.title;
+                        hint: "Edit name of " + root.item.title;
+                        enabled: !root.item.restricted;
+                        label-weight: Theme.heading-weight;
+                        control-height: Theme.compact-control-height;
+                        min-width: 60px;
+                        max-width: min(240px, root.width * 0.34);
+                        clicked => { root.start-rename(); }
+                    }
+                    Copy {
+                        text: root.item.active ? "Active" : "Inactive";
+                        color: root.item.active ? Theme.success : Theme.muted;
+                        font-size: Theme.secondary-size;
+                        vertical-alignment: center;
+                    }
+                    if root.item.protection != "": Copy {
+                        text: root.item.protection;
+                        color: root.item.restricted ? Theme.warning : Theme.muted;
+                        font-size: Theme.secondary-size;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
                 }
-                Copy {
-                    text: root.item.active ? "Active" : "Inactive";
-                    color: root.item.active ? Theme.success : Theme.muted;
-                    font-size: Theme.secondary-size;
-                    vertical-alignment: center;
-                }
-                if root.item.protection != "" && root.width >= 575px: Copy {
-                    text: root.item.protection;
-                    color: root.item.restricted ? Theme.warning : Theme.muted;
-                    font-size: Theme.secondary-size;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                    min-width: 0px;
-                }
-                Rectangle { horizontal-stretch: 1; }
-            }
-            if root.editing: HorizontalLayout {
-                spacing: 6px;
-                name-input := LineEdit {
-                    text <=> root.draft;
-                    accessible-label: "Block list name";
-                    horizontal-stretch: 1;
-                    init => { self.focus(); }
-                    accepted => { root.save-rename(root.draft); }
-                    key-pressed(event) => {
-                        if event.text == Key.Escape { root.cancel-rename(); return accept; }
-                        return reject;
+                if root.editing: HorizontalLayout {
+                    spacing: 6px;
+                    name-input := LineEdit {
+                        text <=> root.draft;
+                        accessible-label: "Block list name";
+                        horizontal-stretch: 1;
+                        init => { self.focus(); }
+                        accepted => { root.save-rename(root.draft); }
+                        key-pressed(event) => {
+                            if event.text == Key.Escape { root.cancel-rename(); return accept; }
+                            return reject;
+                        }
+                    }
+                    ActionButton {
+                        label: "Save";
+                        enabled: root.draft != "";
+                        control-height: Theme.compact-control-height;
+                        clicked => { root.save-rename(root.draft); }
+                    }
+                    ActionButton {
+                        label: "Cancel";
+                        outlined: true;
+                        control-height: Theme.compact-control-height;
+                        clicked => { root.cancel-rename(); }
                     }
                 }
-                ActionButton {
-                    label: "Save";
-                    enabled: root.draft != "";
-                    control-height: Theme.compact-control-height;
-                    clicked => { root.save-rename(root.draft); }
-                }
-                ActionButton {
-                    label: "Cancel";
-                    outlined: true;
-                    control-height: Theme.compact-control-height;
-                    clicked => { root.cancel-rename(); }
+                if root.editing && root.rename-notice != "": Copy {
+                    text: root.rename-notice;
+                    color: Theme.warning;
+                    wrap: word-wrap;
                 }
             }
-            if root.editing && root.rename-notice != "": Copy {
-                text: root.rename-notice;
-                color: Theme.warning;
-                wrap: word-wrap;
+            if !root.editing: ListIconButton {
+                icon: root.item.protected ? @image-url("lock.svg") : @image-url("lock-open.svg");
+                icon-color: root.item.protected ? Theme.accent-text : Theme.muted;
+                hint: root.item.lock-action + " · " + root.item.title;
+                enabled: root.item.temporary || root.item.can-change-lock;
+                clicked => { root.protection(); }
+            }
+            if !root.editing: HoldAction {
+                icon: @image-url("trash-2.svg");
+                hint: "Delete " + root.item.title;
+                enabled: root.item.can-delete;
+                width: Theme.control-height;
+                completed => { root.remove(); }
+            }
+            if !root.editing: VerticalLayout {
+                alignment: center;
+                Toggle {
+                    checked: root.item.enabled;
+                    hint: root.item.temporary && self.checked
+                        ? root.item.title + " stays enabled during temporary editing"
+                        : (self.checked ? "Disable " : "Enable ") + root.item.title;
+                    enabled: root.item.can-toggle;
+                    clicked => { root.toggle(); }
+                }
             }
         }
-        if !root.editing: VerticalLayout {
-            alignment: center;
-            Toggle {
-                checked: root.item.enabled;
-                hint: root.item.temporary && self.checked
-                    ? root.item.title + " stays enabled during temporary editing"
-                    : (self.checked ? "Disable " : "Enable ") + root.item.title;
-                enabled: root.item.can-toggle;
-                clicked => { root.toggle(); }
+        bottom := Rectangle {
+            property <bool> wrapped: shortcuts.preferred-width + options.preferred-width + Theme.control-gap > self.width;
+            height: self.wrapped ? shortcuts.height + Theme.control-gap + options.height : max(shortcuts.height, options.height);
+            shortcuts := HorizontalLayout {
+                spacing: 6px;
+                ActionButton {
+                    icon: @image-url("globe.svg");
+                    label: root.item.sites + " sites";
+                    hint: "Website rules for " + root.item.title;
+                    control-height: Theme.compact-control-height;
+                    clicked => { root.rules(0, 0); }
+                }
+                ActionButton {
+                    icon: @image-url("app-window.svg");
+                    label: root.item.apps + " apps";
+                    hint: "Application rules for " + root.item.title;
+                    control-height: Theme.compact-control-height;
+                    clicked => { root.rules(5, 0); }
+                }
+                ActionButton {
+                    icon: @image-url("shield-check.svg");
+                    label: root.item.exceptions + " exceptions";
+                    hint: "Website exceptions for " + root.item.title;
+                    control-height: Theme.compact-control-height;
+                    clicked => { root.rules(0, 1); }
+                }
+                width: min(parent.width, self.preferred-width);
+                height: self.preferred-height;
+                alignment: start;
             }
-        }
-        if !root.editing: ListIconButton {
-            icon: root.item.protected ? @image-url("lock.svg") : @image-url("lock-open.svg");
-            icon-color: root.item.protected ? Theme.accent-text : Theme.muted;
-            hint: root.item.lock-action + " · " + root.item.title;
-            enabled: root.item.temporary || root.item.can-change-lock;
-            clicked => { root.protection(); }
-        }
-        if !root.editing: HoldAction {
-            icon: @image-url("trash-2.svg");
-            hint: "Delete " + root.item.title;
-            enabled: root.item.can-delete;
-            width: Theme.control-height;
-            completed => { root.remove(); }
+            options := HorizontalLayout {
+                width: self.preferred-width;
+                height: self.preferred-height;
+                x: parent.width - self.width;
+                y: parent.wrapped ? shortcuts.height + Theme.control-gap : 0px;
+                spacing: Theme.control-gap;
+                Copy {
+                    text: "Intentional Override";
+                    vertical-alignment: center;
+                    font-size: Theme.secondary-size;
+                    color: Theme.muted;
+                }
+                Toggle {
+                    compact: true;
+                    checked: root.item.override_enabled;
+                    enabled: !root.item.override_locked;
+                    hint: "Intentional Override";
+                    Tooltip {
+                        text: root.item.override_locked
+                            ? (root.item.legacy_override ? @markdown("Unlock the existing override settings lock to edit.") : @markdown("Unlock the block list to change Intentional Override."))
+                            : @markdown("Turn Intentional Override on or off.");
+                    }
+                    clicked => {
+                        if root.item.override_configured { root.override-toggle(); }
+                        else { root.override-settings(); }
+                    }
+                }
+                ListIconButton {
+                    icon: @image-url("settings.svg");
+                    hint: root.item.override_locked ? "Override settings · Locked" : "Override settings";
+                    clicked => { root.override-settings(); }
+                }
+            }
         }
     }
-        HorizontalLayout {
-            spacing: 6px;
-            ActionButton {
-                icon: @image-url("globe.svg");
-                label: root.item.sites + " sites";
-                hint: "Website rules for " + root.item.title;
-                control-height: Theme.compact-control-height;
-                clicked => { root.rules(0, 0); }
-            }
-            ActionButton {
-                icon: @image-url("app-window.svg");
-                label: root.item.apps + " apps";
-                hint: "Application rules for " + root.item.title;
-                control-height: Theme.compact-control-height;
-                clicked => { root.rules(5, 0); }
-            }
-            ActionButton {
-                icon: @image-url("shield-check.svg");
-                label: root.item.exceptions + " exceptions";
-                hint: "Website exceptions for " + root.item.title;
-                control-height: Theme.compact-control-height;
-                clicked => { root.rules(0, 1); }
-            }
-            Copy {
-                text: root.item.temporary && root.item.enabled ? "Stays enabled during temporary editing"
-                    : root.width < 575px ? root.item.protection : "";
-                color: Theme.muted;
-                font-size: Theme.secondary-size;
-                vertical-alignment: center;
-                overflow: elide;
-                horizontal-stretch: 1;
-            }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            Toggle {
-                checked: root.item.override_enabled;
-                enabled: !root.item.override_locked;
-                hint: "Intentional Override";
-                Tooltip {
-                    text: root.item.override_locked
-                        ? (root.item.legacy_override ? @markdown("Unlock the existing override settings lock to edit.") : @markdown("Unlock the block list to change Intentional Override."))
-                        : @markdown("Turn Intentional Override on or off.");
-                }
-                clicked => {
-                    if root.item.override_configured { root.override-toggle(); }
-                    else { root.override-settings(); }
-                }
-            }
-            Copy {
-                text: root.item.override_enabled ? "Intentional Override · On" : "Intentional Override · Off";
-                vertical-alignment: center;
-                font-size: Theme.secondary-size;
-                color: Theme.muted;
-            }
-            Rectangle { horizontal-stretch: 1; }
-            ActionButton {
-                label: "Override settings";
-                control-height: Theme.compact-control-height;
-                hint: root.item.override_locked ? "Override settings · Locked" : "Override settings";
-                outlined: true;
-                clicked => { root.override-settings(); }
-            }
-        }
+}
+
+// Exercise the actual card layout at widths above and below its wrap threshold.
+export component ListCardLayoutTestWindow inherits Window {
+    out property <length> override-row-offset: card.override-row-offset;
+    card := ListCard {
+        width: parent.width;
+        item: { title: "Work", sites: 25, apps: 12, exceptions: 3 };
     }
 }
 
@@ -731,7 +740,7 @@ export component WebsitesWindow inherits Window {
             padding-left: Theme.page-inset;
             padding-right: Theme.page-inset;
             padding-bottom: 3px;
-            spacing: 8px;
+            spacing: Theme.control-gap;
             alignment: center;
             BlockListPicker {
                 width: min(max(240px, self.label-width), Theme.viewport-width * 0.5);
@@ -909,7 +918,7 @@ export component WebsitesWindow inherits Window {
                     spacing: Theme.card-gap;
                     HorizontalLayout {
                         height: Theme.control-height;
-                        spacing: 8px;
+                        spacing: Theme.control-gap;
                         SegmentedTabs {
                             horizontal-stretch: 0;
                             labels: ["Blocked", "Exceptions", "Bulk import"];
@@ -935,18 +944,18 @@ export component WebsitesWindow inherits Window {
                     }
                     if root.selected >= 0 && root.tab < 2: VerticalLayout {
                         vertical-stretch: 1;
-                        spacing: 8px;
+                        spacing: Theme.control-gap;
                         Card {
                             VerticalLayout {
                                 padding: Theme.card-inset;
-                                spacing: 8px;
+                                spacing: Theme.control-gap;
                                 Copy {
                                     text: root.tab == 0 ? "Add website rule" : "Add exception";
                                     font-size: Theme.section-title-size;
                                     font-weight: Theme.heading-weight;
                                 }
                                 HorizontalLayout {
-                                    spacing: 8px;
+                                    spacing: Theme.control-gap;
                                     ComboBox {
                                         width: 152px;
                                         model: root.tab == 0 ? root.website-kinds : root.exception-kinds;
@@ -974,7 +983,7 @@ export component WebsitesWindow inherits Window {
                                     }
                                 }
                                 if root.tab == 0: HorizontalLayout {
-                                    spacing: 8px;
+                                    spacing: Theme.control-gap;
                                     Copy { text: "Starter list"; vertical-alignment: center; }
                                     ComboBox {
                                         width: 200px;
@@ -998,7 +1007,7 @@ export component WebsitesWindow inherits Window {
                                 padding: Theme.card-inset;
                                 spacing: 6px;
                                 HorizontalLayout {
-                                    spacing: 8px;
+                                    spacing: Theme.control-gap;
                                     if root.tab == 1: Image {
                                         source: @image-url("shield-check.svg");
                                         colorize: Theme.success;
@@ -1017,7 +1026,7 @@ export component WebsitesWindow inherits Window {
                                     }
                                 }
                                 HorizontalLayout {
-                                    spacing: 8px;
+                                    spacing: Theme.control-gap;
                                     LineEdit {
                                         min-width: 160px;
                                         preferred-width: 280px;
@@ -1061,10 +1070,10 @@ export component WebsitesWindow inherits Window {
                         vertical-stretch: 1;
                         VerticalLayout {
                             padding: 12px;
-                            spacing: 8px;
+                            spacing: Theme.control-gap;
                             Copy { text: "Paste one rule per line. Lines starting with # are ignored."; wrap: word-wrap; }
                             HorizontalLayout {
-                                spacing: 8px;
+                                spacing: Theme.control-gap;
                                 ComboBox {
                                     width: 152px;
                                     model: root.import-kinds;
@@ -1099,12 +1108,13 @@ export component WebsitesWindow inherits Window {
                         }
                         AccentButton {
                             label: "Create block list";
+                            horizontal-stretch: 0;
                             clicked => { root.create-block-list(); }
                         }
                     }
                     VerticalLayout {
                         vertical-stretch: 1;
-                        spacing: 8px;
+                        spacing: Theme.control-gap;
                         if root.warning != "": Copy { text: root.warning; color: Theme.warning; wrap: word-wrap; }
                         if root.block-lists.length == 0: EmptyState {
                             heading: "No block lists yet";
@@ -1117,7 +1127,7 @@ export component WebsitesWindow inherits Window {
                         if root.block-lists.length > 0: ListView {
                             vertical-stretch: 1;
                             for entry in root.sorted-block-lists: VerticalLayout {
-                                padding-bottom: 8px;
+                                padding-bottom: 16px;
                                 list-card := ListCard {
                                     motion-id: entry.id;
                                     item: entry;
@@ -1205,7 +1215,7 @@ export component WebsitesWindow inherits Window {
         if root.protection-dialog != 0: VerticalLayout {
             spacing: 10px;
             HorizontalLayout {
-                spacing: 8px;
+                spacing: Theme.control-gap;
                 VerticalLayout {
                     alignment: center;
                     Image {
@@ -1250,17 +1260,17 @@ export component WebsitesWindow inherits Window {
             }
         }
         if root.confirmation != "": VerticalLayout {
-            spacing: 12px;
+            spacing: Theme.card-gap;
             Copy { text: root.confirmation; wrap: word-wrap; accessible-live-region: polite; font-size: 18px; }
             HorizontalLayout {
                 alignment: end;
-                spacing: 8px;
+                spacing: Theme.control-gap;
                 ActionButton { label: "Cancel"; outlined: true; clicked => { root.cancel-pending(); } }
                 ActionButton { label: "Confirm"; primary: true; clicked => { root.confirm-pending(); } }
             }
         }
         if root.name-open: VerticalLayout {
-            spacing: 12px;
+            spacing: Theme.card-gap;
             Copy { text: "Create block list"; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; }
             LineEdit {
                 text <=> root.list-name;
@@ -1271,7 +1281,7 @@ export component WebsitesWindow inherits Window {
             if root.name-notice != "": Copy { text: root.name-notice; color: Theme.warning; wrap: word-wrap; }
             HorizontalLayout {
                 alignment: end;
-                spacing: 8px;
+                spacing: Theme.control-gap;
                 ActionButton { label: "Cancel"; outlined: true; clicked => { root.cancel-pending(); } }
                 ActionButton {
                     label: "Save"; primary: true; enabled: root.list-name != "";
@@ -1360,7 +1370,7 @@ export component OverrideDialog inherits Window {
             vertical-stretch: 1;
             VerticalLayout {
                 padding: 16px;
-                spacing: 12px;
+                spacing: Theme.card-gap;
                 if stage == OverrideStage.site: Copy {
                     text: "Choose a recent blocked website or enter its full address.";
                     wrap: word-wrap;

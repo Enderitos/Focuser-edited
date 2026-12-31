@@ -717,3 +717,18 @@ fn dropdown_window_shutdown_cancels_pending_submenu_grace() {
     tick(600);
     assert!(slint::platform::duration_until_next_timer_update().is_none());
 }
+
+#[test]
+fn block_list_shortcuts_and_override_share_the_row_when_space_allows() {
+    let (surface, tick) = setup();
+    let view = super::ListCardLayoutTestWindow::new().unwrap();
+    view.show().unwrap();
+
+    surface.set_size(PhysicalSize::new(800, 320));
+    tick(0);
+    assert_eq!(view.get_override_row_offset(), 0.0);
+
+    surface.set_size(PhysicalSize::new(430, 320));
+    tick(1);
+    assert!(view.get_override_row_offset() > 0.0);
+}

@@ -940,6 +940,7 @@ export component ActionButton inherits Rectangle {
 
 export component Toggle inherits ActionButton {
     in property <bool> checked;
+    in property <bool> compact;
     private property <float> animated-thumb: checked ? 1 : 0;
     out property <float> thumb-position: Theme.toggle-duration == 0ms ? (checked ? 1 : 0) : animated-thumb;
     animate animated-thumb { duration: Theme.toggle-duration; easing: ease-in-out; }
@@ -951,8 +952,8 @@ export component Toggle inherits ActionButton {
     accessible-checkable: true;
     accessible-checked: checked;
     Rectangle {
-        width: 38px;
-        height: 24px;
+        width: root.compact ? 32px : 38px;
+        height: root.compact ? 20px : 24px;
         border-radius: 12px;
         background: !root.enabled ? (root.checked ? Theme.accent-surface : #282c35)
             : root.checked ? Theme.accent : root.hovered ? #3a4250 : #2e3440;
@@ -962,7 +963,7 @@ export component Toggle inherits ActionButton {
             private property <float> stretch: 4 * root.thumb-position * (1 - root.thumb-position);
             width: Theme.icon-size + 4px * stretch;
             height: Theme.icon-size - 2px * stretch;
-            x: 3.5px + 14px * root.thumb-position - 2px * stretch;
+            x: 3.5px + (root.compact ? 9px : 14px) * root.thumb-position - 2px * stretch;
             y: (parent.height - self.height) / 2;
             border-radius: self.height / 2;
             background: !root.enabled ? Theme.disabled-ink

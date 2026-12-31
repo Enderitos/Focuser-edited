@@ -35,12 +35,12 @@ component Caption inherits Copy {
 
 component Section inherits VerticalLayout {
     in property <string> heading;
-    spacing: 8px;
+    spacing: Theme.control-gap;
     Copy { text: root.heading; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; }
     Card {
         VerticalLayout {
-            padding: 14px;
-            spacing: 12px;
+            padding: Theme.card-inset;
+            spacing: Theme.card-gap;
             @children
         }
     }
@@ -157,7 +157,7 @@ export component SettingsPage inherits VerticalLayout {
                 accessible-live-region: polite;
             }
             HorizontalLayout {
-                spacing: 8px;
+                spacing: Theme.control-gap;
                 ActionButton { label: "Cancel"; outlined: true; clicked => { root.pending = ""; } }
                 if root.pending == "import": ActionButton {
                     label: "Choose file…";
@@ -183,7 +183,7 @@ export component SettingsPage inherits VerticalLayout {
             x: (scroll.visible-width - self.width) / 2;
             height: self.preferred-height;
             padding-right: 12px;
-            spacing: 15px;
+            spacing: Theme.section-gap;
             Section {
                 heading: "Startup";
                 SettingToggle {

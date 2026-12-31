@@ -41,7 +41,7 @@ component AllowanceWarning inherits Card {
     in property <string> description;
     border-color: #685122;
     VerticalLayout {
-        padding: 14px;
+        padding: Theme.card-inset;
         spacing: 5px;
         Copy { text: root.title; color: Theme.warning; font-weight: Theme.heading-weight; wrap: word-wrap; }
         Caption { text: root.description; wrap: word-wrap; }
@@ -252,7 +252,7 @@ component DailyCard inherits Card {
             }
         }
         HorizontalLayout {
-            spacing: 8px;
+            spacing: Theme.control-gap;
             Caption { text: root.item.usage; }
             Rectangle { horizontal-stretch: 1; }
             if root.item.protected: Caption { text: root.item.protection-status; color: Theme.accent-text; }
@@ -329,9 +329,9 @@ export component AllowancesPage inherits Rectangle {
             Card {
                 VerticalLayout {
                     padding: Theme.card-inset;
-                    spacing: 8px;
+                    spacing: Theme.control-gap;
                     HorizontalLayout {
-                        spacing: 8px;
+                        spacing: Theme.control-gap;
                         alignment: start;
                         VerticalLayout {
                             spacing: 5px;
@@ -419,7 +419,7 @@ export component AllowancesPage inherits Rectangle {
             if root.rows.length == 0 && root.load-error == "": Card {
                 VerticalLayout {
                     padding: 24px;
-                    spacing: 8px;
+                    spacing: Theme.control-gap;
                     Image { source: @image-url("hourglass.svg"); colorize: Theme.muted; width: 24px; height: 24px; }
                     Copy { text: "No matching daily allowances"; font-weight: Theme.heading-weight; horizontal-alignment: center; }
                     Caption {
@@ -430,7 +430,7 @@ export component AllowancesPage inherits Rectangle {
                 }
             }
             VerticalLayout {
-                spacing: 8px;
+                spacing: Theme.control-gap;
                 alignment: start;
                 for row in root.rows: daily-card := DailyCard {
                     motion-id: row.id;
@@ -463,7 +463,7 @@ export component AllowancesPage inherits Rectangle {
                     padding: 10px;
                     spacing: 6px;
                     HorizontalLayout {
-                        spacing: 8px;
+                        spacing: Theme.control-gap;
                         if row.locked: Image {
                             width: Theme.icon-size; height: Theme.icon-size; colorize: Theme.accent-text;
                             source: @image-url("lock.svg");
