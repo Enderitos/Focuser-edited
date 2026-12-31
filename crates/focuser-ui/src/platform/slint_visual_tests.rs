@@ -1,8 +1,8 @@
-use super::{HoldActionTestWindow, Theme, VisualTestWindow};
+use super::{HoldActionTestWindow, Theme, VisualTestWindow, offscreen_loop::Proxy};
 use slint::{
     ComponentHandle, LogicalPosition, PhysicalSize, PlatformError, Rgb8Pixel,
     platform::{
-        Platform, PointerEventButton, WindowAdapter, WindowEvent,
+        EventLoopProxy, Platform, PointerEventButton, WindowAdapter, WindowEvent,
         software_renderer::MinimalSoftwareWindow, update_timers_and_animations,
     },
 };
@@ -11,9 +11,16 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 struct Clock {
     now: Rc<Cell<Duration>>,
     surface: Rc<MinimalSoftwareWindow>,
+    proxy: Option<Proxy>,
 }
 
 impl Platform for Clock {
+    fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
+        self.proxy
+            .clone()
+            .map(|proxy| Box::new(proxy) as Box<dyn EventLoopProxy>)
+    }
+
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         Ok(self.surface.clone())
     }
@@ -24,11 +31,16 @@ impl Platform for Clock {
 }
 
 pub(super) fn setup() -> (Rc<MinimalSoftwareWindow>, impl Fn(u64)) {
+    setup_with_proxy(None)
+}
+
+pub(super) fn setup_with_proxy(proxy: Option<Proxy>) -> (Rc<MinimalSoftwareWindow>, impl Fn(u64)) {
     let now = Rc::new(Cell::new(Duration::ZERO));
     let surface = MinimalSoftwareWindow::new(Default::default());
     slint::platform::set_platform(Box::new(Clock {
         now: now.clone(),
         surface: surface.clone(),
+        proxy,
     }))
     .unwrap();
     (surface, move |ms| {

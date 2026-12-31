@@ -40,6 +40,27 @@ jobs:
           $cargoArgs = @('--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'focuser-ui', '--no-default-features', '--features', 'native-slint', '--bin', 'focuser-ui')
           cargo test @cargoArgs platform::tray:: -- --skip native_tray_dispatches_shell_and_http_events --test-threads=1 --show-output
           cargo test @cargoArgs -- platform::tray::tests::native_tray_dispatches_shell_and_http_events --exact
+      - name: Repeat the Allowances preview regression
+        if: ${{ !cancelled() && steps.defender.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ErrorActionPreference = 'Stop'
+          $cargoArgs = @('--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'focuser-ui', '--no-default-features', '--features', 'native-slint', '--bin', 'focuser-ui')
+          $allowancesPreview = 'platform::slint_websites::pages::tests::unified_allowances_filter_edit_and_capture_candidate_pages'
+          $failures = @()
+          foreach ($attempt in 1..3) {
+            $env:FOCUSER_DASHBOARD_PREVIEW = "$env:RUNNER_TEMP/focuser-dashboard-preview/allowances-repeat-$attempt"
+            try {
+              cargo test @cargoArgs -- $allowancesPreview --exact
+            } catch {
+              $failures += $attempt
+              Write-Warning "Allowances preview attempt ${attempt} failed: $_"
+            }
+          }
+          if ($failures.Count -gt 0) {
+            throw "Allowances preview failed on attempts $($failures -join ', ')"
+          }
       - name: Test Dashboard and Slint lifecycle
         id: dashboard
         if: ${{ !cancelled() && steps.defender.outcome == 'success' }}

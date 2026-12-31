@@ -47,6 +47,10 @@ mod slint_visual_tests;
 #[path = "slint_override.rs"]
 mod website_override;
 
+#[cfg(test)]
+#[path = "slint_offscreen_loop.rs"]
+mod offscreen_loop;
+
 slint::include_modules!();
 
 thread_local! {
@@ -657,36 +661,17 @@ mod tests {
     use std::rc::Rc;
     use std::sync::mpsc;
 
-    enum Event {
-        Run(Box<dyn FnOnce() + Send>),
-        Quit,
-    }
-
-    #[derive(Clone)]
-    struct Offscreen(mpsc::Sender<Event>);
-
-    impl EventLoopProxy for Offscreen {
-        fn invoke_from_event_loop(
-            &self,
-            callback: Box<dyn FnOnce() + Send>,
-        ) -> Result<(), slint::EventLoopError> {
-            self.0.send(Event::Run(callback)).unwrap();
-            Ok(())
-        }
-
-        fn quit_event_loop(&self) -> Result<(), slint::EventLoopError> {
-            self.0.send(Event::Quit).unwrap();
-            Ok(())
-        }
-    }
+    use super::offscreen_loop::{Event, Proxy, in_isolated_process};
 
     thread_local! {
         static TEST_CLIPBOARD: RefCell<Option<String>> = const { RefCell::new(None) };
     }
 
+    struct Offscreen(Proxy);
+
     impl Platform for Offscreen {
         fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
-            Some(Box::new(self.clone()))
+            Some(Box::new(self.0.clone()))
         }
 
         fn run_event_loop(&self) -> Result<(), slint::PlatformError> {
@@ -709,8 +694,6 @@ mod tests {
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
             Ok(MinimalSoftwareWindow::new(Default::default()))
         }
-        // This fixture dispatches events directly and does not claim Slint's
-        // process-wide event-loop proxy used by the close/reopen test.
     }
 
     slint::slint! {
@@ -786,8 +769,14 @@ mod tests {
 
     #[test]
     fn open_focuser_routes_using_fresh_eligible_reports() {
+        if !in_isolated_process(concat!(
+            module_path!(),
+            "::open_focuser_routes_using_fresh_eligible_reports"
+        )) {
+            return;
+        }
         let (events, loop_events) = mpsc::channel();
-        slint::platform::set_platform(Box::new(Offscreen(events))).unwrap();
+        slint::platform::set_platform(Box::new(Offscreen(Proxy(events)))).unwrap();
         // Match the child broker: hiding the last window must not quit Slint
         // before deferred cleanup can process a queued reopen.
         slint::run_event_loop_until_quit().unwrap();
@@ -966,5 +955,18 @@ mod tests {
         release();
         assert!(last_weak.upgrade().is_none());
         assert!(matches!(loop_events.try_recv().unwrap(), Event::Quit));
+        assert!(
+            loop_events.try_recv().is_err(),
+            "cleanup left no queued work"
+        );
+        drop(loop_events);
+        assert!(matches!(
+            slint::invoke_from_event_loop(|| panic!("a disconnected loop must not run callbacks")),
+            Err(slint::EventLoopError::EventLoopTerminated)
+        ));
+        assert!(matches!(
+            slint::quit_event_loop(),
+            Err(slint::EventLoopError::EventLoopTerminated)
+        ));
     }
 }

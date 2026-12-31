@@ -1779,7 +1779,8 @@ mod tests {
     fn unified_allowances_filter_edit_and_capture_candidate_pages() {
         use super::super::{
             Theme,
-            slint_visual_tests::{draw, save_frame, setup},
+            offscreen_loop::{Event, Proxy, in_isolated_process},
+            slint_visual_tests::{draw, save_frame, setup_with_proxy},
         };
         use focuser_common::{
             allowance::{Allowance, AllowanceMatch},
@@ -1790,7 +1791,25 @@ mod tests {
             platform::{PointerEventButton, WindowEvent},
         };
 
-        let (surface, tick) = setup();
+        if !in_isolated_process(concat!(
+            module_path!(),
+            "::unified_allowances_filter_edit_and_capture_candidate_pages"
+        )) {
+            return;
+        }
+        let (events, loop_events) = std::sync::mpsc::channel();
+        let (surface, tick) = setup_with_proxy(Some(Proxy(events)));
+        let drain_callbacks = || {
+            let mut dispatched = 0;
+            while let Ok(event) = loop_events.try_recv() {
+                let Event::Run(callback) = event else {
+                    panic!("unexpected quit while capturing the candidate pages");
+                };
+                callback();
+                dispatched += 1;
+            }
+            dispatched
+        };
         let db = Database::open_in_memory().unwrap();
         let mut list = BlockList::new("Weekday focus and personal projects");
         list.applications.push(AppRule::path(
@@ -1887,6 +1906,7 @@ mod tests {
                 .iter()
                 .any(|row| !row.app && row.protected && row.spent)
         );
+        let mut application_callbacks = 0;
         let mut at = 0;
         for (width, height) in [(1200, 850), (760, 700)] {
             surface.set_size(PhysicalSize::new(width as u32, height as u32));
@@ -1909,6 +1929,10 @@ mod tests {
                 at += 100;
                 tick(at);
                 let first = draw(&surface, width, height);
+                let dispatched = drain_callbacks();
+                if page == navigation::APPLICATIONS {
+                    application_callbacks += dispatched;
+                }
                 if page == navigation::DASHBOARD {
                     view.invoke_dashboard_frame_presented();
                 }
@@ -1943,7 +1967,9 @@ mod tests {
                     height,
                     frame.clone(),
                 );
+                let dispatched = drain_callbacks();
                 if page == navigation::APPLICATIONS {
+                    application_callbacks += dispatched;
                     assert_ne!(
                         first, frame,
                         "the rule type selector responds to pointer input"
@@ -2019,6 +2045,11 @@ mod tests {
                 }
             }
         }
+        assert!(
+            application_callbacks > 0,
+            "Applications must dispatch queued icon requests"
+        );
+        drain_callbacks();
     }
 
     #[test]
