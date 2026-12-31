@@ -509,7 +509,7 @@ unsafe fn message_loop(
                 TRAY_ACTION if message.hwnd == window => match message.wParam.0 {
                     OPEN => SHOW_WEBSITES_REQUESTED.store(true, Ordering::Relaxed),
                     TRAY_MENU => {
-                        let Some(_open) = OpenPopup::begin(window) else {
+                        let Some(open) = OpenPopup::begin(window) else {
                             continue;
                         };
                         let (grants, now_ms) = menu_grants(state);
