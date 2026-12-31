@@ -178,7 +178,7 @@ export component OverrideSettings inherits Rectangle {
     private property <string> draft-answer: root.initial-answer;
     private property <bool> draft-enabled: root.configured-enabled;
 
-    height: root.available-height;
+    height: min(root.available-height, body.preferred-height + footer.height + (root.unlocking ? 0px : Theme.card-gap));
     scroll := ScrollView {
         x: 0px;
         y: 0px;

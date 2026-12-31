@@ -1,8 +1,8 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Card, Copy, ContentButton, HoldAction, EmptyState, Toggle, SegmentedTabs, ComboBox, BlockListPicker, LineEdit, MetricValue, AnimatedFill, CountdownText } from "theme.slint";
+import { StatusIndicator, StatusTone, Theme, Card, Copy, ContentButton, HoldAction, EmptyState, Toggle, SegmentedTabs, ComboBox, BlockListPicker, LineEdit, MetricValue, AnimatedFill, CountdownText } from "theme.slint";
 
 export struct DashboardStat { label: string, value: string, hint: string }
-export struct DashboardRank { rank: string, name: string, attempts: string, time: string, share: float }
+export struct DashboardRank { rank: string, name: string, attempts: string, application: bool, share: float }
 export struct ChartDay { label: string, height: float, detail: string }
 export struct ChartLine { label: string, tint: color, commands: string, area: string }
 
@@ -357,17 +357,10 @@ export component DashboardPage inherits VerticalLayout {
                 HorizontalLayout {
                     padding: Theme.card-inset;
                     spacing: 10px;
-                    Image {
-                        source: @image-url("hourglass.svg");
-                        colorize: Theme.accent-text;
-                        width: 18px;
-                        height: 18px;
-                        y: (parent.height - self.height) / 2;
-                    }
                     VerticalLayout {
                         horizontal-stretch: 1;
                         spacing: 2px;
-                        Copy { text: "Intentional Override active"; font-size: 13px; font-weight: Theme.heading-weight; }
+                        StatusIndicator { label: "Intentional Override active"; tone: StatusTone.warning; icon: @image-url("hourglass.svg"); }
                         Copy { text: root.dashboard-override-host; color: Theme.muted; font-size: Theme.secondary-size; overflow: elide; }
                     }
                     Copy {
@@ -638,19 +631,42 @@ export component DashboardPage inherits VerticalLayout {
                                 heading: "No blocked activity";
                                 description: "Blocked attempts will appear here as they are recorded.";
                             }
-                            for row in root.dashboard-ranked: HorizontalLayout {
-                                height: 27px;
-                                spacing: Theme.control-gap;
-                                Copy { text: row.rank; width: 20px; color: Theme.muted; vertical-alignment: center; }
-                                Copy {
-                                    text: row.name;
-                                    horizontal-stretch: 1;
-                                    overflow: elide;
-                                    vertical-alignment: center;
-                                    if self.preferred-width > self.width: Tooltip { text: @markdown("\{row.name}"); }
+                            if root.dashboard-ranked.length > 0: Copy {
+                                text: "Attempts";
+                                font-size: Theme.caption-size;
+                                color: Theme.muted;
+                                horizontal-alignment: right;
+                            }
+                            for row in root.dashboard-ranked: VerticalLayout {
+                                spacing: 2px;
+                                HorizontalLayout {
+                                    height: 24px;
+                                    spacing: Theme.control-gap;
+                                    Copy { text: row.rank; width: 20px; color: Theme.muted; vertical-alignment: center; }
+                                    Image {
+                                        source: row.application ? @image-url("app-window.svg") : @image-url("globe.svg");
+                                        width: Theme.icon-size; height: Theme.icon-size;
+                                        colorize: Theme.muted;
+                                    }
+                                    Copy {
+                                        text: row.name;
+                                        horizontal-stretch: 1;
+                                        overflow: elide;
+                                        vertical-alignment: center;
+                                        if self.preferred-width > self.width: Tooltip { text: @markdown("\{row.name}"); }
+                                    }
+                                    Copy { text: row.attempts; width: 64px; horizontal-alignment: right; vertical-alignment: center; }
                                 }
-                                Copy { text: row.attempts; vertical-alignment: center; }
-                                Copy { text: row.time; color: Theme.muted; vertical-alignment: center; }
+                                Rectangle {
+                                    height: 2px;
+                                    background: Theme.border;
+                                    Rectangle {
+                                        x: 0px;
+                                        width: parent.width * row.share;
+                                        height: parent.height;
+                                        background: Theme.accent-text.with-alpha(0.55);
+                                    }
+                                }
                             }
                         }
                     }

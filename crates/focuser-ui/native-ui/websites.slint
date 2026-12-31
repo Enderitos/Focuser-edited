@@ -8,7 +8,7 @@ export { SettingsValues, SettingsBrowser }
 import { DashboardPage, DashboardStat, DashboardRank, ChartDay, ChartLine, LineTrace } from "dashboard.slint";
 export { DashboardStat, DashboardRank, ChartDay, ChartLine }
 
-import { Theme, Card, Copy, ActionButton, ContentButton, HoldAction, Toggle, SelectionPill, SegmentedTabs, UnderlineTabs, Confetti, EmptyState, ComboBox, BlockListPicker, LineEdit, RowExit } from "theme.slint";
+import { StatusIndicator, StatusTone, Theme, Card, Copy, ActionButton, ContentButton, HoldAction, Toggle, SelectionPill, SegmentedTabs, UnderlineTabs, Confetti, EmptyState, ComboBox, BlockListPicker, LineEdit, RowExit } from "theme.slint";
 export { Theme }
 import { MindfulUnlock } from "mindful.slint";
 import { TimedProtection } from "protection.slint";
@@ -139,18 +139,15 @@ component ListStatus inherits HorizontalLayout {
     in property <ListRow> item;
     alignment: start;
     spacing: Theme.control-gap;
-    Copy {
-        text: root.item.active ? "Active" : "Inactive";
-        color: root.item.active ? Theme.success : Theme.muted;
-        font-size: Theme.secondary-size;
-        vertical-alignment: center;
+    StatusIndicator {
+        label: root.item.active ? "Active" : "Inactive";
+        tone: root.item.active ? StatusTone.positive : StatusTone.neutral;
     }
-    if root.item.protected: Copy {
-        text: "Protected";
-        color: Theme.accent-text;
-        font-size: Theme.secondary-size;
-        vertical-alignment: center;
-        Tooltip { text: @markdown("\{root.item.protection}"); }
+    if root.item.protected: StatusIndicator {
+        label: "Protected";
+        tone: StatusTone.protected;
+        icon: @image-url("shield-check.svg");
+        hint: root.item.protection;
     }
     if root.item.temporary: Copy {
         text: "Temporary edit";
@@ -340,6 +337,7 @@ export component OverrideFooterTestWindow inherits Window {
     background: Theme.canvas;
     out property <bool> opened: modal.is-open;
     out property <int> saves;
+    in property <bool> long-content: true;
     public function open() { modal.show(); }
     modal := Modal {
         width: root.width;
@@ -352,8 +350,8 @@ export component OverrideFooterTestWindow inherits Window {
             list-name: "Weekday focus and personal projects";
             configured-enabled: true;
             saved-question: "What are you trying to accomplish by opening this website during a protected focus session?";
-            initial-answer: "I am opening this site to check the source material for a specific work task before returning to my project.";
-            notice: "Preview test: a long validation message wraps inside the scrollable form.";
+            initial-answer: root.long-content ? "I am opening this site to check the source material for a specific work task before returning to my project." : "Work";
+            notice: root.long-content ? "Preview test: a long validation message wraps inside the scrollable form." : "";
             close => { modal.close(); }
             save(enabled, question, answer) => {
                 if enabled && question == self.saved-question && answer == self.initial-answer {
@@ -549,7 +547,6 @@ export component WebsitesWindow inherits Window {
     in property <int> exception-count;
     in property <[RuleRow]> rules;
     in property <[ListRow]> block-lists;
-    in property <[ListRow]> sorted-block-lists;
     in property <string> warning;
     in property <string> status;
     in property <bool> failed;
@@ -1229,7 +1226,7 @@ export component WebsitesWindow inherits Window {
                         }
                         if root.block-lists.length > 0: ListView {
                             vertical-stretch: 1;
-                            for entry in root.sorted-block-lists: VerticalLayout {
+                            for entry in root.block-lists: VerticalLayout {
                                 padding-bottom: Theme.card-gap;
                                 padding-right: Theme.scrollbar-gutter;
                                 list-card := ListCard {
@@ -1316,6 +1313,9 @@ export component WebsitesWindow inherits Window {
         height: root.height;
         panel-width: root.protection-dialog == 2 ? 700px : 478px;
         fixed-body: root.override-open;
+        action-label: root.name-open ? "Create" : "";
+        action-enabled: root.list-name != "";
+        accept-action => { root.create-list(root.list-name); }
         cancel => { root.cancel-pending(); }
         if root.protection-dialog != 0: VerticalLayout {
             spacing: 10px;
@@ -1384,15 +1384,6 @@ export component WebsitesWindow inherits Window {
                 accepted => { if root.list-name != "" { root.create-list(root.list-name); } }
             }
             if root.name-notice != "": Copy { text: root.name-notice; color: Theme.warning; wrap: word-wrap; }
-            HorizontalLayout {
-                alignment: end;
-                spacing: Theme.control-gap;
-                ActionButton { label: "Cancel"; outlined: true; clicked => { root.cancel-pending(); } }
-                ActionButton {
-                    label: "Save"; primary: true; enabled: root.list-name != "";
-                    clicked => { root.create-list(root.list-name); }
-                }
-            }
         }
         if root.override-open: OverrideSettings {
             available-height: action-modal.body-height-limit;
@@ -1607,4 +1598,23 @@ export component VisualTestWindow inherits Window {
     pill := SelectionPill { index: root.selected; }
     toggle := Toggle { checked: root.checked; }
     confetti := Confetti { x: 0px; y: 0px; width: parent.width; height: parent.height; }
+}
+
+
+export component CreateListModalTestWindow inherits Window {
+    background: Theme.canvas;
+    out property <int> creates;
+    out property <bool> opened: create-modal.is-open;
+    public function open() { create-modal.show(); }
+    create-modal := Modal {
+        width: root.width;
+        height: root.height;
+        panel-width: 478px;
+        action-label: "Create";
+        action-enabled: name.text != "";
+        cancel => { self.close(); }
+        accept-action => { root.creates += 1; self.close(); }
+        Copy { text: "Create block list"; font-size: Theme.section-title-size; }
+        name := LineEdit { text: "Deep work"; accessible-label: "Block list name"; }
+    }
 }

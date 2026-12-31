@@ -14,6 +14,7 @@ concurrency:
 
 env:
   CARGO_INCREMENTAL: '0'
+  FOCUSER_TARGETED_UI_PREVIEW: '1'
   CARGO_PROFILE_TEST_DEBUG: '0'
 
 jobs:

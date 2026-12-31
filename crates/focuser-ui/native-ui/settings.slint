@@ -1,6 +1,6 @@
 import { Modal } from "modal.slint";
 import { AboutSlint, ScrollView } from "std-widgets.slint";
-import { ContentButton, HoldAction, Card, Copy, Theme, Toggle, LineEdit } from "theme.slint";
+import { StatusIndicator, StatusTone, ContentButton, HoldAction, Card, Copy, Theme, Toggle, LineEdit } from "theme.slint";
 
 export struct SettingsValues {
     ready: bool,
@@ -25,6 +25,9 @@ export struct SettingsBrowser {
     name: string,
     detail: string,
     action: string,
+    connected: bool,
+    running: bool,
+    covered: bool,
 }
 
 component Caption inherits Copy {
@@ -35,8 +38,13 @@ component Caption inherits Copy {
 
 component Section inherits VerticalLayout {
     in property <string> heading;
+    in property <image> icon;
     spacing: Theme.card-gap;
-    Copy { text: root.heading; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; }
+    HorizontalLayout {
+        spacing: Theme.control-gap;
+        Image { source: root.icon; width: Theme.icon-size; height: Theme.icon-size; colorize: Theme.accent-text; }
+        Copy { text: root.heading; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; }
+    }
     Card {
         VerticalLayout {
             padding: Theme.card-inset;
@@ -49,22 +57,42 @@ component Section inherits VerticalLayout {
 component SettingRow inherits Rectangle {
     in property <string> label;
     in property <string> description;
+    in property <image> icon;
+    in property <bool> browser;
+    in property <bool> separator: true;
+    in property <StatusTone> tone;
+    private property <length> icon-inset: root.icon == @image-url("") ? 0px : 30px;
     private property <bool> stacked: actions.preferred-width > 0px
-        && self.width - actions.preferred-width < 180px;
+        && self.width - root.icon-inset - actions.preferred-width < 180px;
 
     vertical-stretch: 0;
     min-height: root.stacked ? copy.preferred-height + 6px + actions.preferred-height
         : max(copy.preferred-height, actions.preferred-height);
     preferred-height: self.min-height;
 
+    // Paint within the existing gap between rows, leaving the row's height intact.
+    if root.separator: Rectangle {
+        x: 0px; y: parent.height + Theme.card-gap / 2;
+        width: parent.width; height: 1px; background: Theme.border;
+    }
+    if root.icon-inset > 0px: Image {
+        source: root.icon; width: 22px; height: 22px; x: 0px;
+        y: max(0px, (copy.height - self.height) / 2);
+    }
     copy := VerticalLayout {
-        width: root.stacked || actions.preferred-width == 0px ? parent.width
-            : max(0px, parent.width - actions.width - 16px);
+        x: root.icon-inset;
+        width: root.stacked || actions.preferred-width == 0px ? parent.width - self.x
+            : max(0px, parent.width - self.x - actions.width - 16px);
         height: self.preferred-height;
         y: root.stacked ? 0px : (parent.height - self.height) / 2;
         spacing: 3px;
         if root.label != "": Copy { text: root.label; font-weight: Theme.control-weight; wrap: word-wrap; }
-        if root.description != "": Caption { text: root.description; }
+        if root.description != "" && !root.browser: Caption { text: root.description; }
+        if root.browser: StatusIndicator {
+            label: root.description;
+            tone: root.tone;
+            icon: root.tone == StatusTone.warning ? @image-url("ban.svg") : @image-url("");
+        }
     }
     actions := HorizontalLayout {
         width: min(parent.width, self.preferred-width);
@@ -186,6 +214,7 @@ export component SettingsPage inherits VerticalLayout {
             spacing: Theme.section-gap;
             Section {
                 heading: "General";
+                icon: @image-url("settings.svg");
                 SettingToggle {
                     label: "Start Focuser at sign-in";
                     description: !root.values.startup-available
@@ -204,6 +233,7 @@ export component SettingsPage inherits VerticalLayout {
             }
             Section {
                 heading: "Browser integration";
+                icon: @image-url("globe.svg");
                 SettingToggle {
                     label: "Close unsupported browsers";
                     description: "Close browsers without full extension coverage while blocking is active.";
@@ -232,12 +262,23 @@ export component SettingsPage inherits VerticalLayout {
                     enabled: root.pending == "" && !(root.values.locked && root.values.guard-extensions);
                     toggled(value) => { root.save("guard_extensions_page", value ? "true" : "false"); }
                 }
-                Rectangle { height: 1px; background: Theme.border; }
-                Copy { text: "Official extensions"; font-weight: Theme.heading-weight; }
+            }
+            Section {
+                heading: "Official extensions";
+                icon: @image-url("puzzle.svg");
                 Caption { text: "Install the official Focuser extension and allow it in private windows for full coverage."; }
                 for browser[index] in root.browsers: SettingRow {
                     label: browser.name;
                     description: browser.detail;
+                    browser: true;
+                    separator: index + 1 < root.browsers.length;
+                    tone: browser.covered ? StatusTone.positive
+                        : browser.connected || browser.running ? StatusTone.warning : StatusTone.neutral;
+                    icon: browser.name == "Google Chrome" ? @image-url("browser-icons/chrome.png")
+                        : browser.name == "Mozilla Firefox" ? @image-url("browser-icons/firefox.png")
+                        : browser.name == "Microsoft Edge" ? @image-url("browser-icons/edge.png")
+                        : browser.name == "Brave Browser" ? @image-url("browser-icons/brave.png")
+                        : browser.name == "Opera" ? @image-url("browser-icons/opera.png") : @image-url("globe.svg");
                     if browser.action != "": ContentButton {
                         label: browser.action;
                         hint: browser.action + " for " + browser.name;
@@ -249,6 +290,7 @@ export component SettingsPage inherits VerticalLayout {
             }
             Section {
                 heading: "Focus sessions";
+                icon: @image-url("volume-2.svg");
                 SettingToggle {
                     label: "Phase-change sound";
                     description: "Play a chime when a focus period or break ends.";
@@ -274,6 +316,7 @@ export component SettingsPage inherits VerticalLayout {
             }
             Section {
                 heading: "Backup & Restore";
+                icon: @image-url("folder-open.svg");
                 SettingRow {
                     label: "Configuration file";
                     description: root.values.restore-locked
@@ -295,6 +338,7 @@ export component SettingsPage inherits VerticalLayout {
             }
             Section {
                 heading: "Data";
+                icon: @image-url("database.svg");
                 SettingNumber {
                     label: "Usage history retention (days)";
                     description: "Older statistics are removed after you save.";
@@ -320,6 +364,7 @@ export component SettingsPage inherits VerticalLayout {
             }
             Section {
                 heading: "About Focuser";
+                icon: @image-url("info.svg");
                 SettingRow {
                     label: root.values.version;
                     description: "Built with Rust and Slint.";

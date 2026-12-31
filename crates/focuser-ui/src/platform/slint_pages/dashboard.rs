@@ -364,9 +364,9 @@ impl Dashboard {
                     .enumerate()
                     .map(|(index, row)| DashboardRank {
                         rank: (index + 1).to_string().into(),
+                        application: row.domain_or_app.to_ascii_lowercase().ends_with(".exe"),
                         name: row.domain_or_app.into(),
                         attempts: row.blocked_attempts.to_string().into(),
-                        time: duration(row.duration_seconds).into(),
                         share: row.blocked_attempts as f32 / max_attempts as f32,
                     })
                     .collect(),

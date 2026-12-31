@@ -82,6 +82,9 @@ pub(super) fn refresh(view: &WebsitesWindow, state: &Backend) -> Result<(), Stri
                     name: browser.display_name.into(),
                     detail: detail.into(),
                     action: action.into(),
+                    connected: browser.extension_connected,
+                    running: browser.running,
+                    covered: browser.extension_connected && browser.incognito_allowed,
                 }
             })
             .collect(),

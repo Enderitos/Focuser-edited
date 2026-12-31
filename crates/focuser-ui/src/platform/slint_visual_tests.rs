@@ -64,6 +64,23 @@ pub(super) fn save_frame(
     height: usize,
     pixels: Vec<Rgb8Pixel>,
 ) {
+    if std::env::var_os("FOCUSER_TARGETED_UI_PREVIEW").is_some()
+        && ![
+            "create-list-",
+            "override-footer-",
+            "dashboard",
+            "statistics-",
+            "settings-",
+            "block-list",
+            "allowance-card-",
+            "mixed-allowances-",
+            "confetti-",
+        ]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+    {
+        return;
+    }
     std::fs::create_dir_all(directory).unwrap();
     let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
     ppm.extend(
@@ -204,7 +221,22 @@ fn confetti_spreads_across_the_content_then_leaves_no_redraw() {
     let idle = draw(&surface, 600, 300);
     view.invoke_celebrate();
     tick(0);
-    tick(800);
+    let preview = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW");
+    for ms in (16..1249).step_by(16) {
+        tick(ms);
+        if preview.is_some() && ms % 64 == 16 {
+            save_frame(
+                std::path::Path::new(preview.as_ref().unwrap()),
+                &format!("confetti-{ms:04}ms.ppm"),
+                600,
+                300,
+                draw(&surface, 600, 300),
+            );
+        }
+        if ms == 800 {
+            break;
+        }
+    }
     let burst = draw(&surface, 600, 300);
     let changed: Vec<_> = idle
         .iter()
@@ -229,10 +261,34 @@ fn confetti_spreads_across_the_content_then_leaves_no_redraw() {
         "particles must visibly cover the content"
     );
 
-    tick(1250);
+    if let Some(dir) = preview {
+        for ms in (816..1249).step_by(64) {
+            tick(ms);
+            save_frame(
+                std::path::Path::new(&dir),
+                &format!("confetti-{ms:04}ms.ppm"),
+                600,
+                300,
+                draw(&surface, 600, 300),
+            );
+        }
+    }
+    tick(1266);
     assert_eq!(draw(&surface, 600, 300), idle);
     tick(2000);
     assert!(!surface.draw_if_needed(|_| panic!("idle confetti requested a redraw")));
+
+    let theme = view.global::<Theme>();
+    theme.set_reduced_motion(true);
+    view.invoke_celebrate();
+    assert!(!view.get_celebrating());
+    theme.set_reduced_motion(false);
+    view.invoke_celebrate();
+    assert!(view.get_celebrating());
+    theme.set_visuals_visible(false);
+    tick(2016);
+    assert!(!view.get_celebrating());
+    assert!(slint::platform::duration_until_next_timer_update().is_none());
 }
 
 #[test]
@@ -870,6 +926,17 @@ fn chart_line_trace_completes_and_replays_only_on_request() {
     assert_eq!(view.get_progress(), 1.0);
 }
 
+// Both fixtures have an empty canvas behind their full-window scrim.
+fn modal_vertical_bounds(frame: &[Rgb8Pixel], width: usize, scale: f32) -> (f32, f32) {
+    let mut panel_rows = frame
+        .chunks_exact(width)
+        .enumerate()
+        .filter(|(_, row)| row[width / 2] != frame[0]);
+    let top = panel_rows.next().expect("visible modal").0;
+    let bottom = panel_rows.next_back().expect("visible modal bottom").0 + 1;
+    (top as f32 / scale, bottom as f32 / scale)
+}
+
 #[test]
 fn dashboard_preview_override_footer_stays_visible_at_scaled_sizes() {
     use slint::platform::Key;
@@ -879,6 +946,7 @@ fn dashboard_preview_override_footer_stays_visible_at_scaled_sizes() {
     view.show().unwrap();
     for (index, (w, h, scale_factor)) in [
         (800, 540, 1.0_f32),
+        (1600, 900, 1.0),
         (420, 270, 1.0),
         (420, 270, 1.25),
         (420, 270, 1.5),
@@ -892,6 +960,7 @@ fn dashboard_preview_override_footer_stays_visible_at_scaled_sizes() {
         let width = (w as f32 * scale_factor) as usize;
         let height = (h as f32 * scale_factor) as usize;
         surface.set_size(PhysicalSize::new(width as u32, height as u32));
+        view.set_long_content(h == 270);
         view.invoke_open();
         tick(index as u64 * 100);
         let before = draw(&surface, width, height);
@@ -925,7 +994,13 @@ fn dashboard_preview_override_footer_stays_visible_at_scaled_sizes() {
         let padding = theme.get_page_inset();
         let footer_height = theme.get_control_height();
         // Compare the entire fixed footer, including both button edges.
-        let bottom_y = h as f32 - 16.0 - padding;
+        let (top_edge, bottom_edge) = modal_vertical_bounds(&before, width, scale_factor);
+        let panel_height = bottom_edge - top_edge;
+        assert!(panel_height <= h as f32 - 31.0);
+        if h > 270 {
+            assert!(panel_height < 420.0);
+        }
+        let bottom_y = bottom_edge - padding;
         let bottom = (bottom_y * scale_factor).round() as usize;
         let top = ((bottom_y - footer_height) * scale_factor).round() as usize;
         assert_eq!(
@@ -966,5 +1041,52 @@ fn dashboard_preview_override_footer_stays_visible_at_scaled_sizes() {
                 .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
         }
         assert!(!view.get_opened());
+    }
+}
+
+#[test]
+fn create_list_actions_fit_a_content_sized_modal() {
+    let (surface, tick) = setup();
+    let view = super::CreateListModalTestWindow::new().unwrap();
+    view.global::<Theme>().set_reduced_motion(true);
+    view.show().unwrap();
+    for (index, (w, h)) in [(800, 540), (420, 270), (1600, 900)]
+        .into_iter()
+        .enumerate()
+    {
+        surface.set_size(PhysicalSize::new(w, h));
+        view.invoke_open();
+        tick(index as u64 * 100);
+        let frame = draw(&surface, w as usize, h as usize);
+        if let Some(dir) = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW") {
+            save_frame(
+                std::path::Path::new(&dir),
+                &format!("create-list-{w}.ppm"),
+                w as usize,
+                h as usize,
+                frame.clone(),
+            );
+        }
+        let (top, bottom) = modal_vertical_bounds(&frame, w as usize, 1.0);
+        let panel = bottom - top;
+        assert!((130.0..200.0).contains(&panel), "panel height {panel}");
+        let right = (w + (w - 32).min(478)) as f32 / 2.0 - 24.0;
+        let y = bottom - 44.0;
+        for (inset, created) in [(105.0, false), (35.0, true)] {
+            let position = LogicalPosition::new(right - inset, y);
+            view.window().dispatch_event(WindowEvent::PointerPressed {
+                position,
+                button: PointerEventButton::Left,
+            });
+            view.window().dispatch_event(WindowEvent::PointerReleased {
+                position,
+                button: PointerEventButton::Left,
+            });
+            assert!(!view.get_opened());
+            assert_eq!(view.get_creates(), index as i32 + i32::from(created));
+            if !created {
+                view.invoke_open();
+            }
+        }
     }
 }

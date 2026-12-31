@@ -848,7 +848,6 @@ struct ListModels {
     names: Rc<VecModel<slint::SharedString>>,
     rules: Rc<VecModel<RuleRow>>,
     lists: Rc<VecModel<ListRow>>,
-    sorted_lists: Rc<VecModel<ListRow>>,
 }
 
 impl ListModels {
@@ -856,7 +855,6 @@ impl ListModels {
         view.set_lists(self.names.clone().into());
         view.set_rules(self.rules.clone().into());
         view.set_block_lists(self.lists.clone().into());
-        view.set_sorted_block_lists(self.sorted_lists.clone().into());
     }
 }
 
@@ -1351,17 +1349,6 @@ impl Page {
                 }
             })
             .collect();
-        let mut sorted = rows.clone();
-        sorted.sort_by_key(|row| {
-            if row.active {
-                0
-            } else if row.enabled {
-                1
-            } else {
-                2
-            }
-        });
-        sync_rows(&self.models.sorted_lists, sorted, |a, b| a.id == b.id);
         sync_rows(&self.models.lists, rows, |a, b| a.id == b.id);
     }
 }
@@ -2057,6 +2044,21 @@ mod tests {
                     view.window().dispatch_event(WindowEvent::PointerScrolled {
                         position: LogicalPosition::new(width as f32 / 2.0, height as f32 / 2.0),
                         delta_x: 0.0,
+                        delta_y: -430.0,
+                    });
+                    view.window().request_redraw();
+                    at += 100;
+                    tick(at);
+                    save_frame(
+                        &directory,
+                        &format!("settings-extensions-{width}.ppm"),
+                        width,
+                        height,
+                        draw(&surface, width, height),
+                    );
+                    view.window().dispatch_event(WindowEvent::PointerScrolled {
+                        position: LogicalPosition::new(width as f32 / 2.0, height as f32 / 2.0),
+                        delta_x: 0.0,
                         delta_y: -6000.0,
                     });
                     view.window().request_redraw();
@@ -2071,6 +2073,25 @@ mod tests {
                         bottom.clone(),
                     );
                     assert_ne!(first, bottom, "Settings scrolls to the bottom content");
+                    if width == 760 {
+                        let (scaled_width, scaled_height) = (width * 3 / 2, height * 3 / 2);
+                        view.window()
+                            .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.5 });
+                        surface
+                            .set_size(PhysicalSize::new(scaled_width as u32, scaled_height as u32));
+                        view.window().request_redraw();
+                        at += 100;
+                        tick(at);
+                        save_frame(
+                            &directory,
+                            "settings-bottom-760-150.ppm",
+                            scaled_width,
+                            scaled_height,
+                            draw(&surface, scaled_width, scaled_height),
+                        );
+                        view.window()
+                            .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
+                    }
                 }
                 if page == navigation::ALLOWANCES {
                     view.invoke_open_allowance_protection(website.id.clone());
@@ -2929,7 +2950,6 @@ mod tests {
         let rules = view.get_rules();
         let names = view.get_lists();
         let lists = view.get_block_lists();
-        let sorted_lists = view.get_sorted_block_lists();
         let kinds = view.get_filter_kinds();
         view.set_draft("unfinished.test".into());
 
@@ -2937,7 +2957,6 @@ mod tests {
         assert!(rules == view.get_rules());
         assert!(names == view.get_lists());
         assert!(lists == view.get_block_lists());
-        assert!(sorted_lists == view.get_sorted_block_lists());
         assert!(kinds == view.get_filter_kinds());
         assert_eq!(view.get_draft(), "unfinished.test");
 
@@ -3241,11 +3260,12 @@ mod tests {
     }
 
     #[test]
-    fn list_status_sort_is_stable_and_does_not_change_selection_or_storage() {
+    fn toggling_bottom_lists_keeps_display_order_and_selection() {
         use chrono::{Datelike, Local, NaiveTime};
         use focuser_common::types::{Schedule, TimeSlot};
 
-        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        use super::super::slint_visual_tests::{draw, save_frame, setup};
+        let (surface, tick) = setup();
         let db = Database::open_in_memory().unwrap();
         let mut disabled = BlockList::new("Disabled");
         disabled.enabled = false;
@@ -3272,15 +3292,50 @@ mod tests {
         view.set_page(1);
         view.invoke_refresh();
         let titles = || {
-            view.get_sorted_block_lists()
+            view.get_block_lists()
                 .iter()
                 .map(|row| row.title.to_string())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(titles(), ["Active", "Active 2", "Inactive", "Disabled"]);
+        let capture = |label, ms| {
+            if let Some(directory) = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW") {
+                tick(ms);
+                view.window().request_redraw();
+                save_frame(
+                    std::path::Path::new(&directory),
+                    label,
+                    1200,
+                    760,
+                    draw(&surface, 1200, 760),
+                );
+            }
+        };
+        if std::env::var_os("FOCUSER_DASHBOARD_PREVIEW").is_some() {
+            view.show().unwrap();
+            surface.set_size(slint::PhysicalSize::new(1200, 760));
+        }
+        capture("block-lists-order-before.ppm", 0);
+        let model = view.get_block_lists();
+        let expected = ["Disabled", "Inactive", "Active", "Active 2"];
+        assert_eq!(titles(), expected);
         view.invoke_select_list(3);
-        view.invoke_toggle_list(active.id.to_string().into());
-        assert_eq!(titles(), ["Active 2", "Inactive", "Disabled", "Active"]);
+        let bottom = active2.id.to_string();
+        let neighbor = active.id.to_string();
+        for (id, index, enabled) in [
+            (&bottom, 3, false),
+            (&neighbor, 2, false),
+            (&bottom, 3, true),
+        ] {
+            view.invoke_toggle_list(id.as_str().into());
+            assert!(model == view.get_block_lists());
+            assert_eq!(titles(), expected);
+            if index == 3 && !enabled {
+                capture("block-lists-order-after.ppm", 200);
+            }
+            let row = view.get_block_lists().row_data(index).unwrap();
+            assert_eq!(row.id.as_str(), id.as_str());
+            assert_eq!(row.enabled, enabled);
+        }
         assert_eq!(view.get_selected(), 3);
         let engine = state.engine.lock().unwrap();
         let stored: Vec<_> = engine

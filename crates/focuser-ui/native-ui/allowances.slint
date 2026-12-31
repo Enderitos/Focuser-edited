@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Card, Copy, Theme, ComboBox, LineEdit, HoldAction, ContentButton, EmptyState, AnimatedFill } from "theme.slint";
+import { StatusIndicator, StatusTone, Card, Copy, Theme, ComboBox, LineEdit, HoldAction, ContentButton, EmptyState, AnimatedFill } from "theme.slint";
 import { ScheduleButton, Toggle } from "schedule.slint";
 
 export struct AllowanceRow {
@@ -113,21 +113,6 @@ component Minutes inherits Rectangle {
                 }
             }
         }
-    }
-}
-
-component Badge inherits Rectangle {
-    in property <string> label;
-    in property <bool> warning;
-    width: badge-text.preferred-width + 14px;
-    height: 20px;
-    border-radius: 6px;
-    background: warning ? #42212b : #262631;
-    badge-text := Caption {
-        text: root.label;
-        color: root.warning ? Theme.error : Theme.muted;
-        horizontal-alignment: center;
-        vertical-alignment: center;
     }
 }
 
@@ -283,13 +268,13 @@ export component DailyCard inherits Card {
         HorizontalLayout {
             spacing: Theme.control-gap;
             Caption { text: root.item.usage; vertical-alignment: center; }
-            if root.item.spent && root.item.enabled: Badge { label: "Exhausted"; warning: true; }
+            if root.item.spent && root.item.enabled: StatusIndicator { label: "Exhausted"; tone: StatusTone.exhausted; icon: @image-url("ban.svg"); }
             Rectangle { horizontal-stretch: 1; }
-            if root.item.protected: Caption {
-                text: "Protected";
-                vertical-alignment: center;
-                color: Theme.accent-text;
-                Tooltip { text: @markdown("\{root.item.protection-status}"); }
+            if root.item.protected: StatusIndicator {
+                label: "Protected";
+                tone: StatusTone.protected;
+                icon: @image-url("shield-check.svg");
+                hint: root.item.protection-status;
             }
             Caption { text: "Enabled"; vertical-alignment: center; }
             Toggle {

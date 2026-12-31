@@ -1102,6 +1102,38 @@ export component UnderlineTabs inherits Rectangle {
     }
 }
 
+export enum StatusTone { positive, neutral, protected, warning, exhausted }
+
+export component StatusIndicator inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> hint;
+    in property <StatusTone> tone: StatusTone.neutral;
+    in property <image> icon;
+    private property <color> ink: root.tone == StatusTone.positive ? Theme.success
+        : root.tone == StatusTone.protected ? Theme.accent-text
+        : root.tone == StatusTone.warning ? Theme.warning
+        : root.tone == StatusTone.exhausted ? Theme.error : Theme.muted;
+    alignment: start;
+    spacing: 6px;
+    Rectangle {
+        width: 14px;
+        if root.icon == @image-url(""): Rectangle {
+            width: 7px; height: 7px; border-radius: 4px; background: root.ink;
+        }
+        if root.icon != @image-url(""): Image {
+            width: 14px; height: 14px; source: root.icon; colorize: root.ink;
+        }
+    }
+    Copy {
+        text: root.label;
+        color: root.ink;
+        font-size: Theme.secondary-size;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        if root.hint != "": Tooltip { text: @markdown("\{root.hint}"); }
+    }
+}
+
 export component Confetti inherits Rectangle {
     in property <bool> available: Theme.visuals-visible && !Theme.reduced-motion;
     out property <bool> running;
@@ -1117,7 +1149,7 @@ export component Confetti inherits Rectangle {
     public function stop() { running = false; }
     changed available => { if !available { stop(); } }
     Timer {
-        interval: 25ms;
+        interval: 16ms;
         running: root.running && root.available;
         triggered => {
             root.progress = (animation-tick() - root.started) / 1.25s;
@@ -1132,20 +1164,37 @@ export component Confetti inherits Rectangle {
             private property <float> fall: mod(i * 7, 11) / 10;
             private property <int> shape: mod(i, 3);
             private property <int> hue: mod(i, 5);
-            // Fan out, drift sideways, then accelerate downward. Scaled bounds
-            // keep the effect visible after resizing without layout work.
-            x: parent.width * (0.5 + (lane - 0.5) * (0.34 + 0.54 * p))
-                + sin(180deg * p) * (fall - 0.5) * 36px - self.width / 2;
-            y: parent.height * (0.04 + fall * 0.22 - sin(180deg * p) * 0.06
-                + (0.43 + fall * 0.28) * p * p);
-            width: shape == 1 ? 7px + 7px * abs(cos(360deg * (p + lane))) : 9px + mod(i, 4) * 2px;
-            height: shape == 1 ? 15px : self.width;
-            border-radius: shape == 0 ? self.height / 2 : 2px;
-            border-width: 1px;
-            border-color: #10141cbd;
-            opacity: min(1, 4 * (1 - p));
-            background: hue == 0 ? Theme.accent-text : hue == 1 ? Theme.success
+            // Deterministic launch lanes fan out from the original upper band.
+            // The polynomial integrates a decaying launch impulse with no particle state updates.
+            private property <float> impulse: p * (3 - p * (3 - p));
+            private property <angle> spin: 360deg * (lane + p * (0.8 + fall));
+            x: parent.width * (0.5 + (lane - 0.5) * (0.34 + 0.64 * impulse))
+                + sin(spin) * (3px + 6px * fall) - self.width / 2;
+            y: parent.height * (0.04 + fall * 0.22 - 0.09 * impulse
+                + (0.54 + fall * 0.31) * p * p);
+            width: 24px;
+            height: 24px;
+            opacity: clamp((1 - p) / 0.22, 0, 1);
+            private property <color> tint: hue == 0 ? Theme.accent-text : hue == 1 ? Theme.success
                 : hue == 2 ? Theme.warning : hue == 3 ? #fda4cf : #9ee9ff;
+            if shape == 0: Rectangle {
+                width: 9px + mod(i, 4) * 2px;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: parent.tint;
+            }
+            if shape != 0: Image {
+                // The software renderer does not rotate items. Sample a shared
+                // strip of pre-rotated masks so no images are allocated per frame.
+                source: @image-url("confetti-rotation.png");
+                source-clip-x: 24 * mod(round((parent.spin / 180deg) * 32), 32);
+                source-clip-y: 24 * parent.hue;
+                source-clip-width: 24;
+                source-clip-height: 24;
+                width: 24px;
+                height: 24px;
+                colorize: parent.hue == 0 ? Theme.accent-text : transparent;
+            }
         }
     }
 }
