@@ -318,7 +318,7 @@ export component DashboardPage inherits VerticalLayout {
     callback dashboard-target-selected(int);
     callback dashboard-clear();
     callback dashboard-retry();
-    padding-left: self.width < 840px ? Theme.compact-inset : Theme.page-inset;
+    padding-left: Theme.viewport-width < 840px ? Theme.compact-inset : Theme.page-inset;
     padding-right: self.padding-left;
     padding-top: 10px;
     padding-bottom: 10px;

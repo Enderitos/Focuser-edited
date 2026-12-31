@@ -355,6 +355,7 @@ impl Dashboard {
     ) {
         self.ranking_revision = Some(ranking_revision);
         if let Some(ranking) = ranking {
+            let max_attempts = ranking.first().map_or(1, |row| row.blocked_attempts.max(1));
             publish_rows(
                 view.get_dashboard_ranked(),
                 |rows| view.set_dashboard_ranked(rows),
@@ -366,6 +367,7 @@ impl Dashboard {
                         name: row.domain_or_app.into(),
                         attempts: row.blocked_attempts.to_string().into(),
                         time: duration(row.duration_seconds).into(),
+                        share: row.blocked_attempts as f32 / max_attempts as f32,
                     })
                     .collect(),
             );
