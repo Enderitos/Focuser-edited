@@ -41,7 +41,6 @@ export component ApplicationsPage inherits Rectangle {
     callback discover();
     callback block(string);
     callback request-icon(string);
-    callback schedule();
     VerticalLayout {
         padding-left: Theme.page-inset; padding-right: Theme.page-inset;
         padding-top: 8px; padding-bottom: 10px;
@@ -53,7 +52,6 @@ export component ApplicationsPage inherits Rectangle {
                 HorizontalLayout {
                     spacing: Theme.control-gap;
                     Copy { text: "Add application rule"; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; vertical-alignment: center; horizontal-stretch: 1; }
-                    ActionButton { label: "List schedule"; control-height: Theme.compact-control-height; outlined: true; enabled: root.selected >= 0; clicked => { root.schedule(); } }
                 }
                 HorizontalLayout {
                     spacing: Theme.control-gap;

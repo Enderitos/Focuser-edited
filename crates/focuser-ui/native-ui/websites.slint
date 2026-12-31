@@ -5,7 +5,7 @@ import { ListView, ScrollView, TextEdit } from "std-widgets.slint";
 import "InterVariable.ttf";
 import { SettingsPage, SettingsValues, SettingsBrowser } from "settings.slint";
 export { SettingsValues, SettingsBrowser }
-import { DashboardPage, DashboardStat, DashboardRank, ChartDay, ChartLine } from "dashboard.slint";
+import { DashboardPage, DashboardStat, DashboardRank, ChartDay, ChartLine, LineTrace } from "dashboard.slint";
 export { DashboardStat, DashboardRank, ChartDay, ChartLine }
 
 import { Theme, Card, Copy, ActionButton, HoldAction, Toggle, SelectionPill, SegmentedTabs, UnderlineTabs, Confetti, EmptyState, ComboBox, BlockListPicker, LineEdit, RowExit } from "theme.slint";
@@ -282,6 +282,17 @@ component ListCard inherits Card {
 }
 
 // Exercise the actual card layout at widths above and below its wrap threshold.
+export component LineTraceTestWindow inherits Window {
+    in property <int> replay;
+    out property <float> progress: trace.displayed;
+    trace := LineTrace { replay: root.replay; }
+}
+
+export component DashboardLayoutTestWindow inherits Window {
+    out property <length> ranking-offset: dashboard.ranking-offset;
+    dashboard := DashboardPage {}
+}
+
 export component ListCardLayoutTestWindow inherits Window {
     out property <length> card-width: card.width;
     out property <length> override-row-offset: card.override-row-offset;
@@ -359,6 +370,7 @@ export component WebsitesWindow inherits Window {
     in property <[DashboardStat]> statistics-totals;
     in property <[DashboardRank]> dashboard-ranked;
     in property <[ChartDay]> dashboard-days;
+    pure callback chart-path-length(string, float, float) -> float;
     in property <[ChartLine]> dashboard-lines;
     in property <[string]> dashboard-axis;
     in property <[string]> dashboard-targets;
@@ -783,7 +795,6 @@ export component WebsitesWindow inherits Window {
                 discover => { root.app-discover(); }
                 block(path) => { root.app-block(path); }
                 request-icon(path) => { root.app-request-icon(path); }
-                schedule => { root.open-schedule(""); }
             }
             if root.page == 2: SchedulePage {
                 lists: root.lists;
@@ -852,6 +863,7 @@ export component WebsitesWindow inherits Window {
                 dashboard-ranked: root.dashboard-ranked;
                 dashboard-days: root.dashboard-days;
                 dashboard-lines: root.dashboard-lines;
+                path-length(commands, width, height) => { root.chart-path-length(commands, width, height) }
                 dashboard-axis: root.dashboard-axis;
                 dashboard-targets: root.dashboard-targets;
                 dashboard-focus-lists: root.lists;

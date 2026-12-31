@@ -475,6 +475,73 @@ impl Database {
         Ok((revision, rows))
     }
 
+    /// Dashboard-only projection. Extension reports can increment the exact
+    /// host and a second tracking key, but only the exact host gets an event.
+    /// Where events have expired, paired daily counters are ambiguous: keep
+    /// the larger count instead of counting the potentially mirrored portion.
+    pub fn dashboard_history_if_changed(
+        &self,
+        range: Option<(chrono::NaiveDate, chrono::NaiveDate)>,
+        known: Option<StatsRevision>,
+    ) -> Result<(StatsRevision, Option<Vec<UsageStat>>)> {
+        let conn = self.conn_lock()?;
+        let revision = Self::stats_revision(&conn)?;
+        if known == Some(revision) {
+            return Ok((revision, None));
+        }
+
+        let bounds = range.map(|(from, to)| (from.to_string(), to.to_string()));
+        let mut sql = String::from(
+            "WITH hosts AS (
+                SELECT date, domain_or_app AS original,
+                       CASE WHEN domain_or_app GLOB 'www.*.*'
+                              AND domain_or_app NOT GLOB '*[^a-zA-Z0-9.-]*'
+                            THEN substr(domain_or_app, 5) ELSE domain_or_app END AS name,
+                       blocked_attempts, duration_seconds
+                FROM statistics
+                WHERE ?1 IS NULL OR date BETWEEN ?1 AND ?2
+            ), events AS (
+                SELECT substr(timestamp, 1, 10) AS date, domain_or_app, count(*) AS attempts
+                FROM blocked_events
+                WHERE ?1 IS NULL OR timestamp >= ?1 AND timestamp < date(?2, '+1 day')
+                GROUP BY 1, 2
+            ), daily AS (
+                SELECT h.name, h.date, sum(h.duration_seconds) AS seconds,
+                       sum(h.blocked_attempts) -
+                       min(sum(CASE WHEN h.original != h.name THEN h.blocked_attempts ELSE 0 END),
+                           sum(CASE WHEN h.original = h.name
+                                    THEN max(0, h.blocked_attempts - coalesce(e.attempts, 0))
+                                    ELSE 0 END)) AS attempts
+                FROM hosts h LEFT JOIN events e ON e.date = h.date AND e.domain_or_app = h.original
+                GROUP BY h.name, h.date
+            )",
+        );
+        sql.push_str(if range.is_some() {
+            " SELECT name, seconds, attempts, date FROM daily ORDER BY attempts DESC, name, date"
+        } else {
+            " SELECT name, sum(seconds), sum(attempts), '' FROM daily GROUP BY name
+              ORDER BY sum(attempts) DESC, sum(seconds) DESC, name LIMIT 10"
+        });
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| FocuserError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map(
+                rusqlite::params![bounds.as_ref().map(|b| &b.0), bounds.as_ref().map(|b| &b.1)],
+                |row| {
+                    Ok(UsageStat {
+                        domain_or_app: row.get(0)?,
+                        duration_seconds: row.get(1)?,
+                        blocked_attempts: row.get(2)?,
+                        date: row.get::<_, String>(3)?.parse().unwrap_or_default(),
+                    })
+                },
+            )
+            .and_then(Iterator::collect)
+            .map_err(|e| FocuserError::Database(e.to_string()))?;
+        Ok((revision, Some(rows)))
+    }
+
     fn stats_revision(conn: &Connection) -> Result<StatsRevision> {
         Ok((
             data_version(conn).map_err(|e| FocuserError::Database(e.to_string()))?,
@@ -692,6 +759,46 @@ fn insert_block_list(conn: &Connection, list: &BlockList) -> Result<()> {
 mod tests {
     use super::*;
     use focuser_common::types::BlockList;
+
+    #[test]
+    fn dashboard_history_groups_hosts_without_counting_tracking_aliases_twice() {
+        let db = Database::open_in_memory().unwrap();
+        let today = chrono::Utc::now().date_naive();
+        let old = today.pred_opt().unwrap();
+        db.record_usage_on("example.com", &today.to_string(), 2, 4)
+            .unwrap();
+        db.record_usage_on("www.example.com", &today.to_string(), 1, 5)
+            .unwrap();
+        db.record_blocked_event("example.com").unwrap();
+        db.record_blocked_event("www.example.com").unwrap();
+        db.record_usage_on("www.example.com", &old.to_string(), 3, 0)
+            .unwrap();
+        db.record_usage_on("example.com", &old.to_string(), 3, 0)
+            .unwrap();
+        db.record_usage_on("other.example.com", &old.to_string(), 1, 0)
+            .unwrap();
+
+        let (_, daily) = db
+            .dashboard_history_if_changed(Some((today, today)), None)
+            .unwrap();
+        let daily = daily.unwrap();
+        assert_eq!(daily.len(), 1);
+        assert_eq!(daily[0].domain_or_app, "example.com");
+        assert_eq!(daily[0].blocked_attempts, 2);
+        assert_eq!(daily[0].duration_seconds, 9);
+
+        let (revision, ranking) = db.dashboard_history_if_changed(None, None).unwrap();
+        let ranking = ranking.unwrap();
+        assert_eq!(ranking[0].blocked_attempts, 5);
+        assert_eq!(ranking[1].domain_or_app, "other.example.com");
+        assert!(
+            db.dashboard_history_if_changed(None, Some(revision))
+                .unwrap()
+                .1
+                .is_none()
+        );
+        assert_eq!(db.get_stats(today, today).unwrap().len(), 2);
+    }
 
     #[test]
     fn statistics_revision_covers_local_and_external_writes() {

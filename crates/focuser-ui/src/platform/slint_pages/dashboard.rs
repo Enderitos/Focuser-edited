@@ -19,11 +19,11 @@ const RANGE_DAYS: [u64; 4] = [1, 7, 30, 90];
 const SERIES_COLORS: [u32; 6] = [
     0xffa78bfa, 0xff38bdf8, 0xff2dd4bf, 0xfffbbf24, 0xfff472b6, 0xff818cf8,
 ];
-const TOP_LIMIT: usize = 10;
 
 #[derive(Default)]
 pub(super) struct Dashboard {
     stats: Option<Statistics>,
+    ranking_revision: Option<(i64, u64)>,
     activity_revision: Option<(NaiveDate, (i64, u64))>,
     blocked_today: u64,
     chart: Option<(i32, slint::SharedString)>,
@@ -86,6 +86,7 @@ impl Dashboard {
                 .map(|(_, revision)| revision),
             statistics_from: from,
             statistics_known: stats_known,
+            ranking_known: self.ranking_revision,
         })?;
         if let Some(activity) = activity {
             self.activity_revision = Some((today, activity_revision));
@@ -330,7 +331,12 @@ impl Dashboard {
     ) -> Result<(), String> {
         let to = Local::now().date_naive();
         let (from, known) = self.statistics_range(view, to);
-        let statistics = state.call(Request::DashboardStatistics { from, to, known })?;
+        let statistics = state.call(Request::DashboardStatistics {
+            from,
+            to,
+            known,
+            ranking_known: self.ranking_revision,
+        })?;
         self.publish_statistics(view, from, to, statistics);
         Ok(())
     }
@@ -340,8 +346,30 @@ impl Dashboard {
         view: &WebsitesWindow,
         from: NaiveDate,
         to: NaiveDate,
-        DashboardStatistics { revision, rows }: DashboardStatistics,
+        DashboardStatistics {
+            revision,
+            rows,
+            ranking_revision,
+            ranking,
+        }: DashboardStatistics,
     ) {
+        self.ranking_revision = Some(ranking_revision);
+        if let Some(ranking) = ranking {
+            publish_rows(
+                view.get_dashboard_ranked(),
+                |rows| view.set_dashboard_ranked(rows),
+                ranking
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, row)| DashboardRank {
+                        rank: (index + 1).to_string().into(),
+                        name: row.domain_or_app.into(),
+                        attempts: row.blocked_attempts.to_string().into(),
+                        time: duration(row.duration_seconds).into(),
+                    })
+                    .collect(),
+            );
+        }
         if let Some(rows) = rows {
             if let Some(stats) = self
                 .stats
@@ -529,26 +557,7 @@ impl Statistics {
                 stat("Busiest day", day, &hint),
             ],
         );
-        let top = self
-            .targets
-            .first()
-            .map_or(1, |target| target.total.attempts.max(1));
-        publish_rows(
-            view.get_dashboard_ranked(),
-            |rows| view.set_dashboard_ranked(rows),
-            self.targets
-                .iter()
-                .take(TOP_LIMIT)
-                .enumerate()
-                .map(|(index, target)| DashboardRank {
-                    rank: (index + 1).to_string().into(),
-                    name: target.name.as_str().into(),
-                    attempts: target.total.attempts.to_string().into(),
-                    time: duration(target.total.seconds).into(),
-                    share: target.total.attempts as f32 / top as f32,
-                })
-                .collect(),
-        );
+
         view.set_dashboard_target_count(self.targets.len() as i32);
         publish_rows(
             view.get_dashboard_targets(),
@@ -704,4 +713,21 @@ fn path(values: &[u64], scale: u64, area: bool) -> String {
         write!(path, "L {last:.2} 200 L {first:.2} 200 Z").unwrap();
     }
     path
+}
+
+// Slint strokes dashes in logical pixels after scaling the viewbox.
+pub(super) fn chart_path_length(commands: &str, width: f32, height: f32) -> f32 {
+    let mut values = commands
+        .split_ascii_whitespace()
+        .filter_map(|part| part.parse::<f32>().ok());
+    let mut position: Option<(f32, f32)> = None;
+    let mut length = 0.0;
+    while let (Some(x), Some(y)) = (values.next(), values.next()) {
+        let point = (x * width / 1000.0, y * height / 200.0);
+        if let Some((x, y)) = position {
+            length += (point.0 - x).hypot(point.1 - y);
+        }
+        position = Some(point);
+    }
+    length
 }

@@ -24,12 +24,14 @@ pub(super) enum Request {
         known: Option<(i64, u64)>,
         statistics_from: NaiveDate,
         statistics_known: Option<(i64, u64)>,
+        ranking_known: Option<(i64, u64)>,
     },
     DashboardLive,
     DashboardStatistics {
         from: NaiveDate,
         to: NaiveDate,
         known: Option<(i64, u64)>,
+        ranking_known: Option<(i64, u64)>,
     },
     ListSnapshot {
         selected: Option<EntityId>,
@@ -201,6 +203,8 @@ pub(super) struct DashboardLive {
 pub(super) struct DashboardStatistics {
     pub revision: (i64, u64),
     pub rows: Option<Vec<UsageStat>>,
+    pub ranking_revision: (i64, u64),
+    pub ranking: Option<Vec<UsageStat>>,
 }
 
 fn dashboard_statistics(
@@ -208,15 +212,25 @@ fn dashboard_statistics(
     from: NaiveDate,
     to: NaiveDate,
     known: Option<(i64, u64)>,
+    ranking_known: Option<(i64, u64)>,
 ) -> Result<DashboardStatistics, String> {
     if !(0..90).contains(&(to - from).num_days()) {
         return Err("Invalid dashboard statistics range.".into());
     }
     let (revision, rows) = engine
         .db()
-        .get_stats_if_changed(from, to, known)
+        .dashboard_history_if_changed(Some((from, to)), known)
         .map_err(|error| error.to_string())?;
-    Ok(DashboardStatistics { revision, rows })
+    let (ranking_revision, ranking) = engine
+        .db()
+        .dashboard_history_if_changed(None, ranking_known)
+        .map_err(|error| error.to_string())?;
+    Ok(DashboardStatistics {
+        revision,
+        rows,
+        ranking_revision,
+        ranking,
+    })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -341,6 +355,7 @@ pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
             known,
             statistics_from,
             statistics_known,
+            ranking_known,
         } => {
             let start = date
                 .checked_sub_days(chrono::Days::new(6))
@@ -348,12 +363,15 @@ pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
             let engine = state.engine.lock().map_err(|_| "engine lock poisoned")?;
             let (activity_revision, activity) = engine
                 .db()
-                .get_daily_activity_if_changed(start, date, known)
+                .dashboard_history_if_changed(Some((start, date)), known)
                 .map_err(|error| error.to_string())?;
             let activity = activity.map(|days| {
                 let mut week = [(0, 0); 7];
-                for (day, attempts, seconds) in days {
-                    week[(day - start).num_days() as usize] = (attempts, seconds);
+                for row in days {
+                    if let Some(day) = week.get_mut((row.date - start).num_days() as usize) {
+                        day.0 += row.blocked_attempts;
+                        day.1 += row.duration_seconds;
+                    }
                 }
                 week
             });
@@ -365,7 +383,13 @@ pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
                 next_unlock_secs: None,
                 activity_revision,
                 activity,
-                statistics: dashboard_statistics(&engine, statistics_from, date, statistics_known),
+                statistics: dashboard_statistics(
+                    &engine,
+                    statistics_from,
+                    date,
+                    statistics_known,
+                    ranking_known,
+                ),
             };
             let now = focuser_common::blocking_time::local_now();
             let focus_lock = engine.locked_focus_session().map(|(list_id, _)| list_id);
@@ -406,9 +430,14 @@ pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
             drop(engine);
             reply(DashboardLive { grants, focus })
         }
-        Request::DashboardStatistics { from, to, known } => {
+        Request::DashboardStatistics {
+            from,
+            to,
+            known,
+            ranking_known,
+        } => {
             let engine = state.engine.lock().map_err(|_| "engine lock poisoned")?;
-            let statistics = dashboard_statistics(&engine, from, to, known)?;
+            let statistics = dashboard_statistics(&engine, from, to, known, ranking_known)?;
             drop(engine);
             reply(statistics)
         }

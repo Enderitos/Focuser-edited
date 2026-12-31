@@ -734,3 +734,37 @@ fn block_list_shortcuts_and_override_share_the_row_when_space_allows() {
     assert_eq!(view.get_card_width(), 430.0);
     assert!(view.get_override_row_offset() > 0.0);
 }
+
+#[test]
+fn statistics_panel_stacks_ranking_at_narrow_widths() {
+    let (surface, tick) = setup();
+    let view = super::DashboardLayoutTestWindow::new().unwrap();
+    view.show().unwrap();
+    surface.set_size(PhysicalSize::new(1100, 800));
+    tick(0);
+    assert_eq!(view.get_ranking_offset(), 0.0);
+    surface.set_size(PhysicalSize::new(640, 800));
+    tick(1);
+    assert!(view.get_ranking_offset() > 200.0);
+}
+
+#[test]
+fn chart_line_trace_completes_and_replays_only_on_request() {
+    let (_, tick) = setup();
+    let view = super::LineTraceTestWindow::new().unwrap();
+    view.show().unwrap();
+    tick(0);
+    let _ = view.get_progress();
+    tick(450);
+    assert!(view.get_progress() > 0.0 && view.get_progress() < 1.0);
+    tick(901);
+    assert_eq!(view.get_progress(), 1.0);
+    tick(1500);
+    assert_eq!(view.get_progress(), 1.0);
+
+    view.set_replay(1);
+    tick(1501);
+    assert!(view.get_progress() < 1.0);
+    view.global::<super::Theme>().set_reduced_motion(true);
+    assert_eq!(view.get_progress(), 1.0);
+}

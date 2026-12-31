@@ -192,6 +192,9 @@ fn bind_timed(
             .map(|preset| preset.label.as_str())
             .chain(["Custom"]),
     ));
+    view.on_chart_path_length(|commands, width, height| {
+        dashboard::chart_path_length(&commands, width, height)
+    });
     on!(on_dashboard_visibility_changed, |_page, view| {
         if view.get_dashboard_visible() {
             view.window().request_redraw();
@@ -1741,6 +1744,7 @@ mod tests {
         view.set_dashboard_range(0);
         view.invoke_dashboard_range_changed();
         assert_eq!(view.get_dashboard_days().row_count(), 1);
+        assert!(view.get_dashboard_ranked() == ranked);
         assert_eq!(view.get_statistics_totals().row_data(0).unwrap().value, "4");
 
         assert_eq!(take_dashboard_requests(), 1);
