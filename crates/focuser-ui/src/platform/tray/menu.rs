@@ -1,5 +1,8 @@
 //! Track short-lived Win32 menus on the tray thread.
 
+mod dark;
+pub(super) use dark::message;
+
 use focuser_common::types::EntityId;
 use focuser_core::intentional_override::SiteGrant;
 use windows::{
@@ -250,7 +253,33 @@ fn anchor(window: HWND, icon_id: u32) -> Result<RECT> {
 }
 
 fn native(window: HWND, anchor: RECT, rows: &[Row]) -> Result<usize> {
+    if let Some(selection) = track_dark(window, anchor, rows) {
+        return Ok(selection);
+    }
     let menu = Popup::from_rows(rows)?;
+    Ok(track(window, anchor, &menu, TPM_NONOTIFY))
+}
+
+fn track_dark(window: HWND, anchor: RECT, rows: &[Row]) -> Option<usize> {
+    let mut style = dark::Style::new(window, anchor)?;
+    let menu = Popup::from_rows(rows).ok()?;
+    style.prepare(menu.0, rows)?;
+    let active = match dark::Active::enter(style) {
+        Ok(active) => active,
+        Err(style) => {
+            drop(menu);
+            drop(style);
+            return None;
+        }
+    };
+    // The synchronous menu loop may request drawing or character navigation.
+    let selected = track(window, anchor, &menu, TRACK_POPUP_MENU_FLAGS(0));
+    drop(menu);
+    drop(active);
+    Some(selected)
+}
+
+fn track(window: HWND, anchor: RECT, menu: &Popup, options: TRACK_POPUP_MENU_FLAGS) -> usize {
     // SAFETY: Both handles and the exclusion rectangle stay alive through tracking.
     unsafe {
         let _ = SetForegroundWindow(window);
@@ -260,14 +289,14 @@ fn native(window: HWND, anchor: RECT, rows: &[Row]) -> Result<usize> {
         };
         let selected = TrackPopupMenuEx(
             menu.0,
-            (TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_VERTICAL | TPM_BOTTOMALIGN).0,
+            (TPM_RETURNCMD | options | TPM_RIGHTBUTTON | TPM_VERTICAL | TPM_BOTTOMALIGN).0,
             (anchor.left + anchor.right) / 2,
             anchor.top,
             window,
             Some(&placement),
         );
         let _ = PostMessageW(window, WM_NULL, WPARAM(0), LPARAM(0));
-        Ok(selected.0 as usize)
+        selected.0 as usize
     }
 }
 

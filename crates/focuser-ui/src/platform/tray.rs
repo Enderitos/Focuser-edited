@@ -312,6 +312,10 @@ unsafe extern "system" fn default_window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // SAFETY: Forward Win32's original synchronous menu message parameters.
+    if let Some(result) = unsafe { menu::message(window, message, wparam.0, lparam) } {
+        return result;
+    }
     if message != WM_NULL && message == TASKBAR_CREATED.load(Ordering::Relaxed) {
         // SAFETY: Requeue the Explorer broadcast onto the outer GUI loop.
         let _ = unsafe { PostMessageW(window, RESTORE_TRAY, WPARAM(0), LPARAM(0)) };

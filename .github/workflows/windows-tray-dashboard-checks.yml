@@ -25,6 +25,22 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Identify tray-only pushes
+        id: scope
+        shell: pwsh
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          $parent = git rev-parse HEAD^
+          if ($LASTEXITCODE -eq 0 -and $env:PUSH_BEFORE -ceq $parent) {
+            $paths = @(git diff --name-only $parent HEAD)
+            $tray = @($paths | Where-Object { $_ -match '^crates/focuser-ui/src/platform/tray(?:\.rs$|/)' })
+            $other = @($paths | Where-Object { $_ -notmatch '^crates/focuser-ui/src/platform/tray(?:\.rs$|/)|^\.github/workflows/windows-tray-dashboard-checks\.yml$' })
+            if ($tray.Count -gt 0 -and $other.Count -eq 0) {
+              'tray_only=true' >> $env:GITHUB_OUTPUT
+            }
+          }
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
         with:
           toolchain: 1.100.1
@@ -36,13 +52,16 @@ jobs:
       - name: Test native tray and protected Quit
         shell: pwsh
         run: |
+          if ('${{ steps.scope.outputs.tray_only }}' -eq 'true') {
+            $env:FOCUSER_TRAY_CAPTURE = Join-Path $env:RUNNER_TEMP 'focuser-tray-preview'
+          }
           $PSNativeCommandUseErrorActionPreference = $true
           $ErrorActionPreference = 'Stop'
           $cargoArgs = @('--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'focuser-ui', '--no-default-features', '--features', 'native-slint', '--bin', 'focuser-ui')
           cargo test @cargoArgs platform::tray:: -- --skip native_tray_dispatches_shell_and_http_events --test-threads=1 --show-output
           cargo test @cargoArgs -- platform::tray::tests::native_tray_dispatches_shell_and_http_events --exact
       - name: Repeat the Allowances preview regression
-        if: ${{ !cancelled() && steps.defender.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.defender.outcome == 'success' && steps.scope.outputs.tray_only != 'true' }}
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -64,7 +83,7 @@ jobs:
           }
       - name: Test Dashboard and Slint lifecycle
         id: dashboard
-        if: ${{ !cancelled() && steps.defender.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.defender.outcome == 'success' && steps.scope.outputs.tray_only != 'true' }}
         shell: pwsh
         env:
           FOCUSER_DASHBOARD_PREVIEW: ${{ runner.temp }}/focuser-dashboard-preview
@@ -84,13 +103,33 @@ jobs:
       - name: Compile the classic native fallback
         run: cargo check --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-tray
       - name: Convert rendered preview frames to lossless PNG
-        if: ${{ !cancelled() && steps.defender.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.defender.outcome == 'success' && steps.scope.outputs.tray_only != 'true' }}
         shell: pwsh
         run: python .github/scripts/convert_preview_png.py "$env:RUNNER_TEMP/focuser-dashboard-preview"
       - name: Upload rendered candidate frames
-        if: ${{ !cancelled() && steps.defender.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.defender.outcome == 'success' && steps.scope.outputs.tray_only != 'true' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: focuser-native-preview-png
           path: ${{ runner.temp }}/focuser-dashboard-preview/**/*.png
+          if-no-files-found: error
+      - name: Convert captured native tray menu to PNG
+        id: tray_capture
+        if: ${{ !cancelled() && steps.defender.outcome == 'success' && steps.scope.outputs.tray_only == 'true' }}
+        shell: pwsh
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP 'focuser-tray-preview'
+          if (Test-Path (Join-Path $directory 'dark-tray-submenus.ppm')) {
+            python .github/scripts/convert_preview_png.py $directory
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            'available=true' >> $env:GITHUB_OUTPUT
+          } else {
+            Write-Warning 'The Windows runner did not provide a native tray screenshot.'
+          }
+      - name: Upload captured tray menu
+        if: ${{ !cancelled() && steps.tray_capture.outputs.available == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: focuser-dark-tray-png
+          path: ${{ runner.temp }}/focuser-tray-preview/dark-tray-submenus.png
           if-no-files-found: error
