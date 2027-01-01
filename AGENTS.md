@@ -38,3 +38,13 @@
 - For animation changes, add frame sequences, recordings or automated motion assertions. Static screenshots alone do not validate motion. Distinguish conceptual mockups, native renders and live runtime evidence, and report visual defects and limitations honestly.
 - Report the candidate SHA, workflow link, PNG artifact name and a concise change summary. Wait for explicit user visual approval before packaging, publishing or releasing. Passing compilation, CI or regression tests does not grant visual approval. Fix visual defects and produce fresh previews before requesting approval again.
 - Use the preview workflow for screenshots without building an installer. Do not poll GitHub Actions unless the user explicitly asks. Prefer manual workflow checks and reuse packaging-only workflows. This gate adds to the existing security, official extension compatibility and release approvals.
+
+## CI and quota efficiency
+
+- After pushing a commit that triggers GitHub Actions, report the commit SHA and workflow link, then end the turn immediately.
+- Never wait for, monitor, or repeatedly poll GitHub Actions.
+- Do not use sleep loops, `gh run watch`, or repeated workflow status queries.
+- The user will check CI manually and provide the results.
+- Investigate workflow failures only when explicitly requested.
+- Do not dispatch duplicate workflows.
+- Exceptions require explicit user authorization for the current task only.
