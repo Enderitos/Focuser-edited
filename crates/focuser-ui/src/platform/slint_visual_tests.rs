@@ -1085,14 +1085,15 @@ fn block_list_shortcuts_and_override_share_the_row_when_space_allows() {
     view.show().unwrap();
 
     let directory = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW");
-    for (index, (width, scale_factor)) in [(1200, 1.0), (760, 1.0), (760, 1.5), (430, 1.0)]
+    for (index, (width, scale_factor)) in [(1220, 1.0), (1920, 1.0), (760, 1.5), (430, 1.0)]
         .into_iter()
         .enumerate()
     {
         view.window()
             .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
         let physical_width = (width as f32 * scale_factor) as u32;
-        let physical_height = (320.0 * scale_factor) as u32;
+        let logical_height = if width >= 1200 { 148.0 } else { 320.0 };
+        let physical_height = (logical_height * scale_factor) as u32;
         surface.set_size(PhysicalSize::new(physical_width, physical_height));
         tick(index as u64);
         view.window().request_redraw();
@@ -1108,7 +1109,10 @@ fn block_list_shortcuts_and_override_share_the_row_when_space_allows() {
                 draw(&surface, physical_width as usize, physical_height as usize),
             );
         }
-        assert_eq!(view.get_card_width(), width as f32);
+        assert_eq!(view.get_card_width(), width.min(1440) as f32);
+        assert_eq!(view.get_count_gap(), 8.0);
+        assert_eq!(view.get_count_left_offset(), 0.0);
+        assert!(view.get_count_row_bottom() > 0.0);
         if width >= 760 {
             assert_eq!(view.get_override_row_offset(), 0.0);
         } else {

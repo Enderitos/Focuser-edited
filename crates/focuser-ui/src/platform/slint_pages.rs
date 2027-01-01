@@ -3338,24 +3338,26 @@ mod tests {
                 .map(|row| row.title.to_string())
                 .collect::<Vec<_>>()
         };
-        let capture = |label, ms| {
+        let capture = |label, ms, width, height| {
             if let Some(directory) = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW") {
+                surface.set_size(slint::PhysicalSize::new(width as u32, height as u32));
                 tick(ms);
                 view.window().request_redraw();
                 save_frame(
                     std::path::Path::new(&directory),
                     label,
-                    1200,
-                    760,
-                    draw(&surface, 1200, 760),
+                    width,
+                    height,
+                    draw(&surface, width, height),
                 );
             }
         };
         if std::env::var_os("FOCUSER_DASHBOARD_PREVIEW").is_some() {
             view.show().unwrap();
-            surface.set_size(slint::PhysicalSize::new(1200, 760));
         }
-        capture("block-lists-order-before.ppm", 0);
+        tick(0);
+        capture("block-lists-counts-normal.ppm", 300, 1220, 800);
+        capture("block-lists-counts-maximized.ppm", 301, 1920, 1080);
         let model = view.get_block_lists();
         let expected = ["Disabled", "Inactive", "Active", "Active 2"];
         assert_eq!(titles(), expected);
@@ -3371,7 +3373,7 @@ mod tests {
             assert!(model == view.get_block_lists());
             assert_eq!(titles(), expected);
             if index == 3 && !enabled {
-                capture("block-lists-order-after.ppm", 200);
+                capture("block-lists-order-after.ppm", 500, 1220, 800);
             }
             let row = view.get_block_lists().row_data(index).unwrap();
             assert_eq!(row.id.as_str(), id.as_str());

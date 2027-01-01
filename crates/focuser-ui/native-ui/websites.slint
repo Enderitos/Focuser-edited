@@ -99,38 +99,41 @@ component ListIconButton inherits ActionButton {
     Tooltip { text: @markdown("\{root.hint}"); }
 }
 
-component ListShortcuts inherits HorizontalLayout {
+component ListCountButton inherits ContentButton {
+    content-inset: 6px;
+    control-height: Theme.compact-control-height;
+}
+
+component ListShortcuts inherits Rectangle {
     in property <ListRow> item;
     callback rules(int, int);
-    spacing: Theme.control-gap;
-    ActionButton {
-        content-inset: 6px;
-        preferred-width: self.content-width;
-        horizontal-stretch: 0;
+    preferred-width: websites.content-width + applications.content-width + exceptions.content-width + 2 * Theme.control-gap;
+    preferred-height: exceptions.y + exceptions.height;
+    private property <length> apps-end: applications.x + applications.width + Theme.control-gap;
+    websites := ListCountButton {
+        width: min(root.width, self.content-width);
+        x: 0px; y: 0px;
         icon: @image-url("globe.svg");
         label: root.item.sites == 1 ? "1 site" : root.item.sites + " sites";
         hint: "Website rules for " + root.item.title;
-        control-height: Theme.compact-control-height;
         clicked => { root.rules(0, 0); }
     }
-    ActionButton {
-        content-inset: 6px;
-        preferred-width: self.content-width;
-        horizontal-stretch: 0;
+    applications := ListCountButton {
+        width: min(root.width, self.content-width);
+        x: websites.width + Theme.control-gap + self.width <= root.width ? websites.width + Theme.control-gap : 0px;
+        y: self.x == 0px ? websites.height : 0px;
         icon: @image-url("app-window.svg");
         label: root.item.apps == 1 ? "1 app" : root.item.apps + " apps";
         hint: "Application rules for " + root.item.title;
-        control-height: Theme.compact-control-height;
         clicked => { root.rules(5, 0); }
     }
-    ActionButton {
-        content-inset: 6px;
-        preferred-width: self.content-width;
-        horizontal-stretch: 0;
+    exceptions := ListCountButton {
+        width: min(root.width, self.content-width);
+        x: root.apps-end + self.width <= root.width ? root.apps-end : 0px;
+        y: applications.y + (self.x == 0px ? applications.height : 0px);
         icon: @image-url("shield-check.svg");
         label: root.item.exceptions == 1 ? "1 exception" : root.item.exceptions + " exceptions";
         hint: "Website exceptions for " + root.item.title;
-        control-height: Theme.compact-control-height;
         clicked => { root.rules(0, 1); }
     }
 }
@@ -172,14 +175,15 @@ component ListCard inherits Card {
     callback override-settings();
     callback override-toggle();
     callback rules(int, int);
-    in property <bool> wide: Theme.viewport-width >= Theme.wide-layout;
     vertical-stretch: 0;
     out property <length> override-row-offset: options.y;
     out property <length> count-row-bottom: shortcuts.y + shortcuts.height;
+    out property <length> count-gap: bottom.y - header.y - header.height;
+    out property <length> count-left-offset: bottom.x + shortcuts.x - header.x;
     VerticalLayout {
         padding: Theme.card-inset;
         spacing: Theme.control-gap;
-        HorizontalLayout {
+        header := HorizontalLayout {
             spacing: Theme.control-gap;
             VerticalLayout {
                 horizontal-stretch: 1;
@@ -203,11 +207,6 @@ component ListCard inherits Card {
                         }
                     }
                     ListStatus { item: root.item; }
-                    if root.wide: ListShortcuts {
-                        item: root.item;
-                        alignment: start;
-                        rules(page, tab) => { root.rules(page, tab); }
-                    }
                     Rectangle { horizontal-stretch: 1; }
                 }
                 if root.editing: HorizontalLayout {
@@ -269,17 +268,14 @@ component ListCard inherits Card {
             }
         }
         bottom := Rectangle {
-            property <bool> wrapped: !root.wide
-                && shortcuts.preferred-width + options.preferred-width + Theme.control-gap > self.width;
+            property <bool> wrapped: shortcuts.preferred-width + options.preferred-width + Theme.control-gap > self.width;
             height: self.wrapped ? shortcuts.height + Theme.control-gap + options.height : max(shortcuts.height, options.height);
             shortcuts := ListShortcuts {
                 x: 0px;
-                y: parent.wrapped ? 0px : (parent.height - self.height) / 2;
+                y: 0px;
                 item: root.item;
-                visible: !root.wide;
-                width: self.visible ? min(parent.width, self.preferred-width) : 0px;
-                height: self.visible ? self.preferred-height : 0px;
-                alignment: start;
+                width: min(parent.width, self.preferred-width);
+                height: self.preferred-height;
                 rules(page, tab) => { root.rules(page, tab); }
             }
             options := HorizontalLayout {
@@ -408,13 +404,24 @@ export component DuplicateSettingsTestWindow inherits Window {
 }
 
 export component ListCardLayoutTestWindow inherits Window {
+    default-font-family: "Inter Variable";
+    background: Theme.canvas;
     changed width => { Theme.viewport-width = root.width; }
+    out property <length> count-gap: card.count-gap;
+    out property <length> count-left-offset: card.count-left-offset;
     out property <length> card-width: card.width;
     out property <length> count-row-bottom: card.count-row-bottom;
     out property <length> override-row-offset: card.override-row-offset;
-    card := ListCard {
-        width: parent.width;
-        item: { title: "Work and research with a long descriptive block list name", sites: 25, apps: 12, exceptions: 3 };
+    VerticalLayout {
+        width: min(parent.width, Theme.content-max-width);
+        x: (parent.width - self.width) / 2;
+        padding-top: 12px;
+        alignment: start;
+        card := ListCard {
+            item: { title: "Work and research with a long descriptive block list name",
+                active: root.width >= 760px, enabled: true, protected: root.width >= 760px,
+                sites: 25, apps: 12, exceptions: 3 };
+        }
     }
 }
 
