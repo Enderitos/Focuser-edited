@@ -413,7 +413,21 @@ mod tests {
         drop(worker);
         assert!(TcpListener::bind(endpoint).is_err());
         drop(owner);
-        let replacement = TcpListener::bind(endpoint).unwrap();
+        // Winsock may still report the endpoint in use just after the last handle closes.
+        let deadline = Instant::now() + TIMEOUT;
+        let replacement = loop {
+            match TcpListener::bind(endpoint) {
+                Ok(listener) => break listener,
+                Err(error)
+                    if error.kind() == io::ErrorKind::AddrInUse && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(error) => {
+                    panic!("could not rebind {endpoint} after dropping the owner: {error}")
+                }
+            }
+        };
         assert!(TcpListener::bind(endpoint).is_err());
         drop(replacement);
     }
