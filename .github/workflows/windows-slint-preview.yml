@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 env:
-  SOURCE_SHA: ${{ github.repository == 'Enderitos/Focuser-edited' && github.ref_name == 'codex/focuser-1.0-personal-4833de2' && github.event_name == 'workflow_dispatch' && '1ce66b4a8964b965531f8d75a8e3f84f5d210d10' || github.sha }}
+  SOURCE_SHA: ${{ github.repository == 'Enderitos/Focuser-edited' && github.ref_name == 'codex/focuser-1.0-personal-4833de2' && github.event_name == 'workflow_dispatch' && '14e9edfa1ce55b312025452188de6c27e1ec61c2' || github.sha }}
   PERSONAL_EXCEPTION: ${{ github.repository == 'Enderitos/Focuser-edited' && github.ref_name == 'codex/focuser-1.0-personal-4833de2' && github.event_name == 'workflow_dispatch' }}
   SOURCE_BRANCH: ${{ github.ref_name }}
   PREVIEW_CI: ${{ github.run_id }}
@@ -74,7 +74,7 @@ jobs:
           $actual = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0 -or $actual -cne $env:SOURCE_SHA) { throw 'Unexpected personal source commit.' }
           $tree = git rev-parse 'HEAD^{tree}'
-          if ($LASTEXITCODE -ne 0 -or $tree -cne '77fa925fb9ffe4441aed61ba53c0dc10a963096b') { throw 'Unexpected personal source tree.' }
+          if ($LASTEXITCODE -ne 0 -or $tree -cne '4f4e7faba2358ce0777c9a016c4fb53023a2c735') { throw 'Unexpected personal source tree.' }
           if (git status --porcelain) { throw 'Personal source is dirty.' }
       - name: Check native runtime dependencies
         shell: pwsh

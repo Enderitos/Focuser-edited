@@ -65,7 +65,7 @@ jobs:
           if ($final) {
             if ($env:GITHUB_REPOSITORY -cne 'Enderitos/Focuser-edited' -or
                 $env:NATIVE_VARIANT -cne 'native-slint' -or
-                ($personalException -and $env:SOURCE_SHA -cne '1ce66b4a8964b965531f8d75a8e3f84f5d210d10') -or
+                ($personalException -and $env:SOURCE_SHA -cne '14e9edfa1ce55b312025452188de6c27e1ec61c2') -or
                 (!$personalException -and $env:SOURCE_SHA -cne $env:GITHUB_SHA) -or
                 $env:GITHUB_SHA -cne $env:PACKAGING_WORKFLOW_SHA) {
               throw 'Personal 1.0 setup requires the exact upstream Slint source and workflow revision.'
@@ -200,7 +200,7 @@ jobs:
               $validation = Find-ValidatedRun 'windows-tray-dashboard-checks.yml' 'focused' @(
                 'Verify Defender is active', 'Test native tray and protected Quit',
                 'Test Dashboard and Slint lifecycle', 'Compile the classic native fallback'
-              ) $env:SOURCE_SHA 53181832444
+              ) $env:SOURCE_SHA 53186201051
               if (-not $validation) { throw 'Missing successful Windows validation for the pinned application commit.' }
               "EXACT_SOURCE_WINDOWS_CI=$($validation.id)" >> $env:GITHUB_ENV
               "ORDINARY_CI=$($preview.id)" >> $env:GITHUB_ENV

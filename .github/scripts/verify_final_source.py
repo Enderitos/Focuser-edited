@@ -38,8 +38,8 @@ def git(*args):
     return subprocess.check_output(["git", *args]).decode("utf-8")
 
 
-PERSONAL_SOURCE = "1ce66b4a8964b965531f8d75a8e3f84f5d210d10"
-PERSONAL_TREE = "77fa925fb9ffe4441aed61ba53c0dc10a963096b"
+PERSONAL_SOURCE = "14e9edfa1ce55b312025452188de6c27e1ec61c2"
+PERSONAL_TREE = "4f4e7faba2358ce0777c9a016c4fb53023a2c735"
 
 
 def verify(personal=False):
