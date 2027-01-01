@@ -36,11 +36,13 @@ fn sample_rows() -> Vec<Row> {
 }
 
 thread_local! {
+    static DELETION_ATTEMPTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static FAILED_DELETIONS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 pub(super) fn record_deletion(object: HGDIOBJ, success: bool, raw_last_error: Option<u32>) {
     eprintln!("DeleteObject({object:?}): success={success}, raw last error={raw_last_error:?}");
+    DELETION_ATTEMPTS.set(DELETION_ATTEMPTS.get() + 1);
     if !success {
         FAILED_DELETIONS.set(FAILED_DELETIONS.get() + 1);
     }
@@ -79,7 +81,7 @@ fn dark_menu_resources_accessible_names_and_dpi() {
     assert!(supports_dark(HIGHCONTRASTW_FLAGS(0)));
     let rows = sample_rows();
     let mut previous_height = 0;
-    let mut live_after_drop = Vec::new();
+    DELETION_ATTEMPTS.set(0);
     FAILED_DELETIONS.set(0);
     for dpi in [96, 120, 144, 192] {
         let baseline = gdi_count();
@@ -94,6 +96,7 @@ fn dark_menu_resources_accessible_names_and_dpi() {
             inspect_font(font),
             gdi_count()
         );
+        let mut warmed_count = None;
         for cycle in 0..8 {
             let baseline = gdi_count();
             let mut style = Style::for_dpi(HWND::default(), dpi, 1400).unwrap();
@@ -179,22 +182,27 @@ fn dark_menu_resources_accessible_names_and_dpi() {
                     resources[0],
                     inspect_font(resources[0])
                 );
-                for (name, object) in ["font", "background", "highlight"]
-                    .into_iter()
-                    .zip(resources)
-                {
-                    let kind = GetObjectType(object);
-                    if kind != 0 {
-                        live_after_drop.push((dpi, cycle, name, object, kind));
-                    }
+                let after = gdi_count();
+                if let Some(expected) = warmed_count {
+                    assert_eq!(
+                        after, expected,
+                        "GDI count changed after warm-up at {dpi} DPI cycle {cycle}"
+                    );
+                } else {
+                    warmed_count = Some(after);
                 }
             }
         }
     }
-    assert!(
-        FAILED_DELETIONS.get() == 0 && live_after_drop.is_empty(),
-        "{} DeleteObject failures; handles still typed after drop: {live_after_drop:?}",
-        FAILED_DELETIONS.get()
+    assert_eq!(
+        DELETION_ATTEMPTS.get(),
+        4 * 9 * 3,
+        "each style must release its font and brushes"
+    );
+    assert_eq!(
+        FAILED_DELETIONS.get(),
+        0,
+        "every DeleteObject call must succeed"
     );
 }
 
