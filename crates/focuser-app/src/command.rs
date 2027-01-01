@@ -72,6 +72,11 @@ pub enum Command {
     CreateBlockList {
         name: String,
     },
+    /// Copy a block list's configuration into a new, unlocked list. Returns Unit.
+    DuplicateBlockList {
+        source_id: EntityId,
+        name: String,
+    },
     /// Rename a block list without replacing its rules or protection.
     RenameBlockList {
         id: EntityId,

@@ -260,7 +260,43 @@ fn bind_timed(
     on!(on_dashboard_retry, |page, view| {
         page.refresh_dashboard(&view);
     });
+    let weak = view.as_weak();
+    view.on_duplicate_name_error(move |name| {
+        let name = name.trim();
+        if name.is_empty() {
+            return "Enter a name for the duplicate.".into();
+        }
+        let normalized = name.to_lowercase();
+        if weak.upgrade().is_some_and(|view| {
+            view.get_lists()
+                .iter()
+                .any(|existing| existing.trim().to_lowercase() == normalized)
+        }) {
+            return "A block list with this name already exists.".into();
+        }
+        "".into()
+    });
+    on!(on_duplicate_list, |page, view, id, name| {
+        let result = id
+            .parse::<EntityId>()
+            .map_err(|_| "Choose a block list to copy.".to_owned())
+            .and_then(|source_id| {
+                execute(
+                    &page.state,
+                    Command::DuplicateBlockList {
+                        source_id,
+                        name: name.to_string(),
+                    },
+                )
+                .map_err(|error| error.to_string())
+            });
+        if result.is_ok() {
+            page.refresh(&view);
+        }
+        settings::feedback(&view, result.map(|_| "Block list duplicated."));
+    });
     on!(on_settings_refresh, |page, view| {
+        page.load_list_status(&view, false);
         let result = settings::refresh(&view, &page.state);
         settings::feedback(&view, result.map(|()| ""));
     });
@@ -687,6 +723,7 @@ fn bind_timed(
             match view.get_page() {
                 3 => page.refresh_dashboard_on_focus(&view),
                 4 => {
+                    page.load_list_status(&view, false);
                     if let Err(error) = settings::refresh(&view, &page.state) {
                         settings::feedback(&view, Err(error));
                     }
@@ -990,6 +1027,9 @@ impl Page {
             }
             _ => None,
         };
+        if view.get_page() == 4 {
+            settings::publish_duplicate_sources(view, &self.lists, self.focus_lock);
+        }
         true
     }
 

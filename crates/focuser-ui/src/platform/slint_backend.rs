@@ -5,7 +5,7 @@ use chrono::NaiveDate;
 use focuser_app::{Command, CommandResult};
 use focuser_common::{
     pomodoro::PomodoroStatus,
-    types::{AppMatchType, BlockList, EntityId, ExceptionRule, UsageStat, WebsiteRule},
+    types::{AppMatchType, BlockList, EntityId, ExceptionRule, Lock, UsageStat, WebsiteRule},
 };
 use focuser_core::intentional_override::{OverrideReply, OverrideRequest};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -126,12 +126,13 @@ pub(super) struct ListSummary {
     pub website_count: usize,
     pub application_count: usize,
     pub exception_count: usize,
+    pub list_allowance: bool,
 }
 
 impl From<&BlockList> for ListSummary {
     fn from(list: &BlockList) -> Self {
         Self {
-            list: BlockList {
+            list: redact_list_credentials(BlockList {
                 id: list.id,
                 name: list.name.clone(),
                 enabled: list.enabled,
@@ -151,12 +152,38 @@ impl From<&BlockList> for ListSummary {
                 intentional_override_protection: list.intentional_override_protection.clone(),
                 created_at: list.created_at,
                 updated_at: list.updated_at,
-            },
+            }),
             website_count: list.websites.len(),
             application_count: list.applications.len(),
             exception_count: list.exceptions.len(),
+            list_allowance: list.shared_allowance.is_some()
+                || matches!(
+                    list.breaks,
+                    Some(focuser_common::types::BreakConfig::Allowance { .. })
+                ),
         }
     }
+}
+
+// Preserve the lock method and override question for the existing editors.
+fn redact_list_credentials(mut list: BlockList) -> BlockList {
+    fn redact(lock: &mut Option<Lock>) {
+        if let Some(Lock::Password { hash }) = lock {
+            hash.clear();
+        }
+    }
+
+    redact(&mut list.lock);
+    if let Some(scope) = &mut list.scheduled_protection {
+        redact(&mut scope.lock);
+    }
+    if let Some(scope) = &mut list.intentional_override_protection {
+        redact(&mut scope.lock);
+    }
+    if let Some(config) = &mut list.intentional_override {
+        config.answer_hash.clear();
+    }
+    list
 }
 
 #[derive(Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,6 +332,7 @@ pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
             let refresh_tray = matches!(
                 command.as_ref(),
                 Command::DeleteBlockList { .. }
+                    | Command::DuplicateBlockList { .. }
                     | Command::ToggleBlockList { .. }
                     | Command::UpdateSchedule { .. }
                     | Command::SetIntentionalOverride { .. }
@@ -316,7 +344,12 @@ pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
             if refresh_tray {
                 tray::notify_overrides_changed();
             }
-            reply(response)
+            match response {
+                CommandResult::BlockLists(lists) => reply(CommandResult::BlockLists(
+                    lists.into_iter().map(redact_list_credentials).collect(),
+                )),
+                _ => reply(response),
+            }
         }
         Request::Override(action) => {
             let request = match action {
@@ -542,6 +575,7 @@ fn allowed(command: &Command) -> bool {
     match command {
         Command::ListBlockLists
         | Command::CreateBlockList { .. }
+        | Command::DuplicateBlockList { .. }
         | Command::RenameBlockList { .. }
         | Command::DeleteBlockList { .. }
         | Command::ToggleBlockList { .. }
@@ -687,6 +721,53 @@ mod tests {
                 .unwrap()
                 .applications
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn duplicate_block_list_ipc_keeps_verifiers_in_the_backend() {
+        use focuser_common::types::{IntentionalOverride, Protection};
+
+        let db = Database::open_in_memory().unwrap();
+        let mut list = BlockList::new("Original");
+        list.intentional_override = Some(IntentionalOverride {
+            enabled: true,
+            question: "What is the goal?".into(),
+            answer_hash: "private-answer-verifier".into(),
+        });
+        list.lock = Some(Lock::Password {
+            hash: "private-lock-verifier".into(),
+        });
+        list.protection = Some(Protection::for_duration(60));
+        db.create_block_list(&list).unwrap();
+        let state = AppState::new_headless(BlockEngine::new(db).unwrap());
+
+        let response = dispatch(
+            &state,
+            Request::Command(Box::new(Command::DuplicateBlockList {
+                source_id: list.id,
+                name: "Copy".into(),
+            })),
+        )
+        .unwrap();
+        assert_eq!(response, serde_json::to_value(CommandResult::Unit).unwrap());
+        for request in [
+            Request::ListSnapshot {
+                selected: None,
+                include_rules: false,
+            },
+            Request::Command(Box::new(Command::ListBlockLists)),
+        ] {
+            let response = dispatch(&state, request).unwrap().to_string();
+            assert!(!response.contains("private-answer-verifier"));
+            assert!(!response.contains("private-lock-verifier"));
+        }
+        let engine = state.engine.lock().unwrap();
+        assert!(engine.block_lists()[0].has_active_protection());
+        assert!(!engine.block_lists()[1].has_active_protection());
+        assert_eq!(
+            engine.block_lists()[1].intentional_override,
+            list.intentional_override
         );
     }
 

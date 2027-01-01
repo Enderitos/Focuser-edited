@@ -97,6 +97,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $cargoArgs = @('--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'focuser-ui', '--no-default-features', '--features', 'native-slint', '--bin', 'focuser-ui')
           cargo test @cargoArgs platform::slint_websites
+          cargo test @cargoArgs platform::slint_backend::tests::duplicate_block_list_ipc_keeps_verifiers_in_the_backend -- --exact
+          cargo test --locked --target x86_64-pc-windows-msvc -p focuser-core -p focuser-app --lib duplicate_block_list
           cargo test @cargoArgs allowance -- --skip platform::slint_websites
           cargo test @cargoArgs blocker::tests::
           cargo test @cargoArgs foreground_watcher

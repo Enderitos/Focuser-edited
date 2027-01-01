@@ -449,6 +449,38 @@ component DropdownRow inherits Rectangle {
     }
 }
 
+export enum StatusTone { positive, neutral, protected, warning, exhausted }
+
+export component StatusIndicator inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> hint;
+    in property <StatusTone> tone: StatusTone.neutral;
+    in property <image> icon;
+    private property <color> ink: root.tone == StatusTone.positive ? Theme.success
+        : root.tone == StatusTone.protected ? Theme.accent-text
+        : root.tone == StatusTone.warning ? Theme.warning
+        : root.tone == StatusTone.exhausted ? Theme.error : Theme.muted;
+    alignment: start;
+    spacing: 6px;
+    Rectangle {
+        width: 14px;
+        if root.icon == @image-url(""): Rectangle {
+            width: 7px; height: 7px; border-radius: 4px; background: root.ink;
+        }
+        if root.icon != @image-url(""): Image {
+            width: 14px; height: 14px; source: root.icon; colorize: root.ink;
+        }
+    }
+    Copy {
+        text: root.label;
+        color: root.ink;
+        font-size: Theme.secondary-size;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        if root.hint != "": Tooltip { text: @markdown("\{root.hint}"); }
+    }
+}
+
 export component ComboBox inherits Rectangle {
     in property <[string]> model;
     // The branch replaces the trailing choices in the primary popup. The
@@ -542,6 +574,10 @@ export component ComboBox inherits Rectangle {
     }
     in property <bool> enabled: true;
     in-out property <int> current-index: 0;
+    in property <string> placeholder;
+    in property <string> status-label;
+    in property <image> status-icon;
+    in property <StatusTone> status-tone: StatusTone.neutral;
     out property <string> current-value: root.model[root.current-index];
     out property <bool> has-focus: keys.has-focus || menu.is-open;
     out property <bool> popup-open: menu.is-open;
@@ -710,18 +746,24 @@ export component ComboBox inherits Rectangle {
             }
         }
     }
-    if selected-label.preferred-width + 46px > root.width: Tooltip { text: @markdown("\{root.current-value}"); }
+    if root.current-value != "" && selected-label.preferred-width > selected-label.width: Tooltip { text: @markdown("\{root.current-value}"); }
     HorizontalLayout {
         padding-left: 11px;
         padding-right: 11px;
         spacing: 8px;
         selected-label := Copy {
-            text: root.current-value;
+            text: root.current-index >= 0 ? root.current-value : root.placeholder;
             color: root.enabled ? Theme.ink : Theme.disabled-ink;
             vertical-alignment: center;
             overflow: elide;
             horizontal-stretch: 1;
             accessible-role: none;
+        }
+        if root.status-label != "": StatusIndicator {
+            horizontal-stretch: 0;
+            label: root.status-label;
+            icon: root.status-icon;
+            tone: root.status-tone;
         }
         Image {
             width: 14px;
@@ -1142,38 +1184,6 @@ export component UnderlineTabs inherits Rectangle {
         y: parent.height - self.height;
         x: 13px + root.tab-width * (Theme.slide-duration == 0ms ? root.current-index : root.animated-index);
         background: Theme.accent-text;
-    }
-}
-
-export enum StatusTone { positive, neutral, protected, warning, exhausted }
-
-export component StatusIndicator inherits HorizontalLayout {
-    in property <string> label;
-    in property <string> hint;
-    in property <StatusTone> tone: StatusTone.neutral;
-    in property <image> icon;
-    private property <color> ink: root.tone == StatusTone.positive ? Theme.success
-        : root.tone == StatusTone.protected ? Theme.accent-text
-        : root.tone == StatusTone.warning ? Theme.warning
-        : root.tone == StatusTone.exhausted ? Theme.error : Theme.muted;
-    alignment: start;
-    spacing: 6px;
-    Rectangle {
-        width: 14px;
-        if root.icon == @image-url(""): Rectangle {
-            width: 7px; height: 7px; border-radius: 4px; background: root.ink;
-        }
-        if root.icon != @image-url(""): Image {
-            width: 14px; height: 14px; source: root.icon; colorize: root.ink;
-        }
-    }
-    Copy {
-        text: root.label;
-        color: root.ink;
-        font-size: Theme.secondary-size;
-        vertical-alignment: center;
-        wrap: word-wrap;
-        if root.hint != "": Tooltip { text: @markdown("\{root.hint}"); }
     }
 }
 

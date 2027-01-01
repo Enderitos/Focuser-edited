@@ -1,17 +1,75 @@
 use std::{fs, io::Read, path::Path};
 
 use focuser_app::{Command, CommandResult, command::BrowserStatus};
+use focuser_common::types::EntityId;
+use slint::Model;
 
 use super::{WebsitesWindow, model};
 use crate::{
     native,
     platform::{
         settings_files::Picker,
-        slint_backend::{Backend, Request, SettingsStatus, execute},
-        slint_websites::{SettingsBrowser, SettingsValues},
+        slint_backend::{Backend, ListSummary, Request, SettingsStatus, execute},
+        slint_websites::{DuplicateSource, SettingsBrowser, SettingsValues},
     },
     sound,
 };
+
+pub(super) fn publish_duplicate_sources(
+    view: &WebsitesWindow,
+    lists: &[ListSummary],
+    focus_lock: Option<EntityId>,
+) {
+    let rows: Vec<_> = lists
+        .iter()
+        .map(|summary| {
+            let list = &summary.list;
+            let protected = list.has_active_protection()
+                || focus_lock == Some(list.id)
+                || list
+                    .intentional_override_protection
+                    .as_ref()
+                    .is_some_and(|scope| scope.is_active());
+            let protection = if list.temporary_unlock_until().is_some() {
+                "Temporary edit"
+            } else if protected {
+                "Protected"
+            } else {
+                "Unlocked"
+            };
+            let schedule = if list.schedule.is_some() {
+                "Schedule included"
+            } else {
+                "No schedule"
+            };
+            let allowances = if summary.list_allowance {
+                "Allowance included"
+            } else {
+                "No list allowance"
+            };
+            let override_status = match &list.intentional_override {
+                Some(config) if config.enabled => "Enabled · Included",
+                Some(_) => "Disabled · Included",
+                None => "Unconfigured",
+            };
+            let websites = summary.website_count;
+            let apps = summary.application_count;
+            let site_label = if websites == 1 { "website" } else { "websites" };
+            let app_label = if apps == 1 { "app" } else { "apps" };
+            DuplicateSource {
+                id: list.id.to_string().into(),
+                rules: format!("{websites} {site_label} · {apps} {app_label}").into(),
+                schedule_allowances: format!("{schedule} · {allowances}").into(),
+                override_status: override_status.into(),
+                protection: protection.into(),
+                protected,
+            }
+        })
+        .collect();
+    if !view.get_duplicate_sources().iter().eq(rows.iter().cloned()) {
+        view.set_duplicate_sources(model(rows));
+    }
+}
 
 pub(super) fn refresh(view: &WebsitesWindow, state: &Backend) -> Result<(), String> {
     let SettingsStatus {

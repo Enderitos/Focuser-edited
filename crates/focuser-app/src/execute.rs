@@ -53,6 +53,33 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
             Ok(CommandResult::BlockList(Box::new(list)))
         }
 
+        Command::DuplicateBlockList { source_id, name } => {
+            // The source is read-only, including when protected. Storage
+            // chooses every field and identity that enters the new record.
+            engine
+                .db()
+                .duplicate_block_list(source_id, &name)
+                .map_err(|error| {
+                    use focuser_common::FocuserError;
+                    match error {
+                        FocuserError::BlockListNotFound(_) | FocuserError::InvalidConfig(_) => {
+                            error.into()
+                        }
+                        FocuserError::AllowanceConflict(_) => CommandError::AllowanceConflict(
+                            "The copy would overlap a protected allowance.".into(),
+                        ),
+                        _ => CommandError::Internal("Could not duplicate the block list.".into()),
+                    }
+                })?;
+            engine.refresh().map_err(|_| {
+                CommandError::Internal(
+                    "Block list duplicated. Could not refresh the block lists.".into(),
+                )
+            })?;
+            ctx.sync_hosts(&engine);
+            Ok(CommandResult::Unit)
+        }
+
         Command::RenameBlockList { id, name } => {
             ensure_unprotected(&engine, id)?;
             let mut list = engine.db().get_block_list(id)?;
@@ -1446,6 +1473,85 @@ mod tests {
         .as_block_list()
         .unwrap()
         .clone()
+    }
+
+    #[test]
+    fn duplicate_block_list_keeps_unlocked_and_protected_sources_independent() {
+        for locked in [false, true] {
+            let db = Database::open_in_memory().unwrap();
+            let mut source = BlockList::new("Work");
+            source.websites.push(WebsiteRule::domain("blocked.example"));
+            if locked {
+                source.protection = Some(Protection::for_duration(60));
+                source.lock = Some(Lock::password("lock secret").unwrap());
+            }
+            db.create_block_list(&source).unwrap();
+            let ctx = AppContext::new_headless(BlockEngine::new(db).unwrap());
+            let rules_before = ctx.engine.lock().unwrap().compile_extension_rules();
+            let result = execute(
+                &ctx,
+                Command::DuplicateBlockList {
+                    source_id: source.id,
+                    name: "Work (Copy)".into(),
+                },
+            )
+            .unwrap();
+            assert!(matches!(result, CommandResult::Unit));
+
+            let copy = ctx.engine.lock().unwrap().block_lists()[1].clone();
+            assert!(copy.enabled);
+            assert!(copy.lock.is_none() && !copy.has_active_protection());
+            assert_eq!(
+                ctx.engine.lock().unwrap().check_domain("blocked.example"),
+                Some("Work")
+            );
+
+            assert_eq!(
+                serde_json::to_value(ctx.engine.lock().unwrap().compile_extension_rules()).unwrap(),
+                serde_json::to_value(&rules_before).unwrap(),
+            );
+            execute(
+                &ctx,
+                Command::ToggleBlockList {
+                    id: copy.id,
+                    enabled: false,
+                },
+            )
+            .unwrap();
+            execute(&ctx, Command::DeleteBlockList { id: copy.id }).unwrap();
+            if locked {
+                assert!(matches!(
+                    execute(
+                        &ctx,
+                        Command::ToggleBlockList {
+                            id: source.id,
+                            enabled: false
+                        }
+                    ),
+                    Err(CommandError::Protected)
+                ));
+                assert!(matches!(
+                    execute(
+                        &ctx,
+                        Command::RemoveWebsiteRule {
+                            list_id: source.id,
+                            rule_id: source.websites[0].id
+                        }
+                    ),
+                    Err(CommandError::Protected)
+                ));
+            }
+            let engine = ctx.engine.lock().unwrap();
+            assert_eq!(engine.check_domain("blocked.example"), Some("Work"));
+            assert_eq!(
+                serde_json::to_value(engine.compile_extension_rules()).unwrap(),
+                serde_json::to_value(rules_before).unwrap()
+            );
+            assert_eq!(
+                serde_json::to_value(&engine.block_lists()[0]).unwrap(),
+                serde_json::to_value(&source).unwrap()
+            );
+        }
     }
 
     #[test]

@@ -223,6 +223,11 @@ export type Command =
 { cmd: "create_block_list"; args: {
 	name: string,
 } } | 
+/**  Copy a block list's configuration into a new, unlocked list. Returns Unit. */
+{ cmd: "duplicate_block_list"; args: {
+	source_id: string,
+	name: string,
+} } | 
 /**  Rename a block list without replacing its rules or protection. */
 { cmd: "rename_block_list"; args: {
 	id: string,

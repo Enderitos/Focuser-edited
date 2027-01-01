@@ -1,6 +1,6 @@
 import { Modal } from "modal.slint";
 import { AboutSlint, ScrollView } from "std-widgets.slint";
-import { StatusIndicator, StatusTone, ContentButton, HoldAction, Card, Copy, Theme, Toggle, LineEdit } from "theme.slint";
+import { StatusIndicator, StatusTone, ContentButton, HoldAction, BlockListPicker, Card, Copy, Theme, Toggle, LineEdit } from "theme.slint";
 
 export struct SettingsValues {
     ready: bool,
@@ -142,9 +142,106 @@ component SettingNumber inherits SettingRow {
     }
 }
 
+export struct DuplicateSource {
+    id: string,
+    rules: string,
+    schedule-allowances: string,
+    override-status: string,
+    protection: string,
+    protected: bool,
+}
+
+component DuplicateSummary inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    spacing: 3px;
+    Caption { text: root.label; }
+    Copy { text: root.value; wrap: word-wrap; }
+}
+
+export component DuplicateBlockLists inherits Section {
+    in property <[string]> names;
+    in property <[DuplicateSource]> sources;
+    in property <bool> enabled: true;
+    pure callback name-error(string) -> string;
+    callback duplicate(string, string);
+    out property <bool> source-open: source.popup-open;
+    public function open-source() { source.open-menu(); }
+
+    private property <DuplicateSource> selected-source: root.sources[source.current-index];
+    private property <string> default-name: source.current-index >= 0 ? source.current-value + " (Copy)" : "";
+    private property <string> validation: root.selected-source.id == "" ? "" : root.name-error(destination.text);
+    changed default-name => { destination.text = root.default-name; }
+
+    heading: "Block lists";
+    icon: @image-url("list-checks.svg");
+    SettingRow {
+        label: "Duplicate block list";
+        description: "Copy a list without changing the original";
+        icon: @image-url("copy.svg");
+        ContentButton {
+            label: "Duplicate";
+            icon: @image-url("copy.svg");
+            primary: true;
+            control-height: Theme.compact-control-height;
+            enabled: root.enabled && root.selected-source.id != "" && destination.text != "" && root.validation == "";
+            clicked => { root.duplicate(root.selected-source.id, destination.text); }
+        }
+    }
+    VerticalLayout {
+        spacing: 6px;
+        Caption { text: "Block list to copy"; }
+        source := BlockListPicker {
+            model: root.names;
+            list-index: root.names.length == 0 ? -1 : 0;
+            enabled: root.enabled && root.names.length > 0;
+            accessible-label: "Block list to copy";
+            placeholder: "No block lists";
+            status-label: root.selected-source.protection;
+            status-icon: root.selected-source.protected ? @image-url("lock.svg") : @image-url("lock-open.svg");
+            status-tone: root.selected-source.protected ? StatusTone.protected : StatusTone.neutral;
+        }
+    }
+    VerticalLayout {
+        spacing: 6px;
+        Caption { text: "Name of duplicated list"; }
+        destination := LineEdit {
+            text: root.default-name;
+            accessible-label: "Name of duplicated list";
+            enabled: root.enabled && root.selected-source.id != "";
+        }
+        if root.validation != "" && destination.text != "": Caption {
+            text: root.validation;
+            color: Theme.warning;
+            accessible-live-region: polite;
+        }
+    }
+    if root.selected-source.id != "": VerticalLayout {
+        spacing: Theme.card-gap;
+        Rectangle { height: 1px; background: Theme.border; }
+        DuplicateSummary { label: "Rules copied"; value: root.selected-source.rules; }
+        DuplicateSummary { label: "Schedule & allowances"; value: root.selected-source.schedule-allowances; }
+        DuplicateSummary { label: "Intentional Override"; value: root.selected-source.override-status; }
+        HorizontalLayout {
+            spacing: Theme.control-gap;
+            Caption { text: "New list's protection"; horizontal-stretch: 1; }
+            StatusIndicator {
+                horizontal-stretch: 0;
+                label: "Unlocked";
+                tone: StatusTone.positive;
+                icon: @image-url("lock-open.svg");
+            }
+        }
+    }
+}
+
 export component SettingsPage inherits VerticalLayout {
     in property <SettingsValues> values;
     in property <[SettingsBrowser]> browsers;
+    in property <[string]> list-names;
+    in property <[DuplicateSource]> duplicate-sources;
+    pure callback duplicate-name-error(string) -> string;
+    callback duplicate-list(string, string);
     in property <string> notice;
     in property <bool> failed;
     callback save(string, string);
@@ -212,6 +309,13 @@ export component SettingsPage inherits VerticalLayout {
             height: self.preferred-height;
             padding-bottom: Theme.control-gap;
             spacing: Theme.section-gap;
+            DuplicateBlockLists {
+                enabled: root.pending == "";
+                names: root.list-names;
+                sources: root.duplicate-sources;
+                name-error(value) => { root.duplicate-name-error(value) }
+                duplicate(id, name) => { root.duplicate-list(id, name); }
+            }
             Section {
                 heading: "General";
                 icon: @image-url("settings.svg");

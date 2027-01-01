@@ -92,6 +92,88 @@ pub(super) fn save_frame(
 }
 
 #[test]
+fn duplicate_settings_section_renders_at_normal_and_constrained_widths() {
+    use super::{DuplicateSettingsTestWindow, DuplicateSource};
+    use slint::{ModelRc, VecModel, platform::Key};
+
+    let (surface, advance) = setup();
+    let view = DuplicateSettingsTestWindow::new().unwrap();
+    view.set_names(ModelRc::new(VecModel::from(vec![
+        "Work Focus".into(),
+        "Research, reading and reference material for the afternoon".into(),
+        "Evening".into(),
+    ])));
+    view.set_sources(ModelRc::new(VecModel::from(vec![
+        DuplicateSource {
+            id: "work".into(),
+            rules: "14 websites · 2 apps".into(),
+            schedule_allowances: "Schedule included · Allowance included".into(),
+            override_status: "Enabled · Included".into(),
+            protection: "Protected".into(),
+            protected: true,
+        },
+        DuplicateSource {
+            id: "research".into(),
+            rules: "5 websites · 0 apps".into(),
+            schedule_allowances: "No schedule · No list allowance".into(),
+            override_status: "Unconfigured".into(),
+            protection: "Unlocked".into(),
+            protected: false,
+        },
+        DuplicateSource::default(),
+    ])));
+    let output = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW");
+    view.show().unwrap();
+    for (index, (label, logical_width, scale)) in [("normal", 850, 1.0), ("constrained", 380, 1.25)]
+        .into_iter()
+        .enumerate()
+    {
+        let time = index as u64 * 1_000;
+        let width = (logical_width as f32 * scale) as usize;
+        let height = (560.0 * scale) as usize;
+        view.window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+            });
+        surface.set_size(PhysicalSize::new(width as u32, height as u32));
+        advance(time);
+        let closed = draw(&surface, width, height);
+        if let Some(path) = &output {
+            save_frame(
+                std::path::Path::new(path),
+                &format!("settings-duplicate-{label}.ppm"),
+                width,
+                height,
+                closed.clone(),
+            );
+        }
+
+        view.invoke_open_source();
+        advance(time + 300);
+        let opened = draw(&surface, width, height);
+        if let Some(path) = &output {
+            save_frame(
+                std::path::Path::new(path),
+                &format!("settings-duplicate-{label}-open.ppm"),
+                width,
+                height,
+                opened.clone(),
+            );
+        }
+        assert!(view.get_source_open());
+        assert_ne!(closed, opened);
+
+        view.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Escape.into(),
+        });
+        assert!(
+            !view.get_source_open(),
+            "Escape closes the popup immediately"
+        );
+    }
+}
+
+#[test]
 fn page_entry_motion_restarts_only_for_new_non_dashboard_pages() {
     use super::WebsitesWindow;
 

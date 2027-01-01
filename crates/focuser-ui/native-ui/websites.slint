@@ -3,8 +3,8 @@ export { ApplicationRow, DiscoveredApp }
 import { Modal } from "modal.slint";
 import { ListView, ScrollView, TextEdit } from "std-widgets.slint";
 import "InterVariable.ttf";
-import { SettingsPage, SettingsValues, SettingsBrowser } from "settings.slint";
-export { SettingsValues, SettingsBrowser }
+import { SettingsPage, SettingsValues, SettingsBrowser, DuplicateBlockLists, DuplicateSource } from "settings.slint";
+export { SettingsValues, SettingsBrowser, DuplicateSource }
 import { DashboardPage, DashboardStat, DashboardRank, ChartDay, ChartLine, LineTrace } from "dashboard.slint";
 export { DashboardStat, DashboardRank, ChartDay, ChartLine }
 
@@ -372,6 +372,24 @@ export component AllowanceCardLayoutTestWindow inherits Window {
     }
 }
 
+export component DuplicateSettingsTestWindow inherits Window {
+    default-font-family: "Inter Variable";
+    in property <[string]> names;
+    in property <[DuplicateSource]> sources;
+    out property <bool> source-open: section.source-open;
+    changed width => { Theme.viewport-width = root.width; }
+    background: Theme.canvas;
+    public function open-source() { section.open-source(); }
+    VerticalLayout {
+        padding: Theme.page-inset;
+        alignment: start;
+        section := DuplicateBlockLists {
+            names: root.names;
+            sources: root.sources;
+        }
+    }
+}
+
 export component ListCardLayoutTestWindow inherits Window {
     changed width => { Theme.viewport-width = root.width; }
     out property <length> card-width: card.width;
@@ -592,6 +610,9 @@ export component WebsitesWindow inherits Window {
     in property <[string]> schedule-remaining-digits;
     in property <SettingsValues> settings-values;
     in property <[SettingsBrowser]> settings-browsers;
+    in property <[DuplicateSource]> duplicate-sources;
+    pure callback duplicate-name-error(string) -> string;
+    callback duplicate-list(string, string);
     in property <string> settings-notice;
     in property <bool> settings-failed;
     callback settings-refresh();
@@ -986,6 +1007,10 @@ export component WebsitesWindow inherits Window {
                 x: (parent.width - self.width) / 2;
                 values: root.settings-values;
                 browsers: root.settings-browsers;
+                list-names: root.lists;
+                duplicate-sources: root.duplicate-sources;
+                duplicate-name-error(value) => { root.duplicate-name-error(value) }
+                duplicate-list(id, name) => { root.duplicate-list(id, name); }
                 notice: root.settings-notice;
                 failed: root.settings-failed;
                 save(key, value) => { root.settings-save(key, value); }
@@ -1461,7 +1486,7 @@ export component OverrideDialog inherits Window {
     callback edited(string);
     callback submit();
     callback dismiss();
-    public function focus-entry() { if root.stage == OverrideStage.answer { answer-input.focus(); } else { entry.focus(); } }
+    public function focus-entry() { if root.stage == OverrideStage.answer { answer-input.focus-answer(); } else { entry.focus(); } }
 
     VerticalLayout {
         padding: 22px;

@@ -9,8 +9,8 @@ mod pomodoro;
 
 use focuser_common::error::{FocuserError, Result};
 use focuser_common::pomodoro::PomodoroSession;
-use focuser_common::types::{BlockList, BlockedEvent, EntityId, UsageStat};
-use rusqlite::Connection;
+use focuser_common::types::{BlockList, BlockedEvent, EntityId, UsageStat, new_id};
+use rusqlite::{Connection, OptionalExtension};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tracing::info;
@@ -90,6 +90,91 @@ impl Database {
         insert_block_list(&tx, list)?;
         tx.commit()
             .map_err(|e| FocuserError::Database(e.to_string()))?;
+        self.block_lists_changed();
+        Ok(())
+    }
+
+    /// Copy configuration using a consistent source snapshot and a new list identity.
+    pub fn duplicate_block_list(&self, source_id: EntityId, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(FocuserError::InvalidConfig(
+                "Enter a name for the duplicate.".into(),
+            ));
+        }
+
+        let database_error = |error: rusqlite::Error| FocuserError::Database(error.to_string());
+        let mut conn = self.conn_lock()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(database_error)?;
+        let source = read_block_list(&tx, source_id)?;
+        {
+            let normalized = name.to_lowercase();
+            let mut query = tx
+                .prepare_cached("SELECT name FROM block_lists")
+                .map_err(database_error)?;
+            let mut rows = query.query([]).map_err(database_error)?;
+            while let Some(row) = rows.next().map_err(database_error)? {
+                let existing: String = row.get(0).map_err(database_error)?;
+                if existing.trim().to_lowercase() == normalized {
+                    return Err(FocuserError::InvalidConfig(
+                        "A block list with this name already exists.".into(),
+                    ));
+                }
+            }
+        }
+
+        let mut copy = BlockList {
+            enabled: source.enabled,
+            websites: source.websites,
+            applications: source.applications,
+            exceptions: source.exceptions,
+            schedule: source.schedule,
+            breaks: source.breaks,
+            shared_allowance: source.shared_allowance,
+            intentional_override: source.intentional_override,
+            ..BlockList::new(name)
+        };
+        for rule in &mut copy.websites {
+            rule.id = new_id();
+        }
+        for rule in &mut copy.applications {
+            rule.id = new_id();
+        }
+        for rule in &mut copy.exceptions {
+            rule.id = new_id();
+        }
+        if let Some(schedule) = &mut copy.schedule {
+            schedule.id = new_id();
+        }
+
+        // Preserve created_at ordering even after a backward clock adjustment.
+        let last: Option<String> = tx
+            .query_row(
+                "SELECT created_at FROM block_lists ORDER BY created_at DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(database_error)?;
+        if let Some(last) = last {
+            let last = last
+                .parse::<chrono::DateTime<chrono::Utc>>()
+                .map_err(|_| FocuserError::Database("Invalid block list creation time".into()))?;
+            if copy.created_at <= last {
+                copy.created_at = last
+                    .checked_add_signed(chrono::Duration::nanoseconds(1))
+                    .ok_or_else(|| {
+                        FocuserError::Database("Block list creation time out of range".into())
+                    })?;
+                copy.updated_at = copy.created_at;
+            }
+        }
+
+        allowance::ensure_no_shared_conflict(&tx, None, &copy)?;
+        insert_block_list(&tx, &copy)?;
+        tx.commit().map_err(database_error)?;
         self.block_lists_changed();
         Ok(())
     }
@@ -199,20 +284,7 @@ impl Database {
             .conn
             .lock()
             .map_err(|e| FocuserError::Database(e.to_string()))?;
-        let json: String = conn
-            .query_row(
-                "SELECT data FROM block_lists WHERE id = ?1",
-                rusqlite::params![id.to_string()],
-                |row| row.get(0),
-            )
-            .map_err(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => {
-                    FocuserError::BlockListNotFound(id.to_string())
-                }
-                _ => FocuserError::Database(e.to_string()),
-            })?;
-        let list: BlockList = serde_json::from_str(&json)?;
-        Ok(list)
+        read_block_list(&conn, id)
     }
 
     pub fn list_block_lists(&self) -> Result<Vec<BlockList>> {
@@ -737,6 +809,21 @@ impl Database {
     }
 }
 
+fn read_block_list(conn: &Connection, id: EntityId) -> Result<BlockList> {
+    let json: String = conn
+        .query_row(
+            "SELECT data FROM block_lists WHERE id = ?1",
+            rusqlite::params![id.to_string()],
+            |row| row.get(0),
+        )
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => FocuserError::BlockListNotFound(id.to_string()),
+            _ => FocuserError::Database(e.to_string()),
+        })?;
+    let list: BlockList = serde_json::from_str(&json)?;
+    Ok(list)
+}
+
 fn insert_block_list(conn: &Connection, list: &BlockList) -> Result<()> {
     let json = serde_json::to_string(list)?;
     conn.execute(
@@ -759,6 +846,231 @@ fn insert_block_list(conn: &Connection, list: &BlockList) -> Result<()> {
 mod tests {
     use super::*;
     use focuser_common::types::BlockList;
+
+    #[test]
+    fn duplicate_block_list_copies_configuration_without_runtime_state() {
+        use chrono::{NaiveTime, Weekday};
+        use focuser_common::{
+            allowance::{Allowance, AllowanceMatch, SharedAllowanceConfig},
+            types::{
+                AllowancePeriod, AppMatchType, AppRule, BreakConfig, ExceptionRule,
+                IntentionalOverride, IntentionalOverrideProtection, Lock, Protection, Schedule,
+                ScheduledProtection, TimeSlot, WebsiteRule,
+            },
+        };
+
+        let db = Database::open_in_memory().unwrap();
+        let mut source = BlockList::new("Work");
+        source.websites.push(WebsiteRule::wildcard("*.example"));
+        source.applications = vec![
+            AppRule {
+                id: new_id(),
+                enabled: false,
+                match_type: AppMatchType::ExecutableFolder {
+                    path: r"C:\Games".into(),
+                    include_subfolders: true,
+                },
+            },
+            AppRule::window_title("Game"),
+        ];
+        source
+            .exceptions
+            .push(ExceptionRule::domain("docs.example"));
+        source.schedule = Some(Schedule {
+            id: new_id(),
+            name: "Work hours".into(),
+            enabled: true,
+            time_slots: vec![TimeSlot {
+                day: Weekday::Mon,
+                start: NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
+                end: NaiveTime::from_hms_opt(17, 0, 0).unwrap(),
+            }],
+        });
+        source.breaks = Some(BreakConfig::Allowance {
+            allowed_minutes: 3,
+            period: AllowancePeriod::PerHour,
+            track_active_only: false,
+        });
+        source.shared_allowance = Some(SharedAllowanceConfig { minutes: 4 });
+        let config = IntentionalOverride {
+            enabled: false,
+            question: "What is the goal?".into(),
+            answer_hash: IntentionalOverride::hash_answer("Finish the report").unwrap(),
+        };
+        source.intentional_override = Some(config.clone());
+
+        source.lock = Some(Lock::RandomText { length: 30 });
+        source.protection = Some(Protection::for_duration(60));
+        source.scheduled_protection = Some(ScheduledProtection {
+            lock: source.lock.clone(),
+        });
+        source.intentional_override_protection = Some(Box::new(IntentionalOverrideProtection {
+            id: new_id(),
+            protection: Protection::for_duration(60),
+            lock: source.lock.clone(),
+        }));
+        let expiry = source.protection.as_ref().unwrap().expires_at;
+        source.schedule_unlocked_until = expiry;
+        source.manual_edit_until = expiry;
+        source.scheduled_edit_until = expiry;
+        db.create_block_list(&source).unwrap();
+
+        let allowance = Allowance::new(AllowanceMatch::Domain("global.test".into()), 300, true);
+        db.create_allowance(&allowance).unwrap();
+        db.increment_allowance_usage(allowance.id, 123).unwrap();
+        db.set_setting("test preference", "keep").unwrap();
+        db.issue_unlock_challenge(source.id, "test challenge")
+            .unwrap();
+        db.save_site_grant(source.id, &config, "granted.example", i64::MAX, 0)
+            .unwrap();
+        db.conn_lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO shared_allowance_usage VALUES (?1, 100, '[[100,160]]')",
+                [source.id.to_string()],
+            )
+            .unwrap();
+
+        db.duplicate_block_list(source.id, "  Work (Copy)  ")
+            .unwrap();
+        let lists = db.list_block_lists().unwrap();
+        let mut copy = lists[1].clone();
+        assert_ne!(source.id, copy.id);
+        assert_eq!(copy.name, "Work (Copy)");
+        assert_eq!(copy.enabled, source.enabled);
+        assert!(!copy.has_active_protection());
+        assert!(
+            copy.lock.is_none() && copy.protection.is_none() && copy.scheduled_protection.is_none()
+        );
+        assert!(copy.intentional_override_protection.is_none());
+        assert!(
+            copy.schedule_unlocked_until.is_none()
+                && copy.manual_edit_until.is_none()
+                && copy.scheduled_edit_until.is_none()
+        );
+        assert_eq!(copy.shared_allowance, source.shared_allowance);
+        assert_eq!(
+            serde_json::to_value(&copy.breaks).unwrap(),
+            serde_json::to_value(&source.breaks).unwrap()
+        );
+        assert_eq!(copy.intentional_override, source.intentional_override);
+        assert!(
+            copy.intentional_override
+                .as_ref()
+                .unwrap()
+                .accepts("finish the report")
+        );
+        assert_ne!(
+            copy.schedule.as_ref().unwrap().id,
+            source.schedule.as_ref().unwrap().id
+        );
+        let mut schedule = copy.schedule.clone().unwrap();
+        schedule.id = source.schedule.as_ref().unwrap().id;
+        assert_eq!(Some(schedule), source.schedule);
+
+        let mut websites = copy.websites.clone();
+        let mut applications = copy.applications.clone();
+        let mut exceptions = copy.exceptions.clone();
+        for (old, new) in source.websites.iter().zip(&mut websites) {
+            assert_ne!(old.id, new.id);
+            new.id = old.id;
+        }
+        for (old, new) in source.applications.iter().zip(&mut applications) {
+            assert_ne!(old.id, new.id);
+            new.id = old.id;
+        }
+        for (old, new) in source.exceptions.iter().zip(&mut exceptions) {
+            assert_ne!(old.id, new.id);
+            new.id = old.id;
+        }
+        assert_eq!(websites, source.websites);
+        assert_eq!(
+            serde_json::to_value(applications).unwrap(),
+            serde_json::to_value(&source.applications).unwrap(),
+        );
+        assert_eq!(exceptions, source.exceptions);
+
+        assert_eq!(db.shared_used(source.id, 100).unwrap(), 60);
+        assert_eq!(db.shared_used(copy.id, 100).unwrap(), 0);
+        let grants = db.unexpired_site_grants(0).unwrap();
+        assert_eq!(grants.len(), 1);
+        assert_eq!(grants[0].0, source.id.to_string());
+        assert!(db.take_unlock_challenge(copy.id).unwrap().is_none());
+        assert_eq!(
+            db.take_unlock_challenge(source.id).unwrap().as_deref(),
+            Some("test challenge")
+        );
+        assert_eq!(db.list_allowances().unwrap().len(), 1);
+        assert_eq!(db.get_allowance_used_today(allowance.id).unwrap(), 123);
+        assert_eq!(
+            db.get_setting("test preference").unwrap().as_deref(),
+            Some("keep")
+        );
+
+        copy.websites.clear();
+        copy.applications.clear();
+        copy.exceptions.clear();
+        copy.schedule = None;
+        db.update_block_list(&copy).unwrap();
+        assert_eq!(
+            serde_json::to_value(db.get_block_list(source.id).unwrap()).unwrap(),
+            serde_json::to_value(source).unwrap(),
+        );
+    }
+
+    #[test]
+    fn duplicate_block_list_preserves_order_and_rolls_back_failed_insert() {
+        let db = Database::open_in_memory().unwrap();
+        let source = BlockList::new("Fócus");
+        db.create_block_list(&source).unwrap();
+        let mut future = BlockList::new("Later");
+        future.created_at += chrono::Duration::days(1);
+        db.create_block_list(&future).unwrap();
+
+        let ids = || {
+            db.list_block_lists()
+                .unwrap()
+                .iter()
+                .map(|list| list.id)
+                .collect::<Vec<_>>()
+        };
+        let initial_order = ids();
+        assert!(matches!(
+            db.duplicate_block_list(source.id, "  FÓCUS  "),
+            Err(FocuserError::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            db.duplicate_block_list(source.id, "  "),
+            Err(FocuserError::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            db.duplicate_block_list(EntityId::nil(), "Missing"),
+            Err(FocuserError::BlockListNotFound(_))
+        ));
+        assert_eq!(ids(), initial_order);
+
+        // FAIL in an AFTER trigger leaves the inserted row in the transaction.
+        // Verify that dropping the failed transaction removes it on disk.
+        db.conn_lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER reject_copy AFTER INSERT ON block_lists
+             WHEN NEW.name = 'Rejected' BEGIN SELECT RAISE(FAIL, 'rejected'); END;",
+            )
+            .unwrap();
+        assert!(db.duplicate_block_list(source.id, "Rejected").is_err());
+        let count: u32 = db
+            .conn_lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM block_lists", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
+
+        db.duplicate_block_list(source.id, "Allowed").unwrap();
+        let lists = db.list_block_lists().unwrap();
+        assert_eq!(&ids()[..initial_order.len()], initial_order);
+        assert_eq!(lists[2].name, "Allowed");
+    }
 
     #[test]
     fn dashboard_history_groups_hosts_without_counting_tracking_aliases_twice() {
