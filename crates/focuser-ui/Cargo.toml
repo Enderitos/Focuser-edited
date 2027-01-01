@@ -48,7 +48,6 @@ focuser-app = { workspace = true }
 directories = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
@@ -74,6 +73,7 @@ specta-typescript = { workspace = true, optional = true }
 tauri-specta = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
+tokio = { workspace = true, features = ["sync"] }
 slint = { version = "=1.19.1", optional = true, default-features = false, features = [
     "std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "unstable-winit-030",
 ] }

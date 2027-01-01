@@ -9,13 +9,10 @@ description = "Rules engine, database, and scheduling logic for Focuser"
 focuser-common = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-thiserror = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true }
 tracing = { workspace = true }
 rusqlite = { workspace = true }
-regex = { workspace = true }
-glob-match = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
