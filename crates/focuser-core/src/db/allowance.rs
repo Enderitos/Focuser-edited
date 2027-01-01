@@ -27,6 +27,12 @@ impl AllowanceProtection {
     }
 }
 
+enum AllowanceScope {
+    Editor,
+    Enabled,
+    Apps,
+}
+
 pub(super) struct AppAllowanceSnapshot {
     day: NaiveDate,
     revision: (i64, u64),
@@ -218,7 +224,9 @@ impl Database {
         let conn = self.conn_lock()?;
         let mut stmt = conn
             .prepare_cached(
-                "SELECT a.match_value, COALESCE(u.used_secs, 0) >= a.daily_limit_secs,
+                "SELECT a.match_value,
+                        (u.allowance_id IS NOT NULL AND (typeof(u.used_secs) != 'integer' OR u.used_secs < 0))
+                        OR COALESCE(u.used_secs, 0) >= a.daily_limit_secs,
                         a.protection
                  FROM allowances a LEFT JOIN allowance_usage u
                    ON u.allowance_id = a.id AND u.usage_date = ?1
@@ -294,12 +302,15 @@ impl Database {
         let mut stmt = conn
             .prepare_cached(sql)
             .map_err(|e| FocuserError::Database(e.to_string()))?;
-        let rows = stmt
-            .query_map([], row_to_allowance)
-            .map_err(|e| FocuserError::Database(e.to_string()))?
-            .filter_map(|r| r.ok())
-            .collect();
-        Ok(rows)
+        let mut rows = stmt.query([]).map_err(db_error)?;
+        let mut allowances = Vec::new();
+        while let Some(row) = rows.next().map_err(db_error)? {
+            match row_to_allowance(row) {
+                Ok(allowance) => allowances.push(allowance),
+                Err(error) => self.warn_allowance_data(&db_error(error)),
+            }
+        }
+        Ok(allowances)
     }
 
     pub fn get_allowance(&self, id: EntityId) -> Result<Option<Allowance>> {
@@ -323,20 +334,23 @@ impl Database {
         day: NaiveDate,
     ) -> Result<u32> {
         let conn = self.conn_lock()?;
+        // RETURNING may produce a row before a failed commit. query_one
+        // checks the final step as well, including on the app path below.
         let used: i64 = conn
             .prepare_cached(
                 "INSERT INTO allowance_usage (allowance_id, usage_date, used_secs)
              VALUES (?1, ?2, ?3)
              ON CONFLICT(allowance_id, usage_date)
              DO UPDATE SET used_secs = used_secs + ?3
+             WHERE typeof(used_secs) = 'integer' AND used_secs >= 0
              RETURNING used_secs",
             )
             .map_err(db_error)?
-            .query_row(params![id.to_string(), day.to_string(), add_secs], |row| {
+            .query_one(params![id.to_string(), day.to_string(), add_secs], |row| {
                 row.get(0)
             })
             .map_err(db_error)?;
-        Ok(used.max(0) as u32)
+        Ok(used.clamp(0, u32::MAX as i64) as u32)
     }
 
     pub fn get_allowance_used_today(&self, id: EntityId) -> Result<u32> {
@@ -382,15 +396,19 @@ impl Database {
     }
 
     pub fn list_allowance_statuses(&self) -> Result<Vec<AllowanceStatus>> {
-        self.list_allowance_statuses_on(focuser_common::blocking_time::local_now().date_naive())
+        let conn = self.conn_lock()?;
+        let day = focuser_common::blocking_time::local_now().date_naive();
+        Ok(self
+            .allowance_statuses_on(&conn, day, AllowanceScope::Editor)?
+            .0)
     }
 
-    pub(crate) fn list_allowance_statuses_on(
+    pub(crate) fn enabled_allowance_statuses_on(
         &self,
         day: NaiveDate,
-    ) -> Result<Vec<AllowanceStatus>> {
+    ) -> Result<(Vec<AllowanceStatus>, Option<FocuserError>)> {
         let conn = self.conn_lock()?;
-        Self::allowance_statuses_on(&conn, day, false)
+        self.allowance_statuses_on(&conn, day, AllowanceScope::Enabled)
     }
 
     pub fn app_allowance_statuses_on(&self, day: NaiveDate) -> Result<Arc<[AllowanceStatus]>> {
@@ -414,7 +432,7 @@ impl Database {
         {
             return Ok(cached.rows.clone());
         }
-        let mut rows = Self::allowance_statuses_on(&conn, day, true)?;
+        let (mut rows, _) = self.allowance_statuses_on(&conn, day, AllowanceScope::Apps)?;
         let mut conflict_expires_at = None;
         if rows.len() > 1 {
             for (id, scope) in read_protections(&conn)? {
@@ -449,7 +467,7 @@ impl Database {
         Ok(rows)
     }
 
-    /// Keep known exhausted policies enforceable during a transient read failure.
+    /// Fallback target identities only. Cached remaining time cannot authorize access.
     pub fn last_app_allowance_statuses_on(&self, day: NaiveDate) -> Arc<[AllowanceStatus]> {
         self.app_allowances
             .lock()
@@ -463,39 +481,75 @@ impl Database {
             .unwrap_or_default()
     }
 
+    // Only a completed scan can replace a snapshot. A malformed usage value
+    // denies that policy alone and remains visible to an explicit rebuild.
     fn allowance_statuses_on(
+        &self,
         conn: &Connection,
         day: NaiveDate,
-        apps_only: bool,
-    ) -> Result<Vec<AllowanceStatus>> {
+        scope: AllowanceScope,
+    ) -> Result<(Vec<AllowanceStatus>, Option<FocuserError>)> {
         let mut stmt = conn
             .prepare_cached(
                 "SELECT a.id, a.match_type, a.match_value, a.daily_limit_secs, a.strict_mode,
-                    a.enabled, a.created_at, COALESCE(u.used_secs, 0)
+                    a.enabled, a.created_at, CASE WHEN u.allowance_id IS NULL THEN 0 ELSE u.used_secs END
              FROM allowances a LEFT JOIN allowance_usage u
                 ON u.allowance_id = a.id AND u.usage_date = ?1
-             WHERE NOT ?2 OR (a.enabled != 0 AND a.match_type IN ('app', 'app_path', 'app_title', 'app_folder', 'app_tree'))
+             WHERE (?2 OR a.enabled != 0)
+               AND (NOT ?3 OR a.match_type IN ('app', 'app_path', 'app_title', 'app_folder', 'app_tree'))
              ORDER BY a.created_at, a.id",
             )
             .map_err(db_error)?;
         let mut rows = stmt
-            .query(params![day.to_string(), apps_only])
+            .query(params![
+                day.to_string(),
+                matches!(scope, AllowanceScope::Editor),
+                matches!(scope, AllowanceScope::Apps)
+            ])
             .map_err(db_error)?;
         let mut statuses = Vec::new();
+        let mut issue = None;
         while let Some(row) = rows.next().map_err(db_error)? {
-            // Skip unknown allowance definitions as list_allowances does. A
-            // failed usage read must never replace an exhausted tracker entry
-            // with a partial snapshot.
-            let Ok(allowance) = row_to_allowance(row) else {
-                continue;
+            let allowance = match row_to_allowance(row) {
+                Ok(a) => a,
+                Err(error) => {
+                    issue.get_or_insert_with(|| db_error(error));
+                    continue;
+                }
             };
-            let used: i64 = row.get(7).map_err(db_error)?;
-            statuses.push(AllowanceStatus::new(
-                allowance,
-                used.clamp(0, u32::MAX as i64) as u32,
-            ));
+            let status = match row.get::<_, i64>(7) {
+                Ok(used) if used >= 0 => {
+                    AllowanceStatus::new(allowance, used.min(u32::MAX as i64) as u32)
+                }
+                _ => {
+                    issue.get_or_insert_with(|| {
+                        FocuserError::Database(format!(
+                            "Unreadable usage for allowance {} on {day}",
+                            allowance.id
+                        ))
+                    });
+                    // Withhold credit without writing a replacement usage total.
+                    let mut denied = AllowanceStatus::new(allowance, 0);
+                    denied.exhausted = true;
+                    denied.remaining_secs = 0;
+                    denied
+                }
+            };
+            statuses.push(status);
         }
-        Ok(statuses)
+        if let Some(error) = &issue {
+            self.warn_allowance_data(error);
+        }
+        Ok((statuses, issue))
+    }
+
+    fn warn_allowance_data(&self, error: &FocuserError) {
+        if let Ok(mut last) = self.last_allowance_warning.lock()
+            && last.is_none_or(|at| at.elapsed().as_secs() >= 60)
+        {
+            tracing::warn!(%error, "Invalid daily allowance data");
+            *last = Some(std::time::Instant::now());
+        }
     }
 
     pub(crate) fn record_app_allowance_usage(
@@ -512,9 +566,10 @@ impl Database {
                AND strict_mode = ?6 AND daily_limit_secs = ?7
              ON CONFLICT(allowance_id, usage_date) DO UPDATE
              SET used_secs = MIN(used_secs + ?2, (SELECT daily_limit_secs FROM allowances WHERE id = ?3))
-             WHERE used_secs < (SELECT daily_limit_secs FROM allowances WHERE id = ?3)
+             WHERE typeof(used_secs) = 'integer' AND used_secs >= 0
+               AND used_secs < (SELECT daily_limit_secs FROM allowances WHERE id = ?3)
              RETURNING used_secs",
-        ).map_err(db_error)?.query_row(
+        ).map_err(db_error)?.query_one(
             params![day.to_string(), seconds, allowance.id.to_string(),
                 allowance.target.kind_str(), allowance.target.value_str(),
                 allowance.strict_mode, allowance.daily_limit_secs],
@@ -827,6 +882,149 @@ mod tests {
             started_at,
             expires_at: Some(started_at + chrono::Duration::hours(6)),
             lock: None,
+        }
+    }
+
+    #[test]
+    fn invalid_domain_usage_cannot_be_coerced_into_new_credit() {
+        let db = Database::open_in_memory().unwrap();
+        let day = focuser_common::blocking_time::local_now().date_naive();
+        let mut bad = Allowance::new(AllowanceMatch::Domain("example.com".into()), 60, false);
+        db.create_allowance(&bad).unwrap();
+        db.conn_lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO allowance_usage VALUES (?1, ?2, 'invalid')",
+                [bad.id.to_string(), day.to_string()],
+            )
+            .unwrap();
+        assert!(db.increment_allowance_usage_on(bad.id, 5, day).is_err());
+        assert_eq!(
+            db.domain_budgets(day).unwrap(),
+            [("example.com".into(), true)]
+        );
+        bad.enabled = false;
+        db.update_allowance(&bad).unwrap();
+        assert!(db.domain_budgets(day).unwrap().is_empty());
+        let (enabled, issue) = db.enabled_allowance_statuses_on(day).unwrap();
+        assert!(enabled.is_empty() && issue.is_none());
+        let editor = db.list_allowance_statuses().unwrap();
+        assert_eq!(editor[0].allowance.id, bad.id);
+        assert!(!editor[0].allowance.enabled);
+    }
+
+    #[test]
+    fn unreadable_app_usage_is_isolated_on_cold_start_and_stale_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("apps.db");
+        let db = Database::open(&path).unwrap();
+        let day = focuser_common::blocking_time::local_now().date_naive();
+        let [bad, spent, healthy] = ["bad.exe", "spent.exe", "healthy.exe"].map(|name| {
+            let app = Allowance::new(AllowanceMatch::AppExecutable(name.into()), 60, false);
+            db.create_allowance(&app).unwrap();
+            db.increment_allowance_usage_on(app.id, 5, day).unwrap();
+            app
+        });
+        let old = db.app_allowance_statuses_on(day).unwrap();
+        assert!(old.iter().all(|s| !s.exhausted));
+
+        let other = Database::open(&path).unwrap();
+        other
+            .increment_allowance_usage_on(spent.id, 55, day)
+            .unwrap();
+        other
+            .conn_lock()
+            .unwrap()
+            .execute(
+                "UPDATE allowance_usage SET used_secs = 'invalid' WHERE allowance_id = ?1",
+                [bad.id.to_string()],
+            )
+            .unwrap();
+        for resident in [&db, &other] {
+            let rows = resident.app_allowance_statuses_on(day).unwrap();
+            assert_eq!(rows.len(), 3);
+            for app in [&bad, &spent, &healthy] {
+                let row = rows.iter().find(|s| s.allowance.id == app.id).unwrap();
+                assert_eq!(row.exhausted, app.id != healthy.id);
+                assert_eq!(row.remaining_secs, if row.exhausted { 0 } else { 55 });
+            }
+            assert!(Arc::ptr_eq(
+                &rows,
+                &resident.app_allowance_statuses_on(day).unwrap()
+            ));
+        }
+        other
+            .conn_lock()
+            .unwrap()
+            .execute(
+                "UPDATE allowance_usage SET used_secs = 10 WHERE allowance_id = ?1",
+                [bad.id.to_string()],
+            )
+            .unwrap();
+        let fresh = db.app_allowance_statuses_on(day).unwrap();
+        assert!(
+            fresh
+                .iter()
+                .any(|s| s.allowance.id == bad.id && s.remaining_secs == 50)
+        );
+
+        // A statement failure must not publish a partial replacement.
+        other
+            .conn_lock()
+            .unwrap()
+            .execute_batch("ALTER TABLE allowance_usage RENAME TO offline")
+            .unwrap();
+        assert!(db.app_allowance_statuses_on(day).is_err());
+        assert!(Arc::ptr_eq(&fresh, &db.last_app_allowance_statuses_on(day)));
+    }
+
+    #[test]
+    fn allowance_writes_wait_for_commit_and_recover_after_reader_contention() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("usage.db");
+        let db = Database::open(&path).unwrap();
+        let day = focuser_common::blocking_time::local_now().date_naive();
+        let site = Allowance::new(AllowanceMatch::Domain("example.com".into()), 60, false);
+        let app = Allowance::new(
+            AllowanceMatch::AppExecutable("editor.exe".into()),
+            60,
+            false,
+        );
+        for a in [&site, &app] {
+            db.create_allowance(a).unwrap();
+            assert_eq!(db.increment_allowance_usage_on(a.id, 55, day).unwrap(), 55);
+        }
+        let tracker = crate::allowance::AllowanceTracker::new();
+        db.conn_lock()
+            .unwrap()
+            .busy_timeout(std::time::Duration::ZERO)
+            .unwrap();
+        let reader = Connection::open(&path).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT * FROM allowance_usage")
+            .unwrap();
+        // In rollback journal mode the writer can produce a RETURNING row,
+        // but this reader prevents the implicit transaction from committing.
+        let website = db.increment_allowance_usage_on(site.id, 5, day);
+        let application = tracker.credit_app_budget(&db, &app, day, 5);
+        reader.execute_batch("COMMIT").unwrap();
+        for a in [&site, &app] {
+            assert_eq!(db.get_allowance_used_on(a.id, day).unwrap(), 55);
+        }
+        assert!(website.is_err(), "{website:?}");
+        assert!(application.is_err(), "{application:?}");
+        assert!(tracker.take_notifications().is_empty());
+        assert!(!tracker.is_app_blocked("editor.exe", &db));
+
+        assert_eq!(
+            db.increment_allowance_usage_on(site.id, 5, day).unwrap(),
+            60
+        );
+        tracker.credit_app_budget(&db, &app, day, 5).unwrap();
+        assert_eq!(tracker.take_notifications().len(), 1);
+        assert_eq!(db.record_app_allowance_usage(day, 5, &app).unwrap(), None);
+        for a in [&site, &app] {
+            assert_eq!(db.get_allowance_used_on(a.id, day).unwrap(), 60);
         }
     }
 

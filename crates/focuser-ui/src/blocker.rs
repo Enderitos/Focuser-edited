@@ -452,8 +452,13 @@ fn blocked_applications_with_usage<'a>(
     };
     let mut budgets: Vec<_> = statuses
         .iter()
-        .filter(|status| current || status.exhausted)
-        .filter_map(|status| Some((status.allowance.target.app_match()?, status.exhausted)))
+        // A stale snapshot can identify targets but cannot prove time remains.
+        .filter_map(|status| {
+            Some((
+                status.allowance.target.app_match()?,
+                !current || status.exhausted,
+            ))
+        })
         .collect();
     let has_background = current
         && accounting.is_some()

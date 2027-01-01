@@ -23,6 +23,7 @@ pub struct Database {
     block_lists: Mutex<Option<BlockListSnapshot>>,
     active_session: Mutex<Option<(i64, Option<PomodoroSession>)>>,
     app_allowances: Mutex<Option<allowance::AppAllowanceSnapshot>>,
+    last_allowance_warning: Mutex<Option<std::time::Instant>>,
 }
 
 struct BlockListSnapshot {
@@ -47,6 +48,7 @@ impl Database {
             block_lists: Mutex::new(None),
             active_session: Mutex::new(None),
             app_allowances: Mutex::new(None),
+            last_allowance_warning: Mutex::new(None),
         };
         db.run_migrations()?;
         info!("Database initialized");
@@ -62,6 +64,7 @@ impl Database {
             block_lists: Mutex::new(None),
             active_session: Mutex::new(None),
             app_allowances: Mutex::new(None),
+            last_allowance_warning: Mutex::new(None),
         };
         db.run_migrations()?;
         Ok(db)

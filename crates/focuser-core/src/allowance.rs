@@ -83,8 +83,9 @@ impl AllowanceTracker {
         }
         let mut domains = HashSet::new();
         let mut apps = HashSet::new();
-        for status in db.list_allowance_statuses_on(day)? {
-            if status.allowance.enabled && status.exhausted {
+        let (statuses, issue) = db.enabled_allowance_statuses_on(day)?;
+        for status in statuses {
+            if status.exhausted {
                 match &status.allowance.target {
                     AllowanceMatch::Domain(d) => {
                         domains.insert(canonical_host(d));
@@ -103,6 +104,11 @@ impl AllowanceTracker {
         }
         inner.blocked_domains = domains;
         inner.blocked_apps = apps;
+        // Explicit refreshes report degraded data. Ordinary ticks can still
+        // account for healthy policies using the completed, restrictive scan.
+        if rebuild && let Some(error) = issue {
+            return Err(error);
+        }
         Ok(())
     }
 
@@ -397,22 +403,20 @@ impl AllowanceTracker {
         if is_pomodoro_work_phase(db) {
             return Vec::new();
         }
+        let day = local_now().date_naive();
         let mut inner = self.inner.lock().expect("tracker mutex poisoned");
-        if self
-            .sync_day(&mut inner, db, local_now().date_naive(), false)
-            .is_err()
-        {
+        if self.sync_day(&mut inner, db, day, false).is_err() {
             return Vec::new();
         }
         let blocked = inner.blocked_apps.clone();
         drop(inner);
 
         let mut out = Vec::new();
-        let Ok(statuses) = db.list_allowance_statuses() else {
+        let Ok(statuses) = db.app_allowance_statuses_on(day) else {
             return out;
         };
-        for status in statuses {
-            if !status.allowance.enabled || status.exhausted {
+        for status in statuses.iter() {
+            if status.exhausted {
                 continue;
             }
             if let AllowanceMatch::AppExecutable(e) = &status.allowance.target {
@@ -654,6 +658,64 @@ mod tests {
             90
         );
         assert_eq!(db.get_allowance_used_on(allowance.id, today).unwrap(), 5);
+    }
+
+    #[test]
+    fn damaged_allowance_does_not_stop_website_ticks_after_restart() {
+        use chrono::TimeZone;
+        let now = Utc.with_ymd_and_hms(2026, 7, 1, 12, 0, 0).unwrap();
+        let day = now.date_naive();
+        for enabled in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("usage.db");
+            let db = Database::open(&path).unwrap();
+            let mut bad = Allowance::new(
+                AllowanceMatch::AppExecutable("broken.exe".into()),
+                60,
+                false,
+            );
+            bad.enabled = enabled;
+            db.create_allowance(&bad).unwrap();
+            db.conn_lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO allowance_usage VALUES (?1, ?2, 'invalid')",
+                    [bad.id.to_string(), day.to_string()],
+                )
+                .unwrap();
+            let site = Allowance::new(AllowanceMatch::Domain("example.com".into()), 60, false);
+            db.create_allowance(&site).unwrap();
+            db.increment_allowance_usage_on(site.id, 55, day).unwrap();
+            drop(db);
+
+            let db = Database::open(&path).unwrap();
+            let tracker = AllowanceTracker::new();
+            tracker
+                .ingest_tick_at(
+                    &db,
+                    &AllowanceTick {
+                        hostname: Some("example.com".into()),
+                        url: None,
+                        app_exe: None,
+                        active: true,
+                        shared_active: false,
+                        shared_only: false,
+                        source: "browser".into(),
+                        increment_secs: Some(5),
+                    },
+                    now,
+                )
+                .unwrap();
+            assert_eq!(db.get_allowance_used_on(site.id, day).unwrap(), 60);
+            assert_eq!(
+                db.domain_budgets(day).unwrap(),
+                [("example.com".into(), true)]
+            );
+            let inner = tracker.inner.lock().unwrap();
+            assert!(inner.blocked_domains.contains("example.com"));
+            assert_eq!(inner.blocked_apps.contains("broken.exe"), enabled);
+            assert!(db.list_allowances().unwrap().iter().any(|a| a.id == bad.id));
+        }
     }
 
     #[test]
