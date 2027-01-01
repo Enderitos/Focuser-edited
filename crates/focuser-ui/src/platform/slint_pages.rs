@@ -1787,7 +1787,11 @@ mod tests {
 
         let capture_metric = |name, ms| {
             if let Some(directory) = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW") {
+                // Preview time advances the existing 1-second live timer.
+                // Chart changes themselves do not read dashboard data.
+                assert_eq!(take_dashboard_requests(), 0);
                 tick(ms);
+                assert_eq!(take_dashboard_requests(), 1);
                 view.window().request_redraw();
                 super::super::slint_visual_tests::save_frame(
                     &PathBuf::from(directory),
@@ -2730,12 +2734,14 @@ mod tests {
         assert!(!view.get_showing_allowances());
         view.invoke_navigate_page(navigation::ALLOWANCES);
         view.invoke_set_shared_allowance(work_id.as_str().into(), 30);
-        assert_eq!(shared_row(work.id).status, "30 min left");
+        assert_eq!(shared_row(work.id).status, "30m left");
         assert!(find_row("example.com").shared_pause);
         assert!(!shared_row(other.id).has_hours);
         assert_eq!(shared_row(other.id).minutes, 0);
         view.invoke_set_shared_allowance(other_id.into(), 30);
-        assert!(!view.get_allowance_action_error().is_empty());
+        assert!(view.get_allowance_action_error().is_empty());
+        assert_eq!(shared_row(other.id).minutes, 30);
+        assert_eq!(shared_row(other.id).status, "30m left");
         assert_eq!(shared_row(work.id).minutes, 30);
         view.invoke_set_shared_allowance(work_id.as_str().into(), 0);
         assert!(!find_row("example.com").shared_pause);
@@ -2892,11 +2898,42 @@ mod tests {
         )
         .unwrap();
         view.invoke_refresh();
+        view.invoke_schedule_open_exact();
+        let exact_hours = view.get_schedule_exact_text();
+        view.invoke_schedule_close_dialog();
+
         view.invoke_schedule_mode(true);
         view.invoke_schedule_save();
-        assert_eq!(view.get_schedule_dialog(), 1);
-        view.invoke_schedule_close_dialog();
-        view.invoke_schedule_mode(false);
+        assert_eq!(view.get_schedule_dialog(), 0);
+        assert!(view.get_schedule_always());
+        assert!(!view.get_schedule_dirty());
+        assert_eq!(
+            view.get_block_lists()
+                .row_data(view.get_selected() as usize)
+                .unwrap()
+                .id,
+            second.id
+        );
+        {
+            let engine = state.engine.lock().unwrap();
+            let list = engine.db().get_block_list(second_id).unwrap();
+            assert!(list.schedule.is_none());
+            assert_eq!(list.shared_allowance.unwrap().minutes, 30);
+        }
+
+        // Restore the saved hours for the rendered cell and protection checks.
+        view.invoke_schedule_open_exact();
+        view.invoke_schedule_save_exact(exact_hours);
+        assert_eq!(view.get_schedule_dialog(), 0);
+        assert!(!view.get_schedule_always());
+        let lists = execute(&state, Command::ListBlockLists).unwrap();
+        let restored = lists
+            .as_block_lists()
+            .unwrap()
+            .iter()
+            .find(|list| list.id == second_id)
+            .unwrap();
+        assert_eq!(&restored.schedule.as_ref().unwrap().time_slots, slots);
 
         // Start the page entry at the current tick before advancing to its end.
         tick(0);
