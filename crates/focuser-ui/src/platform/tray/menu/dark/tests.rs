@@ -203,7 +203,9 @@ enum Scenario {
     Escape,
     ClickOutside,
     Open,
+    LegacySequence,
     Capture,
+    SelectNested,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -221,6 +223,7 @@ struct Run {
     expected_input_count: u32,
     observed_menu: bool,
     reached_nested_menu: bool,
+    last_navigation: Option<(usize, Option<u32>)>,
     timed_out: bool,
     menus: [HMENU; 3],
     count: usize,
@@ -231,8 +234,20 @@ thread_local! {
 }
 
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if matches!(
+        msg,
+        WM_INITMENUPOPUP | WM_UNINITMENUPOPUP | WM_MENUSELECT | WM_MENUCHAR
+    ) {
+        eprintln!(
+            "menu message {msg:#06x}: wparam={:#x}, lparam={:#x}",
+            wp.0, lp.0
+        );
+    }
     // SAFETY: Preserves the original message and native structure pointers.
     if let Some(result) = unsafe { message(hwnd, msg, wp.0, lp) } {
+        if msg == WM_MENUCHAR {
+            eprintln!("owner-draw WM_MENUCHAR result={:#x}", result.0);
+        }
         return result;
     }
     if matches!(
@@ -272,6 +287,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 }
 
 fn keys(keys: &[VIRTUAL_KEY]) -> (u32, u32) {
+    send_keys(keys, true)
+}
+
+fn send_keys(keys: &[VIRTUAL_KEY], extended_arrows: bool) -> (u32, u32) {
     let input: Vec<_> = keys
         .iter()
         .flat_map(|key| {
@@ -280,7 +299,11 @@ fn keys(keys: &[VIRTUAL_KEY]) -> (u32, u32) {
                 Anonymous: INPUT_0 {
                     ki: KEYBDINPUT {
                         wVk: *key,
-                        dwFlags: flags,
+                        dwFlags: if extended_arrows && matches!(*key, VK_DOWN | VK_RIGHT) {
+                            flags | KEYEVENTF_EXTENDEDKEY
+                        } else {
+                            flags
+                        },
                         ..Default::default()
                     },
                 },
@@ -292,6 +315,61 @@ fn keys(keys: &[VIRTUAL_KEY]) -> (u32, u32) {
         unsafe { SendInput(&input, size_of::<INPUT>() as i32) },
         input.len() as u32,
     )
+}
+
+// Wait for the native selection or submenu to change before issuing the next
+// arrow. The old batch assumed Home highlights the first item at each depth.
+fn navigate_nested(run: &mut Run) {
+    if run.count == 0 || run.reached_nested_menu {
+        return;
+    }
+    let menu = run.menus[run.count - 1];
+    // SAFETY: The fixture recorded these live menus from WM_INITMENUPOPUP.
+    unsafe {
+        let highlighted = (0..GetMenuItemCount(menu).max(0) as u32).find(|&item| {
+            let state = GetMenuState(menu, item, MF_BYPOSITION);
+            state != u32::MAX && state & MF_HILITE.0 != 0
+        });
+        let state = (run.count, highlighted);
+        if run.last_navigation == Some(state) {
+            return;
+        }
+        let target = if run.count == 1 { 1 } else { 0 };
+        let key = if highlighted != Some(target) {
+            VK_DOWN
+        } else if run.count < run.menus.len() {
+            VK_RIGHT
+        } else {
+            let mut bounds = RECT::default();
+            if GetMenuItemRect(None, menu, target, &mut bounds).is_err() {
+                return;
+            }
+            if matches!(run.scenario, Scenario::Capture) {
+                let filename = match run.kind {
+                    MenuKind::Plain => "plain-tray-submenus.ppm",
+                    MenuKind::Dark => "dark-tray-submenus.ppm",
+                };
+                capture(&run.menus, filename);
+            }
+            run.reached_nested_menu = true;
+            match run.scenario {
+                Scenario::SelectNested => VK_RETURN,
+                _ => VK_ESCAPE,
+            }
+        };
+        eprintln!(
+            "{:?} {:?}: depth={}, highlighted={highlighted:?}, key={key:?}",
+            run.kind, run.scenario, run.count
+        );
+        let (sent, expected) = if key == VK_ESCAPE {
+            keys(&[VK_ESCAPE, VK_ESCAPE, VK_ESCAPE])
+        } else {
+            keys(&[key])
+        };
+        run.input_count += sent;
+        run.expected_input_count += expected;
+        run.last_navigation = Some(state);
+    }
 }
 
 const DRIVER_INTERVAL_MS: u32 = 25;
@@ -336,7 +414,9 @@ unsafe extern "system" fn drive_menu(hwnd: HWND, _: u32, _: usize, _: u32) {
                 return;
             }
             run.observed_menu = true;
-            if run.expected_input_count == 0 {
+            if matches!(run.scenario, Scenario::Capture | Scenario::SelectNested) {
+                navigate_nested(&mut run);
+            } else if run.expected_input_count == 0 {
                 if run.first {
                     let filename = match run.kind {
                         MenuKind::Plain => "plain-tray-root.ppm",
@@ -347,7 +427,10 @@ unsafe extern "system" fn drive_menu(hwnd: HWND, _: u32, _: usize, _: u32) {
                 (run.input_count, run.expected_input_count) = match run.scenario {
                     Scenario::Escape => keys(&[VK_ESCAPE]),
                     Scenario::Open => keys(&[VK_O]),
-                    Scenario::Capture => keys(&[VK_HOME, VK_DOWN, VK_RIGHT, VK_HOME, VK_RIGHT]),
+                    Scenario::LegacySequence => {
+                        send_keys(&[VK_HOME, VK_DOWN, VK_RIGHT, VK_HOME, VK_RIGHT], false)
+                    }
+                    Scenario::Capture | Scenario::SelectNested => unreachable!(),
                     Scenario::ClickOutside => {
                         // The fixture is above and to the left of the popup anchor.
                         let mouse = [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP].map(|flags| INPUT {
@@ -380,11 +463,10 @@ unsafe extern "system" fn drive_menu(hwnd: HWND, _: u32, _: usize, _: u32) {
                         (sent, mouse.len() as u32)
                     }
                 };
-            } else if matches!(run.scenario, Scenario::Capture)
+            } else if matches!(run.scenario, Scenario::LegacySequence)
                 && run.count == run.menus.len()
                 && !run.reached_nested_menu
             {
-                capture(&run.menus, "dark-tray-submenus.ppm");
                 run.reached_nested_menu = true;
                 let (sent, expected) = keys(&[VK_ESCAPE, VK_ESCAPE, VK_ESCAPE]);
                 run.input_count += sent;
@@ -527,6 +609,7 @@ fn interactive_dark_menu_tracking() {
                         observed_menu: false,
                         timed_out: false,
                         reached_nested_menu: false,
+                        last_navigation: None,
                         menus: [HMENU::default(); 3],
                         count: 0,
                     }));
@@ -546,18 +629,26 @@ fn interactive_dark_menu_tracking() {
                     let run = RUN.replace(None).expect("active fixture");
                     assert!(GdiFlush().as_bool());
                     eprintln!("{kind:?} {scenario:?}: GDI {baseline}->{}", gdi_count());
-                    let expected = if matches!(scenario, Scenario::Open) {
-                        1
-                    } else {
-                        0
+                    let expected = match scenario {
+                        Scenario::Open => 1,
+                        Scenario::SelectNested => 4,
+                        _ => 0,
                     };
+                    if matches!(scenario, Scenario::LegacySequence) {
+                        eprintln!(
+                            "{kind:?} legacy sequence: selected={selected:?}, input={}/{}, popup count={}, timeout={}",
+                            run.input_count, run.expected_input_count, run.count, run.timed_out
+                        );
+                        continue;
+                    }
                     if !run.observed_menu
                         || run.timed_out
                         || run.input_count == 0
                         || run.input_count != run.expected_input_count
                         || selected != Some(expected)
                         || !IsWindow(hwnd).as_bool()
-                        || (matches!(scenario, Scenario::Capture) && !run.reached_nested_menu)
+                        || (matches!(scenario, Scenario::Capture | Scenario::SelectNested)
+                            && !run.reached_nested_menu)
                     {
                         failures.push(format!(
                             "scenario {} {scenario:?}: selected={selected:?}, menu observed={}, input sent={}/{}, popup count={}, timeout={}",
@@ -579,10 +670,15 @@ fn interactive_dark_menu_tracking() {
                     Err(failures.join("\n"))
                 }
             };
-            let plain = run_cases(MenuKind::Plain, &[]);
+            let nested_cases = [
+                Scenario::LegacySequence,
+                Scenario::Capture,
+                Scenario::SelectNested,
+            ];
+            let plain = run_cases(MenuKind::Plain, &nested_cases);
             let dark = run_cases(
                 MenuKind::Dark,
-                &[Scenario::Escape, Scenario::Open, Scenario::Capture],
+                &[&nested_cases[..], &[Scenario::Escape, Scenario::Open]].concat(),
             );
             drop(dpi_scope);
             DestroyWindow(hwnd).unwrap();
