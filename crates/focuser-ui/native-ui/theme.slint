@@ -195,6 +195,49 @@ export component AnimatedFill inherits Rectangle {
     changed fraction => { root.target = root.fraction; }
 }
 
+// Keep the page viewport fixed while moving the existing page subtree.
+export component PageEntry inherits Rectangle {
+    in property <bool> enabled;
+    private property <float> target: 1;
+    private property <float> progress: root.target;
+    private property <bool> easing-in;
+    out property <float> content-opacity: root.enabled ? root.progress : 1;
+    out property <length> content-offset: 9px * (1 - root.content-opacity);
+
+    clip: root.content-offset > 0px;
+    animate progress {
+        duration: root.enabled && root.easing-in ? 250ms : 0ms;
+        easing: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    public function enter() {
+        if !root.enabled { return; }
+        root.easing-in = false;
+        root.target = 0;
+        // Sample the reset before retargeting, including during a rapid switch.
+        let baseline = root.progress;
+        root.easing-in = true;
+        root.target = 1;
+    }
+    changed enabled => {
+        if !root.enabled {
+            root.easing-in = false;
+            root.target = 0;
+            let baseline = root.progress;
+            root.target = 1;
+            let settled = root.progress;
+        }
+    }
+
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        y: root.content-offset;
+        opacity: root.content-opacity;
+        @children
+    }
+}
+
 export component Card inherits Rectangle {
     in property <string> motion-id;
     private property <bool> entering: Theme.motion && root.motion-id != "" && root.motion-id == Theme.added-row;

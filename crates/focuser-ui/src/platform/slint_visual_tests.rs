@@ -92,6 +92,76 @@ pub(super) fn save_frame(
 }
 
 #[test]
+fn page_entry_motion_restarts_only_for_new_non_dashboard_pages() {
+    use super::WebsitesWindow;
+
+    let (_, tick) = setup();
+    let view = WebsitesWindow::new().unwrap();
+    view.set_page(3);
+    view.show().unwrap();
+
+    let assert_progress = |progress: f32| {
+        assert!((view.get_page_entry_opacity() - progress).abs() < 0.001);
+        assert!((view.get_page_entry_offset() - 9.0 * (1.0 - progress)).abs() < 0.001);
+    };
+    let advance = |ms| {
+        tick(ms);
+        tick(ms);
+    };
+
+    advance(0);
+    assert_progress(1.0);
+    view.invoke_navigate_page(0);
+    advance(0);
+    assert_progress(0.0);
+    advance(50);
+    let intermediate = view.get_page_entry_opacity();
+    assert!((0.50..0.75).contains(&intermediate));
+    assert_progress(intermediate);
+    view.invoke_navigate_page(0);
+    view.set_status("Updated".into());
+    advance(50);
+    assert_progress(intermediate);
+
+    view.invoke_navigate_page(5);
+    advance(50);
+    assert_progress(0.0);
+    advance(249);
+    assert!((0.9..1.0).contains(&view.get_page_entry_opacity()));
+    advance(300);
+    assert_progress(1.0);
+
+    for (ms, page) in [(300, 6), (350, 2), (400, 4)] {
+        view.invoke_navigate_page(page);
+        advance(ms);
+        assert_progress(0.0);
+    }
+    advance(450);
+    assert!((0.50..0.75).contains(&view.get_page_entry_opacity()));
+    view.invoke_navigate_page(3);
+    advance(450);
+    assert!(view.get_dashboard_visible());
+    assert_progress(1.0);
+    view.invoke_navigate_page(1);
+    advance(450);
+    assert_progress(1.0);
+
+    view.invoke_navigate_page(2);
+    advance(450);
+    assert_progress(0.0);
+    let theme = view.global::<Theme>();
+    theme.set_reduced_motion(true);
+    advance(475);
+    assert_progress(1.0);
+    view.invoke_navigate_page(4);
+    advance(475);
+    assert_progress(1.0);
+    theme.set_reduced_motion(false);
+    advance(475);
+    assert_progress(1.0);
+}
+
+#[test]
 fn visuals_retarget_and_stop_without_idle_timers() {
     let (_, tick) = setup();
     let view = VisualTestWindow::new().unwrap();

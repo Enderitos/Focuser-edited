@@ -8,7 +8,7 @@ export { SettingsValues, SettingsBrowser }
 import { DashboardPage, DashboardStat, DashboardRank, ChartDay, ChartLine, LineTrace } from "dashboard.slint";
 export { DashboardStat, DashboardRank, ChartDay, ChartLine }
 
-import { StatusIndicator, StatusTone, Theme, Card, Copy, ActionButton, ContentButton, HoldAction, Toggle, SelectionPill, SegmentedTabs, UnderlineTabs, Confetti, EmptyState, ComboBox, BlockListPicker, LineEdit, RowExit } from "theme.slint";
+import { StatusIndicator, StatusTone, Theme, Card, Copy, ActionButton, ContentButton, HoldAction, Toggle, SelectionPill, SegmentedTabs, UnderlineTabs, Confetti, EmptyState, ComboBox, BlockListPicker, LineEdit, RowExit, PageEntry } from "theme.slint";
 export { Theme }
 import { MindfulUnlock } from "mindful.slint";
 import { TimedProtection } from "protection.slint";
@@ -433,6 +433,7 @@ export component WebsitesWindow inherits Window {
     changed page => {
         Theme.schedule-layout = root.page == 2;
         root.cancel-row-motion();
+        page-entry.enter();
         if (root.dashboard-section) { root.remembered-dashboard-page = root.page; }
         if (root.rules-section) { root.remembered-rules-page = root.page; }
         root.page-changed(root.page);
@@ -780,6 +781,8 @@ export component WebsitesWindow inherits Window {
     }
 
     out property <float> navigation-pill-position: main-navigation.selection-position;
+    out property <float> page-entry-opacity: page-entry.content-opacity;
+    out property <length> page-entry-offset: page-entry.content-offset;
     VerticalLayout {
         width: root.width;
         height: root.height;
@@ -849,8 +852,9 @@ export component WebsitesWindow inherits Window {
                 vertical-alignment: center;
             }
         }
-        Rectangle {
+        page-entry := PageEntry {
             vertical-stretch: 1;
+            enabled: Theme.motion && !root.dashboard-section && !root.startup-pending && !root.minimized;
             if root.page == 5: ApplicationsPage {
                 width: min(parent.width, Theme.content-max-width);
                 x: (parent.width - self.width) / 2;
