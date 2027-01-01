@@ -13,7 +13,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             presets: presets(),
-            shortcuts: (1..=8).collect(),
+            shortcuts: (1..=4).collect(),
         }
     }
 }
@@ -46,11 +46,12 @@ mod tests {
         let mut prefs = Preferences::default();
         prefs.presets.remove(1);
         prefs.shortcuts.retain(|&count| count != 4);
-        prefs.shortcuts.push(15);
+        assert_eq!(prefs.shortcuts, [1, 2, 3]);
+        prefs.shortcuts.extend([8, 15]);
 
         let saved = serde_json::to_string(&prefs).unwrap();
         let reloaded = Preferences::decode(&saved).unwrap();
-        assert_eq!(reloaded.shortcuts, [1, 2, 3, 5, 6, 7, 8, 15]);
+        assert_eq!(reloaded.shortcuts, [1, 2, 3, 8, 15]);
         assert_eq!(reloaded.presets[0].config.cycles_until_long_break, 4);
         assert!(!reloaded.presets.iter().any(|preset| preset.key == "long"));
 

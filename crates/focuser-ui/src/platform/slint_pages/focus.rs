@@ -536,7 +536,7 @@ mod tests {
             .manage(&view, &backend, "restore-shortcuts", "")
             .unwrap();
         let prefs = reloaded.preferences.unwrap();
-        assert_eq!(prefs.shortcuts, (1..=8).collect::<Vec<_>>());
+        assert_eq!(prefs.shortcuts, (1..=4).collect::<Vec<_>>());
         assert!(prefs.presets.iter().any(|p| p.key == "classic"));
         assert!(
             prefs

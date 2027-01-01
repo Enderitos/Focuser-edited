@@ -210,6 +210,13 @@ component Chip inherits ContentButton {
     border-color: self.focused ? FocusPalette.tint(0) : self.primary ? #a0cbff : Theme.muted.mix(Theme.border, 0.23);
 }
 
+component AddChip inherits Chip {
+    width: 32px;
+    content-inset: 0px;
+    icon: @image-url("plus.svg");
+    icon-color: self.foreground;
+}
+
 export component FocusSession inherits VerticalLayout {
     in property <bool> available;
     in property <bool> running;
@@ -272,7 +279,7 @@ export component FocusSession inherits VerticalLayout {
         if root.available && !root.running: ScrollView {
             horizontal-stretch: 1;
             min-width: 0px;
-            preferred-width: preset-chips.preferred-width + Theme.scrollbar-gutter;
+            preferred-width: preset-chips.preferred-width;
             max-width: self.preferred-width;
             height: 36px;
             vertical-scrollbar-policy: always-off;
@@ -284,6 +291,7 @@ export component FocusSession inherits VerticalLayout {
                 height: 30px;
                 spacing: 5px;
                 for name[index] in root.presets: Chip {
+                    content-inset: 7px;
                     label: name;
                     primary: index == root.preset;
                     clicked => {
@@ -292,16 +300,14 @@ export component FocusSession inherits VerticalLayout {
                         root.select-preset(index);
                     }
                 }
-            }
-        }
-        if root.available && !root.running: Chip {
-            label: "+";
-            hint: "Manage focus presets";
-            cross-axis-self-alignment: center;
-            clicked => {
-                root.managing-presets = !root.managing-presets;
-                root.confirm-delete = false;
-                root.preset-name = root.preset >= 0 ? root.presets[root.preset] : "";
+                AddChip {
+                    hint: "Manage focus presets";
+                    clicked => {
+                        root.managing-presets = !root.managing-presets;
+                        root.confirm-delete = false;
+                        root.preset-name = root.preset >= 0 ? root.presets[root.preset] : "";
+                    }
+                }
             }
         }
         if root.running: Copy { text: root.phase-label; color: FocusPalette.tint(root.phase); vertical-alignment: center; }
@@ -365,15 +371,15 @@ export component FocusSession inherits VerticalLayout {
                         spacing: 4px;
                         ScrollView {
                             horizontal-stretch: 1;
-                            preferred-width: cycle-chips.width + Theme.scrollbar-gutter;
+                            preferred-width: cycle-chips.width;
                             max-width: self.preferred-width;
                             height: 36px;
                             vertical-scrollbar-policy: always-off;
-                            content-width: max(self.visible-width, cycle-chips.preferred-width);
+                            content-width: max(self.visible-width, cycle-chips.width);
                             cycle-chips := HorizontalLayout {
                                 x: 0px;
-                                y: 0px;
-                                width: max(0px, (root.shortcuts.length + (root.custom-cycle ? 1 : 0)) * 36px - 4px);
+                                y: (parent.height - self.height) / 2;
+                                width: (1 + root.shortcuts.length + (root.custom-cycle ? 1 : 0)) * 36px - 4px;
                                 height: 30px;
                                 spacing: 4px;
                                 for cycle in root.shortcuts: Chip {
@@ -383,6 +389,14 @@ export component FocusSession inherits VerticalLayout {
                                     clicked => {
                                         root.custom-cycles = cycle;
                                         root.manage("choose-cycles", "\{cycle}");
+                                    }
+                                }
+                                AddChip {
+                                    hint: "Manage cycle shortcuts";
+                                    clicked => {
+                                        root.managing-cycles = !root.managing-cycles;
+                                        root.custom-cycles = root.cycles;
+                                        root.shortcut-to-delete = -1;
                                     }
                                 }
                                 if root.custom-cycle: Chip {
@@ -395,17 +409,6 @@ export component FocusSession inherits VerticalLayout {
                                         root.custom-cycles = root.cycles;
                                     }
                                 }
-                            }
-                        }
-                        Chip {
-                            label: "+";
-                            width: 32px;
-                            cross-axis-self-alignment: center;
-                            hint: "Manage cycle shortcuts";
-                            clicked => {
-                                root.managing-cycles = !root.managing-cycles;
-                                root.custom-cycles = root.cycles;
-                                root.shortcut-to-delete = -1;
                             }
                         }
                         Rectangle { horizontal-stretch: 1; }
