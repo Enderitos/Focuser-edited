@@ -6,7 +6,7 @@ use focuser_common::ipc::ProtectionInfo;
 use focuser_common::types::{BlockList, EntityId, ExceptionType, WebsiteMatchType};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 
 use crate::db::Database;
 
@@ -116,12 +116,15 @@ impl BlockEngine {
     ) -> Option<&str> {
         let mut now = None;
         for list in self.cached_lists.iter() {
-            if (!daily_allowance
-                || has_hours(list)
-                || list.shared_allowance.is_some()
-                || list.effective_protection().is_some())
+            if list.enabled
+                && !list.applications.is_empty()
+                && (!daily_allowance
+                    || has_hours(list)
+                    || list.shared_allowance.is_some()
+                    || list.effective_protection().is_some())
                 && list.should_block_app(process_name, exe_path, window_title)
-                && !(focuser_common::session::app_usage_measurable()
+                && !(list.shared_allowance.is_some()
+                    && focuser_common::session::app_usage_measurable()
                     && self.db.shared_permits_at(
                         list,
                         *now.get_or_insert_with(focuser_common::blocking_time::local_now),
@@ -171,9 +174,14 @@ impl BlockEngine {
 
     pub fn shared_covers_domain(&self, domain: &str) -> bool {
         self.cached_lists.iter().any(|l| {
-            crate::shared_allowance::occurrence(l, focuser_common::blocking_time::local_now())
-                .is_some()
+            l.enabled
+                && l.shared_allowance.is_some()
                 && crate::shared_allowance::covers(l, Some(domain), None, None)
+                && crate::shared_allowance::occurrence(
+                    l,
+                    focuser_common::blocking_time::local_now(),
+                )
+                .is_some()
         })
     }
 
@@ -181,7 +189,7 @@ impl BlockEngine {
     pub fn collect_blocked_domains(&self) -> Vec<String> {
         let mut domains = Vec::new();
         for list in self.cached_lists.iter() {
-            if !list.is_effectively_active() {
+            if list.websites.is_empty() || !list.is_effectively_active() {
                 continue;
             }
             for rule in &list.websites {
@@ -197,10 +205,7 @@ impl BlockEngine {
                         // Wildcard, keyword, URL path, and entire internet
                         // can't be represented in hosts file alone.
                         // These need DNS proxy or browser extension support.
-                        warn!(
-                            rule = ?rule.match_type,
-                            "Rule type requires DNS proxy — hosts file only supports exact domains"
-                        );
+                        debug!("Hosts file only supports exact domains");
                     }
                 }
             }
@@ -254,8 +259,7 @@ impl BlockEngine {
             .enumerate()
             .filter(|(_, list)| list.is_effectively_active_at(now))
             .map(|(index, list)| {
-                let permits = crate::shared_allowance::occurrence(list, now)
-                    .map(|_| self.db.shared_permits_at(list, now));
+                let permits = self.db.shared_decision_at(list, now);
                 (index, permits)
             })
             .collect();
@@ -594,18 +598,19 @@ impl BlockEngine {
 /// allowed the whole site (#21). Rewritten once, so the list shows what the
 /// exception allows now.
 fn upgrade_exceptions(db: &Database) -> Result<()> {
-    for mut list in db.list_block_lists()? {
-        let mut changed = false;
-        for exc in &mut list.exceptions {
+    // Almost all launches see already migrated lists. Keep the shared
+    // snapshot and copy only a list that actually needs a rewrite.
+    for list in db.block_lists_snapshot()?.iter() {
+        let mut updated = std::borrow::Cow::Borrowed(list);
+        for (index, exc) in list.exceptions.iter().enumerate() {
             if matches!(exc.exception_type, ExceptionType::Domain(_))
                 && exc.exception_type.page().is_some()
                 && let Some(page) = exc.exception_type.clone().normalized()
             {
-                exc.exception_type = page;
-                changed = true;
+                updated.to_mut().exceptions[index].exception_type = page;
             }
         }
-        if changed {
+        if let std::borrow::Cow::Owned(list) = updated {
             db.update_block_list(&list)?;
         }
     }

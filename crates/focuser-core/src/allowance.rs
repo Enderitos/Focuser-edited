@@ -83,9 +83,9 @@ impl AllowanceTracker {
         }
         let mut domains = HashSet::new();
         let mut apps = HashSet::new();
-        for a in db.list_allowances()? {
-            if a.enabled && db.get_allowance_used_on(a.id, day)? >= a.daily_limit_secs {
-                match &a.target {
+        for status in db.list_allowance_statuses_on(day)? {
+            if status.allowance.enabled && status.exhausted {
+                match &status.allowance.target {
                     AllowanceMatch::Domain(d) => {
                         domains.insert(canonical_host(d));
                     }
@@ -191,9 +191,11 @@ impl AllowanceTracker {
             }
             return Ok(());
         }
-        let matches = find_matching_allowances(db, tick)?;
-        for a in matches {
-            if !a.enabled {
+        let Some(host) = tick.hostname.as_deref() else {
+            return Ok(());
+        };
+        for a in db.enabled_domain_allowances()? {
+            if !a.target.matches_hostname(host) {
                 continue;
             }
             // If strict_mode, only count when active=true.
@@ -322,11 +324,11 @@ impl AllowanceTracker {
         let mut inner = self.inner.lock().expect("tracker mutex poisoned");
         let _ = self.sync_day(&mut inner, db, local_now().date_naive(), false);
         let h = hostname.trim().to_ascii_lowercase();
-        let h = h.strip_prefix("www.").unwrap_or(&h).to_string();
-        inner
-            .blocked_domains
-            .iter()
-            .any(|d| d == &h || h.ends_with(&format!(".{d}")))
+        let host = h.strip_prefix("www.").unwrap_or(&h);
+        inner.blocked_domains.contains(host)
+            || host
+                .match_indices('.')
+                .any(|(i, _)| inner.blocked_domains.contains(&host[i + 1..]))
     }
 
     pub fn is_app_blocked(&self, exe_name: &str, db: &Database) -> bool {
@@ -406,24 +408,19 @@ impl AllowanceTracker {
         drop(inner);
 
         let mut out = Vec::new();
-        let Ok(list) = db.list_allowances() else {
+        let Ok(statuses) = db.list_allowance_statuses() else {
             return out;
         };
-        for a in list {
-            if !a.enabled {
+        for status in statuses {
+            if !status.allowance.enabled || status.exhausted {
                 continue;
             }
-            if let AllowanceMatch::AppExecutable(e) = &a.target {
+            if let AllowanceMatch::AppExecutable(e) = &status.allowance.target {
                 let lc = e.to_ascii_lowercase();
                 if blocked.contains(&lc) || engine.scheduled_block_on_app(&lc) {
                     continue;
                 }
-                let Ok(used) = db.get_allowance_used_today(a.id) else {
-                    continue;
-                };
-                if used < a.daily_limit_secs {
-                    out.push(lc);
-                }
+                out.push(lc);
             }
         }
         out
@@ -482,7 +479,14 @@ pub(crate) fn interval_seconds(intervals: &[(i64, i64)]) -> u64 {
     intervals.iter().map(|(from, to)| (to - from) as u64).sum()
 }
 
-pub(crate) fn merge_usage_interval(intervals: &mut Vec<(i64, i64)>, from: i64, to: i64, gap: i64) {
+/// Merge into sorted, disjoint intervals. Only replaced spans contribute to
+/// the change in total seconds, including any gap intentionally bridged.
+pub(crate) fn merge_usage_interval(
+    intervals: &mut Vec<(i64, i64)>,
+    from: i64,
+    to: i64,
+    gap: i64,
+) -> u64 {
     let first = intervals.partition_point(|(_, end)| end.saturating_add(gap) < from);
     let last = intervals.partition_point(|(start, _)| *start <= to.saturating_add(gap));
     let merged = if first < last {
@@ -490,7 +494,12 @@ pub(crate) fn merge_usage_interval(intervals: &mut Vec<(i64, i64)>, from: i64, t
     } else {
         (from, to)
     };
+    if first + 1 == last && intervals[first] == merged {
+        return 0;
+    }
+    let added = (merged.1 - merged.0) as u64 - interval_seconds(&intervals[first..last]);
     intervals.splice(first..last, [merged]);
+    added
 }
 
 // A daily tick describes current activity. Do not charge the new day's
@@ -514,19 +523,6 @@ pub fn seconds_in_current_day<T: TimeZone>(now: &DateTime<T>, seconds: u32) -> u
     low
 }
 
-fn find_matching_allowances(db: &Database, tick: &AllowanceTick) -> Result<Vec<Allowance>> {
-    let all = db.list_allowances()?;
-    let mut out = Vec::new();
-    if let Some(host) = tick.hostname.as_deref() {
-        for a in &all {
-            if matches!(&a.target, AllowanceMatch::Domain(_)) && a.target.matches_hostname(host) {
-                out.push(a.clone());
-            }
-        }
-    }
-    Ok(out)
-}
-
 /// True iff an active Pomodoro session is currently in an *unpaused*
 /// Work phase. Pausing suspends the focus contract → allowance
 /// exceptions re-apply. Resuming reinstates the suspension.
@@ -538,17 +534,34 @@ pub(crate) fn is_pomodoro_work_phase(db: &Database) -> bool {
 }
 
 /// Build a map of {allowance_id → used_today_secs} for debug/UI.
-#[allow(dead_code)]
 pub fn usage_map(db: &Database) -> Result<HashMap<EntityId, u32>> {
-    let mut map = HashMap::new();
-    for a in db.list_allowances()? {
-        map.insert(a.id, db.get_allowance_used_today(a.id)?);
-    }
-    Ok(map)
+    Ok(db
+        .list_allowance_statuses()?
+        .into_iter()
+        .map(|s| (s.allowance.id, s.used_today_secs))
+        .collect())
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn interval_delta_handles_duplicates_out_of_order_samples_and_bridges() {
+        let mut spans = vec![(10, 15), (20, 25), (30, 40)];
+        for (from, to, gap, expected) in [
+            (31, 39, 0, 0),
+            (0, 8, 0, 8),
+            (9, 11, 1, 2),
+            (14, 32, 0, 10),
+            (40, 41, 0, 1),
+        ] {
+            let before = super::interval_seconds(&spans);
+            let added = super::merge_usage_interval(&mut spans, from, to, gap);
+            assert_eq!(added, expected);
+            assert_eq!(super::interval_seconds(&spans), before + added);
+        }
+        assert_eq!(spans, [(0, 41)]);
+    }
+
     #[test]
     fn statistics_count_measured_site_and_app_time_once_across_local_days() {
         use chrono::TimeZone;

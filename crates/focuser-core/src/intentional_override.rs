@@ -125,25 +125,37 @@ impl BlockEngine {
         &self,
         now: DateTime<Local>,
     ) -> Result<Vec<(&BlockList, SiteGrant)>> {
-        let active_lists: HashMap<_, _> = self
+        let mut candidates = self
             .block_lists()
             .iter()
             .filter(|list| {
-                list.intentional_override
-                    .as_ref()
-                    .is_some_and(|config| config.enabled)
-                    && list.is_effectively_active_at(now)
+                list.enabled
+                    && list
+                        .intentional_override
+                        .as_ref()
+                        .is_some_and(|config| config.enabled)
             })
-            .map(|list| (list.id.to_string(), list))
-            .collect();
-        if active_lists.is_empty() {
+            .peekable();
+        if candidates.peek().is_none() {
             return Ok(Vec::new());
         }
-        Ok(self
-            .db()
-            .unexpired_site_grants(now.timestamp_millis())?
+        let grants = self.db().unexpired_site_grants(now.timestamp_millis())?;
+        if grants.is_empty() {
+            return Ok(Vec::new());
+        }
+        // The tray checks on every enforcement refresh. Only evaluate
+        // schedules for lists with a live grant, once per list.
+        let owners: HashMap<_, _> = candidates
+            .map(|list| (list.id.to_string(), (list, std::cell::OnceCell::new())))
+            .collect();
+        Ok(grants
             .into_iter()
-            .filter_map(|(list, grant)| active_lists.get(&list).map(|&list| (list, grant)))
+            .filter_map(|(id, grant)| {
+                let &(list, ref active) = owners.get(&id)?;
+                active
+                    .get_or_init(|| list.is_effectively_active_at(now))
+                    .then_some((list, grant))
+            })
             .collect())
     }
 

@@ -275,14 +275,24 @@ impl Database {
     }
 
     pub fn list_allowances(&self) -> Result<Vec<Allowance>> {
+        self.read_allowances(
+            "SELECT id, match_type, match_value, daily_limit_secs,
+                        strict_mode, enabled, created_at FROM allowances ORDER BY created_at ASC",
+        )
+    }
+
+    pub(crate) fn enabled_domain_allowances(&self) -> Result<Vec<Allowance>> {
+        self.read_allowances(
+            "SELECT id, match_type, match_value, daily_limit_secs,
+                        strict_mode, enabled, created_at FROM allowances
+                 WHERE match_type = 'domain' AND enabled != 0 ORDER BY created_at ASC",
+        )
+    }
+
+    fn read_allowances(&self, sql: &str) -> Result<Vec<Allowance>> {
         let conn = self.conn_lock()?;
         let mut stmt = conn
-            .prepare(
-                "SELECT id, match_type, match_value, daily_limit_secs,
-                        strict_mode, enabled, created_at
-                 FROM allowances
-                 ORDER BY created_at ASC",
-            )
+            .prepare_cached(sql)
             .map_err(|e| FocuserError::Database(e.to_string()))?;
         let rows = stmt
             .query_map([], row_to_allowance)
@@ -313,23 +323,19 @@ impl Database {
         day: NaiveDate,
     ) -> Result<u32> {
         let conn = self.conn_lock()?;
-        let today = day.to_string();
-        conn.execute(
-            "INSERT INTO allowance_usage (allowance_id, usage_date, used_secs)
+        let used: i64 = conn
+            .prepare_cached(
+                "INSERT INTO allowance_usage (allowance_id, usage_date, used_secs)
              VALUES (?1, ?2, ?3)
              ON CONFLICT(allowance_id, usage_date)
-             DO UPDATE SET used_secs = used_secs + ?3",
-            params![id.to_string(), today, add_secs as i64],
-        )
-        .map_err(|e| FocuserError::Database(e.to_string()))?;
-        let used: i64 = conn
-            .query_row(
-                "SELECT used_secs FROM allowance_usage
-                 WHERE allowance_id = ?1 AND usage_date = ?2",
-                params![id.to_string(), today],
-                |row| row.get(0),
+             DO UPDATE SET used_secs = used_secs + ?3
+             RETURNING used_secs",
             )
-            .unwrap_or(0);
+            .map_err(db_error)?
+            .query_row(params![id.to_string(), day.to_string(), add_secs], |row| {
+                row.get(0)
+            })
+            .map_err(db_error)?;
         Ok(used.max(0) as u32)
     }
 
@@ -376,12 +382,15 @@ impl Database {
     }
 
     pub fn list_allowance_statuses(&self) -> Result<Vec<AllowanceStatus>> {
+        self.list_allowance_statuses_on(focuser_common::blocking_time::local_now().date_naive())
+    }
+
+    pub(crate) fn list_allowance_statuses_on(
+        &self,
+        day: NaiveDate,
+    ) -> Result<Vec<AllowanceStatus>> {
         let conn = self.conn_lock()?;
-        Self::allowance_statuses_on(
-            &conn,
-            focuser_common::blocking_time::local_now().date_naive(),
-            false,
-        )
+        Self::allowance_statuses_on(&conn, day, false)
     }
 
     pub fn app_allowance_statuses_on(&self, day: NaiveDate) -> Result<Arc<[AllowanceStatus]>> {
@@ -469,15 +478,24 @@ impl Database {
              ORDER BY a.created_at, a.id",
             )
             .map_err(db_error)?;
-        stmt.query_map(params![day.to_string(), apps_only], |row| {
-            let used: i64 = row.get(7)?;
-            Ok(AllowanceStatus::new(
-                row_to_allowance(row)?,
+        let mut rows = stmt
+            .query(params![day.to_string(), apps_only])
+            .map_err(db_error)?;
+        let mut statuses = Vec::new();
+        while let Some(row) = rows.next().map_err(db_error)? {
+            // Skip unknown allowance definitions as list_allowances does. A
+            // failed usage read must never replace an exhausted tracker entry
+            // with a partial snapshot.
+            let Ok(allowance) = row_to_allowance(row) else {
+                continue;
+            };
+            let used: i64 = row.get(7).map_err(db_error)?;
+            statuses.push(AllowanceStatus::new(
+                allowance,
                 used.clamp(0, u32::MAX as i64) as u32,
-            ))
-        })
-        .map_err(db_error)
-        .map(|rows| rows.filter_map(std::result::Result::ok).collect())
+            ));
+        }
+        Ok(statuses)
     }
 
     pub(crate) fn record_app_allowance_usage(
@@ -810,6 +828,22 @@ mod tests {
             expires_at: Some(started_at + chrono::Duration::hours(6)),
             lock: None,
         }
+    }
+
+    #[test]
+    fn failed_usage_read_preserves_exhausted_tracker_entries() {
+        let db = Database::open_in_memory().unwrap();
+        let item = Allowance::new(AllowanceMatch::Domain("example.com".into()), 90, false);
+        db.create_allowance(&item).unwrap();
+        db.increment_allowance_usage(item.id, 90).unwrap();
+        let tracker = crate::allowance::AllowanceTracker::new();
+        tracker.rebuild_from_db(&db).unwrap();
+        db.conn_lock()
+            .unwrap()
+            .execute("UPDATE allowance_usage SET used_secs = 'invalid'", [])
+            .unwrap();
+        assert!(tracker.rebuild_from_db(&db).is_err());
+        assert!(tracker.is_domain_blocked("sub.example.com", &db));
     }
 
     #[test]

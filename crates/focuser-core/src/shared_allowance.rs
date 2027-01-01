@@ -17,10 +17,9 @@ pub fn occurrence<T: TimeZone>(
     budget_period(list, now).map(|(start, end, _)| (start, end))
 }
 
-fn budget_period<T: TimeZone>(
-    list: &BlockList,
-    now: DateTime<T>,
-) -> Option<(DateTime<Utc>, DateTime<Utc>, bool)> {
+type BudgetPeriod = (DateTime<Utc>, DateTime<Utc>, bool);
+
+fn budget_period<T: TimeZone>(list: &BlockList, now: DateTime<T>) -> Option<BudgetPeriod> {
     if !list.enabled || list.shared_allowance.as_ref()?.validate().is_err() {
         return None;
     }
@@ -45,11 +44,7 @@ fn day_key(day: NaiveDate) -> i64 {
 }
 
 pub fn active_at<T: TimeZone>(list: &BlockList, now: DateTime<T>) -> bool {
-    list.enabled
-        && list
-            .schedule
-            .as_ref()
-            .is_none_or(|s| s.time_slots.is_empty() || s.active_period_at(now).is_some())
+    list.is_effectively_active_at(now)
 }
 
 /// Match the actual target, keeping exceptions local to their owning list.
@@ -258,7 +253,9 @@ fn store_shared_interval(
         return Ok(());
     }
     let mut intervals = shared_intervals(conn, id, key)?;
-    crate::allowance::merge_usage_interval(&mut intervals, from, to, gap);
+    if crate::allowance::merge_usage_interval(&mut intervals, from, to, gap) == 0 {
+        return Ok(());
+    }
     conn.prepare_cached(
         "INSERT INTO shared_allowance_usage VALUES (?1,?2,?3)
          ON CONFLICT(block_list_id,occurrence_start) DO UPDATE SET intervals=excluded.intervals",
@@ -298,10 +295,18 @@ impl Database {
         list: &BlockList,
         now: DateTime<T>,
     ) -> Result<Option<SharedAllowanceStatus>> {
+        self.shared_status_during(list, &now, budget_period(list, now.clone()))
+    }
+
+    fn shared_status_during<T: TimeZone>(
+        &self,
+        list: &BlockList,
+        now: &DateTime<T>,
+        period: Option<BudgetPeriod>,
+    ) -> Result<Option<SharedAllowanceStatus>> {
         let Some(config) = &list.shared_allowance else {
             return Ok(None);
         };
-        let period = budget_period(list, now.clone());
         let used = match period {
             Some((_, _, true)) => self.shared_used(list.id, day_key(now.date_naive()))?,
             Some((start, end, false)) => self.shared_used(
@@ -321,9 +326,29 @@ impl Database {
 
     /// A Pomodoro work phase closes this door as it closes the other allowances.
     pub fn shared_permits_at<T: TimeZone>(&self, list: &BlockList, now: DateTime<T>) -> bool {
+        self.shared_decision_at(list, now) == Some(true)
+    }
+
+    // The browser must distinguish no active budget from an exhausted or
+    // suspended one. Keep the same occurrence for the check and usage lookup.
+    pub(crate) fn shared_decision_at<T: TimeZone>(
+        &self,
+        list: &BlockList,
+        now: DateTime<T>,
+    ) -> Option<bool> {
+        let period = budget_period(list, now.clone())?;
+        Some(self.shared_permits_during(list, &now, period))
+    }
+
+    fn shared_permits_during<T: TimeZone>(
+        &self,
+        list: &BlockList,
+        now: &DateTime<T>,
+        period: BudgetPeriod,
+    ) -> bool {
         !crate::allowance::is_pomodoro_work_phase(self)
             && self
-                .shared_status_at(list, now)
+                .shared_status_during(list, now, Some(period))
                 .ok()
                 .flatten()
                 .is_some_and(|s| s.active && s.remaining_secs > 0)
@@ -350,6 +375,14 @@ impl Database {
         now: DateTime<T>,
     ) -> Result<bool> {
         let lists = self.block_lists_snapshot()?;
+        // Without a shared budget, no matching list can suppress or spend
+        // individual usage. Otherwise keep ordinary overlapping blocks in scope.
+        if !lists
+            .iter()
+            .any(|l| l.enabled && l.shared_allowance.is_some())
+        {
+            return Ok(false);
+        }
         let mut applicable: Vec<_> = lists
             .iter()
             .filter(|l| {
@@ -363,9 +396,10 @@ impl Database {
                         title,
                     )
             })
+            .map(|list| (list, budget_period(list, now.clone())))
             .collect();
         if let Some(host) = tick.hostname.as_deref()
-            && applicable.iter().any(|list| {
+            && applicable.iter().any(|(list, _)| {
                 list.intentional_override
                     .as_ref()
                     .is_some_and(|config| config.enabled)
@@ -373,7 +407,7 @@ impl Database {
         {
             let host = focuser_common::host::canonical_host(host);
             let grants = self.active_site_grants(now.timestamp_millis())?;
-            applicable.retain(|list| {
+            applicable.retain(|(list, _)| {
                 !list
                     .intentional_override
                     .as_ref()
@@ -383,15 +417,13 @@ impl Database {
                         .is_some_and(|sites| sites.contains(&host))
             });
         }
-        let suppressed = applicable
-            .iter()
-            .any(|l| occurrence(l, now.clone()).is_some());
+        let suppressed = applicable.iter().any(|(_, period)| period.is_some());
         if !suppressed
             || !tick.active
             || !tick.shared_active
-            || applicable
-                .iter()
-                .any(|l| !self.shared_permits_at(l, now.clone()))
+            || applicable.iter().any(|(list, period)| {
+                period.is_none_or(|p| !self.shared_permits_during(list, &now, p))
+            })
         {
             return Ok(suppressed);
         }
@@ -399,8 +431,8 @@ impl Database {
         let from = to - i64::from(tick.increment_secs.unwrap_or(5).clamp(1, 120));
         let mut conn = self.conn_lock()?;
         let tx = conn.transaction().map_err(db_error)?;
-        for list in applicable {
-            if let Some((start, end, daily)) = budget_period(list, now.clone()) {
+        for (list, period) in applicable {
+            if let Some((start, end, daily)) = period {
                 let (from, to) = if daily {
                     (from, to)
                 } else {
@@ -422,14 +454,19 @@ impl Database {
     pub fn allowance_statuses_with_shared(&self) -> Result<Vec<AllowanceStatus>> {
         let lists = self.block_lists_snapshot()?;
         let mut statuses = self.list_allowance_statuses()?;
+        if statuses.is_empty() {
+            return Ok(statuses);
+        }
+        let now = focuser_common::blocking_time::local_now();
+        let active: Vec<_> = lists
+            .iter()
+            .filter(|list| occurrence(list, now).is_some())
+            .collect();
         for s in &mut statuses {
-            s.paused_by_shared = lists.iter().any(|l| {
-                occurrence(l, focuser_common::blocking_time::local_now()).is_some()
-                    && match &s.allowance.target {
-                        AllowanceMatch::Domain(d) => covers(l, Some(d), None, None),
-                        AllowanceMatch::AppExecutable(a) => covers(l, None, None, Some(a)),
-                        _ => false,
-                    }
+            s.paused_by_shared = active.iter().any(|l| match &s.allowance.target {
+                AllowanceMatch::Domain(d) => covers(l, Some(d), None, None),
+                AllowanceMatch::AppExecutable(a) => covers(l, None, None, Some(a)),
+                _ => false,
             });
         }
         Ok(statuses)

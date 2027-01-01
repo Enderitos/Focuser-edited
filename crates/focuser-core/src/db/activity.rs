@@ -4,7 +4,7 @@ use focuser_common::error::{FocuserError, Result};
 use rusqlite::{OptionalExtension, params};
 
 use super::Database;
-use crate::allowance::{activity_slices, interval_seconds, merge_usage_interval};
+use crate::allowance::{activity_slices, merge_usage_interval};
 
 fn db_error(error: rusqlite::Error) -> FocuserError {
     FocuserError::Database(error.to_string())
@@ -34,9 +34,7 @@ impl Database {
                 Some(raw) => serde_json::from_str(&raw)?,
                 None => Vec::new(),
             };
-            let before = interval_seconds(&intervals);
-            merge_usage_interval(&mut intervals, from, to, 0);
-            let added = interval_seconds(&intervals) - before;
+            let added = merge_usage_interval(&mut intervals, from, to, 0);
             if added == 0 {
                 continue;
             }
