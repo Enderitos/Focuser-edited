@@ -10,7 +10,7 @@ impl BlockList {
     /// Check if a domain should be blocked by this block list.
     /// Returns `true` if any website rule matches AND no exception overrides it.
     pub fn should_block_domain(&self, domain: &str) -> bool {
-        if !self.is_effectively_active() {
+        if self.websites.is_empty() || !self.is_effectively_active() {
             return false;
         }
 
@@ -114,6 +114,16 @@ impl AppRule {
     }
 }
 
+// Preserve Unicode lowercasing (including multi-character mappings) for
+// non-ASCII paths and names. Most process comparisons need no allocation.
+fn same_app_text(left: &str, right: &str) -> bool {
+    if left.is_ascii() && right.is_ascii() {
+        left.eq_ignore_ascii_case(right)
+    } else {
+        left.to_lowercase() == right.to_lowercase()
+    }
+}
+
 impl AppMatchType {
     pub fn matches_process(
         &self,
@@ -123,11 +133,9 @@ impl AppMatchType {
     ) -> bool {
         match self {
             AppMatchType::ExecutableName(name) => {
-                process_name.to_lowercase() == crate::process::running_name(name).to_lowercase()
+                same_app_text(process_name, crate::process::running_name(name))
             }
-            AppMatchType::ExecutablePath(path) => exe_path
-                .map(|p| p.to_lowercase() == path.to_lowercase())
-                .unwrap_or(false),
+            AppMatchType::ExecutablePath(path) => exe_path.is_some_and(|p| same_app_text(p, path)),
             AppMatchType::ExecutableFolder {
                 path,
                 include_subfolders,
@@ -309,6 +317,14 @@ mod tests {
     fn test_wildcard_rule() {
         let rule = WebsiteRule::wildcard("*.social.*");
         assert!(rule.matches_domain("www.social.network"));
+    }
+
+    #[test]
+    fn app_names_and_paths_handle_unicode_case_mappings() {
+        assert!(AppMatchType::ExecutableName("K.exe".into()).matches_process("k.EXE", None, None));
+        let path = AppMatchType::ExecutablePath("C:/Édit/İ.exe".into());
+        assert!(path.matches_process("", Some("c:/édit/i\u{307}.EXE"), None));
+        assert!(!path.matches_process("", Some("c:/édit/i.exe"), None));
     }
 
     #[test]

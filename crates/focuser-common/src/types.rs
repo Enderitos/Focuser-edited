@@ -128,9 +128,12 @@ impl BlockList {
     }
 
     pub fn is_effectively_active_at<T: chrono::TimeZone>(&self, now: DateTime<T>) -> bool {
-        if !self.enabled {
-            return false;
-        }
+        self.enabled && self.in_hours_at(now)
+    }
+
+    /// Check the hours independently of the manual toggle, including when
+    /// predicting whether a new Focus work phase will close applications.
+    pub fn in_hours_at<T: chrono::TimeZone>(&self, now: DateTime<T>) -> bool {
         match &self.schedule {
             None => true,
             Some(schedule) => {

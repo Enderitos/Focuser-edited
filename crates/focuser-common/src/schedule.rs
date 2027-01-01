@@ -62,14 +62,15 @@ impl Schedule {
             }
         };
         let mut periods = Vec::new();
-        for offset in -radius..=radius {
-            let day = now.date_naive() + Duration::days(offset);
-            for slot in &self.time_slots {
-                if slot.day != day.weekday()
-                    || (slot.start == slot.end && slot.start != NaiveTime::MIN)
-                {
-                    continue;
-                }
+        let first = now.date_naive() - Duration::days(radius);
+        for slot in &self.time_slots {
+            if slot.start == slot.end && slot.start != NaiveTime::MIN {
+                continue;
+            }
+            // Visit only this weekday within the same inclusive search window.
+            let offset = slot.day.days_since(first.weekday());
+            for offset in (i64::from(offset)..=2 * radius).step_by(7) {
+                let day = first + Duration::days(offset);
                 let end_day = if slot.end <= slot.start {
                     day + Duration::days(1)
                 } else {
@@ -82,20 +83,20 @@ impl Schedule {
             }
         }
         periods.sort_unstable();
-        let mut merged: Vec<(chrono::DateTime<Utc>, chrono::DateTime<Utc>)> = Vec::new();
-        for (start, end) in periods {
-            if let Some(last) = merged.last_mut()
-                && start <= last.1
-            {
-                last.1 = last.1.max(end);
-                continue;
-            }
-            merged.push((start, end));
-        }
         let now = now.with_timezone(&Utc);
-        merged
-            .into_iter()
-            .find(|(start, end)| *start <= now && now < *end)
+        let mut periods = periods.into_iter();
+        let (mut start, mut end) = periods.next()?;
+        for (next_start, next_end) in periods {
+            if next_start <= end {
+                end = end.max(next_end);
+            } else if end <= now {
+                (start, end) = (next_start, next_end);
+            } else {
+                // All later periods start after this gap.
+                break;
+            }
+        }
+        (start <= now && now < end).then_some((start, end))
     }
 
     fn covers_civil_week(&self) -> bool {

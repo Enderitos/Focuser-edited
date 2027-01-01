@@ -21,11 +21,15 @@
 /// assert_eq!(canonical_host("https://WWW.YouTube.com:443/feed"), "youtube.com");
 /// ```
 pub fn canonical_host(raw: &str) -> String {
-    let lowered = raw.trim().to_ascii_lowercase();
+    host_part(raw).to_ascii_lowercase()
+}
 
+// Strip address syntax by borrowing the input. Comparisons can fold ASCII
+// in place, even when the input includes a long URL path or query.
+fn host_part(raw: &str) -> &str {
     // The path goes first: an `@` after the first slash is part of the page
     // (youtube.com/@name), not credentials.
-    let authority = without_scheme(&lowered)
+    let authority = without_scheme(raw.trim())
         .split(['/', '?', '#'])
         .next()
         .unwrap_or_default();
@@ -36,7 +40,14 @@ pub fn canonical_host(raw: &str) -> String {
     };
 
     let host = host.trim_end_matches('.');
-    host.strip_prefix("www.").unwrap_or(host).to_string()
+    if host
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("www."))
+    {
+        &host[4..]
+    } else {
+        host
+    }
 }
 
 /// Everything after a leading `scheme://`. Only at the very start: a `://`
@@ -162,19 +173,26 @@ pub fn host_and_page(raw: &str) -> Option<(String, String)> {
 /// irrelevant on either side, so all four combinations of
 /// `youtube.com` / `www.youtube.com` match each other.
 pub fn host_matches(rule: &str, host: &str) -> bool {
-    let rule = canonical_host(rule);
+    let rule = host_part(rule);
     if rule.is_empty() {
         return false;
     }
 
-    let host = canonical_host(host);
-    if host == rule || host.ends_with(&format!(".{rule}")) {
+    let host = host_part(host);
+    if host.eq_ignore_ascii_case(rule)
+        || (host.len() > rule.len()
+            && host.as_bytes()[host.len() - rule.len() - 1] == b'.'
+            && host[host.len() - rule.len()..].eq_ignore_ascii_case(rule))
+    {
         return true;
     }
     // A name, not an address (#24). People type what the site is called and
     // do not know or care how its address ends, so it matches as one whole
     // label of the host, wherever that label sits.
-    !rule.contains('.') && host.split('.').any(|label| label == rule)
+    !rule.contains('.')
+        && host
+            .split('.')
+            .any(|label| label.eq_ignore_ascii_case(rule))
 }
 
 /// A rule with no dot in it, as host patterns for the extension.
@@ -332,6 +350,18 @@ mod tests {
     #[test]
     fn a_subdomain_rule_does_not_cover_the_parent() {
         assert!(!host_matches("music.youtube.com", "youtube.com"));
+    }
+
+    #[test]
+    fn borrowed_hosts_keep_ascii_case_and_unicode_boundaries() {
+        assert!(host_matches(
+            "WWW.Example.ORG.",
+            "HTTPS://u@É.ExAmPle.org:80/path?q=@"
+        ));
+        assert!(host_matches("Example", "m.EXAMPLE.co.uk"));
+        assert!(!host_matches("example.org", "éexample.org"));
+        assert!(!host_matches("É.org", "é.org"));
+        assert!(!host_matches("a.org", "é.org"));
     }
 
     #[test]

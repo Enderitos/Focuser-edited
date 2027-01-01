@@ -74,11 +74,9 @@ pub(super) fn domains_may_overlap(a: &str, b: &str) -> bool {
 fn apps_may_overlap(a: &AppMatchType, b: &AppMatchType) -> bool {
     use AppMatchType::*;
     match (a, b) {
-        (ExecutableName(a), ExecutableName(b)) => ExecutableName(a.clone()).matches_process(
-            &focuser_common::process::running_name(b),
-            None,
-            None,
-        ),
+        (a @ ExecutableName(_), ExecutableName(b)) => {
+            a.matches_process(focuser_common::process::running_name(b), None, None)
+        }
         (ExecutablePath(a), ExecutablePath(b)) => a.to_lowercase() == b.to_lowercase(),
         (ExecutablePath(exe), folder @ ExecutableFolder { .. })
         | (folder @ ExecutableFolder { .. }, ExecutablePath(exe)) => {
