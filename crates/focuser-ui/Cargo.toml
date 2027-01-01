@@ -39,7 +39,8 @@ native-slint = [
 
 [build-dependencies]
 slint-build = { version = "=1.19.1", optional = true }
-tauri-build = { version = "2", features = [], optional = true }
+# 2.7 resolves sidecars under both legacy and nested Cargo build directories.
+tauri-build = { version = "2.7", features = [], optional = true }
 
 [dependencies]
 focuser-common = { workspace = true }
