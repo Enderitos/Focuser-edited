@@ -1,0 +1,545 @@
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Theme, Card, Copy, ContentButton, Toggle, ComboBox, BlockListPicker, LineEdit, CountdownText } from "theme.slint";
+
+export struct FocusDialValue { text: string, scale: string, seconds: int, minimum: int, maximum: int }
+export struct FocusSegment { phase: int, share: float }
+export struct FocusHistoryRow { phase: int, duration: string, time: string, list-name: string, disposition: string }
+
+global FocusPalette {
+    pure public function name(phase: int) -> string {
+        return phase == 0 ? "Focus" : phase == 1 ? "Short break" : "Long break";
+    }
+    pure public function tint(phase: int) -> color {
+        return phase == 0 ? Theme.accent-text : phase == 1 ? #41da91 : #ffc34d;
+    }
+}
+
+export component FocusRing inherits VerticalLayout {
+    in property <string> label;
+    in property <FocusDialValue> value;
+    in property <color> tint;
+    callback committed(string, int);
+    private property <bool> editing;
+    private property <bool> dragging;
+    private property <float> ratio: clamp(root.value.seconds / max(1, root.value.maximum), 0.0, 1.0);
+    private property <angle> end-angle: 135deg + root.ratio * 270deg;
+    spacing: 2px;
+    min-width: 84px;
+    horizontal-stretch: 1;
+
+    function edit() {
+        root.editing = true;
+        editor.text = root.value.text;
+        editor.focus();
+        editor.select-all();
+    }
+
+    function finish(save: bool) {
+        if root.editing {
+            root.editing = false;
+            if save && editor.text != root.value.text { root.committed(editor.text, -1); }
+        }
+    }
+
+    function dial(px: length, py: length) {
+        let angle = atan2((py - face.height / 2) / 1px, (px - face.width / 2) / 1px);
+        let degrees = mod((angle - 135deg) / 1deg + 360, 360);
+        let fraction = degrees <= 270 ? degrees / 270 : degrees < 315 ? 1.0 : 0.0;
+        let seconds = clamp(round(fraction * root.value.maximum / 60) * 60, root.value.minimum, root.value.maximum);
+        if seconds != root.value.seconds { root.committed("", seconds); }
+    }
+
+    Rectangle {
+        height: 134px;
+        face := Rectangle {
+            width: min(parent.width, 134px);
+            height: self.width;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 68;
+                viewbox-height: 68;
+                commands: "M 14.2 53.8 A 28 28 0 1 1 53.8 53.8";
+                stroke: Theme.border;
+                stroke-width: 7px;
+            }
+            if root.ratio > 0: Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 68;
+                viewbox-height: 68;
+                commands: "M 14.2 53.8 A 28 28 0 " + (root.ratio > 0.6667 ? "1" : "0") + " 1 "
+                    + (34 + 28 * cos(root.end-angle)) + " " + (34 + 28 * sin(root.end-angle));
+                stroke: root.tint;
+                stroke-width: 7px;
+            }
+            for endpoint in [135deg, 405deg, root.end-angle]: Rectangle {
+                width: endpoint == root.end-angle ? 10px : 7px;
+                height: self.width;
+                x: parent.width * (34 + 28 * cos(endpoint)) / 68 - self.width / 2;
+                y: parent.height * (34 + 28 * sin(endpoint)) / 68 - self.height / 2;
+                border-radius: self.width / 2;
+                background: endpoint == 405deg && root.ratio < 1 ? Theme.border : root.tint;
+                border-width: endpoint == root.end-angle ? 1px : 0px;
+                border-color: Theme.ink;
+            }
+            track := TouchArea {
+                mouse-cursor: pointer;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                        let dx = (self.mouse-x - face.width / 2) / 1px;
+                        let dy = (self.mouse-y - face.height / 2) / 1px;
+                        if dx * dx + dy * dy >= pow(face.width / 1px * 0.29, 2) {
+                            root.finish(true);
+                            root.dragging = true;
+                            root.dial(self.mouse-x, self.mouse-y);
+                        }
+                    }
+                    if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                        root.dragging = false;
+                    }
+                }
+                moved => {
+                    if root.dragging && self.pressed { root.dial(self.mouse-x, self.mouse-y); }
+                }
+            }
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: parent.height * 0.32;
+                width: parent.width * 0.62;
+                height: 34px;
+                Copy {
+                    visible: !root.editing;
+                    text: root.value.text;
+                    font-size: parent.width < 78px || root.value.text.character-count > 4 ? 18px : 25px;
+                    font-weight: 700;
+                    color: root.tint;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                keys := FocusScope {
+                    enabled: !root.editing;
+                    accessible-role: button;
+                    accessible-label: root.label + " " + root.value.text + " minutes. Edit duration";
+                    accessible-action-default => { root.edit(); }
+                    key-pressed(event) => {
+                        if event.text == Key.Return || event.text == Key.Space {
+                            root.edit();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+                if keys.has-focus: Rectangle {
+                    border-width: 1px;
+                    border-radius: 5px;
+                    border-color: root.tint;
+                }
+                editor := TextInput {
+                    visible: root.editing;
+                    font-size: 18px;
+                    font-weight: 650;
+                    color: root.tint;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    single-line: true;
+                    accessible-label: root.label + " duration in minutes, or enter seconds with s";
+                    accepted => { root.finish(true); keys.focus(); }
+                    changed has-focus => { if !self.has-focus { root.finish(true); } }
+                    key-pressed(event) => {
+                        if event.text == Key.Escape {
+                            root.finish(false);
+                            keys.focus();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+                number-touch := TouchArea {
+                    enabled: !root.editing;
+                    mouse-cursor: text;
+                    clicked => { root.edit(); }
+                }
+            }
+            Copy {
+                y: parent.height * 0.60;
+                width: parent.width;
+                text: "MIN";
+                color: Theme.muted;
+                font-size: Theme.caption-size;
+                horizontal-alignment: center;
+            }
+            Copy { x: parent.width * 0.12; y: parent.height - 15px; text: "0"; color: Theme.muted; font-size: Theme.caption-size; }
+            Copy { x: parent.width * 0.88 - self.preferred-width; y: parent.height - 15px; text: root.value.scale; color: Theme.muted; font-size: Theme.caption-size; }
+        }
+    }
+    Copy { text: root.label; font-weight: Theme.control-weight; horizontal-alignment: center; }
+}
+
+component Chip inherits ContentButton {
+    control-height: 30px;
+    outlined: true;
+    border-radius: 15px;
+    content-inset: 8px;
+}
+
+export component FocusSession inherits VerticalLayout {
+    in property <bool> available;
+    in property <bool> running;
+    in property <bool> locked;
+    in property <bool> paused;
+    in property <int> phase;
+    in property <string> phase-label;
+    in property <string> detail;
+    in property <string> time;
+    in property <[string]> digits;
+    in property <float> progress;
+    in property <string> error;
+    in property <[string]> lists;
+    in property <int> list-index;
+    in property <[string]> presets;
+    in property <int> preset: -1;
+    in property <[int]> shortcuts;
+    in property <[string]> shortcut-labels;
+    in property <bool> custom-cycle;
+    in property <int> cycles;
+    in property <[FocusDialValue]> dials;
+    in property <[FocusSegment]> timeline;
+    in property <string> total;
+    in-out property <bool> lock-session;
+    in-out property <string> lock-rounds;
+    in-out property <int> history-period;
+    in property <string> history-focus;
+    in property <string> history-breaks;
+    in property <[FocusHistoryRow]> history-rows;
+    in property <string> history-error;
+    out property <length> setup-height: body.height;
+    out property <length> history-height: history.height;
+    out property <length> history-records-height: records.height;
+    out property <length> history-records-y: records.content-y;
+    callback action(int);
+    callback select-list(int);
+    callback select-preset(int);
+    callback set-duration(int, string, int);
+    callback manage(string, string);
+    callback choose-period();
+    private property <bool> managing-presets;
+    private property <bool> managing-cycles;
+    private property <bool> confirm-delete;
+    private property <string> preset-name;
+    private property <string> custom-cycles;
+    private property <int> shortcut-to-delete: -1;
+
+    spacing: Theme.control-gap;
+    HorizontalLayout {
+        spacing: 8px;
+        Image { source: @image-url("hourglass.svg"); colorize: Theme.accent-text; width: 17px; height: 17px; }
+        Copy { text: "Focus Session"; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; vertical-alignment: center; }
+        if root.available && !root.running: ScrollView {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            max-width: preset-chips.preferred-width;
+            height: 36px;
+            vertical-scrollbar-policy: always-off;
+            content-width: max(self.visible-width, preset-chips.preferred-width);
+            preset-chips := HorizontalLayout {
+                x: 0px;
+                width: self.preferred-width;
+                height: 30px;
+                spacing: 4px;
+                for name[index] in root.presets: Chip {
+                    label: name;
+                    primary: index == root.preset;
+                    clicked => {
+                        root.confirm-delete = false;
+                        root.preset-name = name;
+                        root.select-preset(index);
+                    }
+                }
+            }
+        }
+        if root.available && !root.running: Chip {
+            label: "+";
+            hint: "Manage focus presets";
+            clicked => {
+                root.managing-presets = !root.managing-presets;
+                root.confirm-delete = false;
+                root.preset-name = root.preset >= 0 ? root.presets[root.preset] : "";
+            }
+        }
+        if root.running: Copy { text: root.phase-label; color: FocusPalette.tint(root.phase); vertical-alignment: center; }
+        Rectangle { horizontal-stretch: 1; }
+        if root.available && !root.running: Copy { text: "Lock session"; color: Theme.muted; vertical-alignment: center; }
+        if root.available && !root.running: Toggle {
+            checked: root.lock-session;
+            hint: "Lock focus session";
+            clicked => { root.lock-session = !root.lock-session; }
+        }
+    }
+    split := Rectangle {
+        height: body.height;
+        property <length> gap: Theme.card-gap;
+        body := Card {
+            x: 0px;
+            y: 0px;
+            width: (parent.width - parent.gap) * 0.70;
+            height: max(320px, controls.preferred-height);
+            border-color: root.running ? Theme.accent-border : Theme.border;
+            background: root.running ? @linear-gradient(180deg, Theme.accent-surface, Theme.card-surface) : Theme.card-surface;
+            controls := VerticalLayout {
+                width: parent.width;
+                height: self.preferred-height;
+                padding: Theme.card-inset;
+                spacing: Theme.control-gap;
+                if !root.available: Copy { text: "Focus session status is unavailable."; color: Theme.muted; wrap: word-wrap; }
+                if root.available && !root.running: VerticalLayout {
+                    spacing: Theme.control-gap + 3px;
+                    if root.managing-presets: VerticalLayout {
+                        spacing: 5px;
+                        LineEdit { placeholder-text: "Preset name"; accessible-label: "Preset name"; text <=> root.preset-name; }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            Chip { label: "Save new"; clicked => { root.manage("save-preset", root.preset-name); } }
+                            if root.preset >= 0: Chip { label: "Rename"; clicked => { root.manage("rename-preset", root.preset-name); } }
+                            if root.preset >= 0: Chip { label: "Update"; clicked => { root.manage("update-preset", ""); } }
+                            if root.preset >= 0: Chip { label: "Delete"; clicked => { root.confirm-delete = true; } }
+                        }
+                        if root.confirm-delete && root.preset >= 0: HorizontalLayout {
+                            spacing: 4px;
+                            Copy { text: "Delete " + root.presets[root.preset] + "?"; wrap: word-wrap; vertical-alignment: center; }
+                            Chip { label: "Cancel"; clicked => { root.confirm-delete = false; } }
+                            Chip { label: "Confirm"; clicked => { root.manage("delete-preset", ""); root.confirm-delete = false; } }
+                        }
+                        Chip { label: "Restore default presets"; horizontal-stretch: 0; clicked => { root.manage("restore-presets", ""); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 3px;
+                        for dial[index] in root.dials: FocusRing {
+                            label: FocusPalette.name(index);
+                            tint: FocusPalette.tint(index);
+                            value: dial;
+                            committed(value, seconds) => { root.set-duration(index, value, seconds); }
+                        }
+                    }
+                    Copy { text: "Cycles before a long break"; color: Theme.muted; }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        ScrollView {
+                            horizontal-stretch: 1;
+                            max-width: cycle-chips.preferred-width;
+                            height: 36px;
+                            vertical-scrollbar-policy: always-off;
+                            content-width: max(self.visible-width, cycle-chips.preferred-width);
+                            cycle-chips := HorizontalLayout {
+                                x: 0px;
+                                width: self.preferred-width;
+                                height: 30px;
+                                spacing: 4px;
+                                for cycle in root.shortcuts: Chip {
+                                    width: 30px;
+                                    label: cycle;
+                                    primary: root.cycles == cycle;
+                                    clicked => {
+                                        root.custom-cycles = cycle;
+                                        root.manage("choose-cycles", "\{cycle}");
+                                    }
+                                }
+                                if root.custom-cycle: Chip {
+                                    label: root.cycles;
+                                    primary: true;
+                                    hint: "Current custom cycle count";
+                                    clicked => {
+                                        root.managing-cycles = true;
+                                        root.custom-cycles = root.cycles;
+                                    }
+                                }
+                            }
+                        }
+                        Chip {
+                            label: "+";
+                            width: 30px;
+                            hint: "Manage cycle shortcuts";
+                            clicked => {
+                                root.managing-cycles = !root.managing-cycles;
+                                root.custom-cycles = root.cycles;
+                                root.shortcut-to-delete = -1;
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    if root.managing-cycles: VerticalLayout {
+                        spacing: 5px;
+                        HorizontalLayout {
+                            spacing: 4px;
+                            LineEdit {
+                                min-width: 42px;
+                                accessible-label: "Custom cycle count";
+                                input-type: number;
+                                text <=> root.custom-cycles;
+                                accepted => { root.manage("choose-cycles", root.custom-cycles); }
+                            }
+                            Chip { label: "Use"; clicked => { root.manage("choose-cycles", root.custom-cycles); } }
+                            Chip { label: "Save shortcut"; clicked => { root.manage("save-shortcut", root.custom-cycles); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            if root.shortcuts.length > 0: ComboBox {
+                                min-width: 50px;
+                                accessible-label: "Cycle shortcut to delete";
+                                placeholder: "Shortcut";
+                                model: root.shortcut-labels;
+                                current-index: root.shortcut-to-delete;
+                                selected => { root.shortcut-to-delete = self.current-index; }
+                            }
+                            if root.shortcut-to-delete >= 0: Chip {
+                                label: "Delete";
+                                clicked => {
+                                    root.manage("delete-shortcut", root.shortcut-labels[root.shortcut-to-delete]);
+                                    root.shortcut-to-delete = -1;
+                                }
+                            }
+                            Chip { label: "Restore shortcuts"; clicked => { root.manage("restore-shortcuts", ""); } }
+                        }
+                    }
+                    HorizontalLayout {
+                        Copy { text: "Session timeline"; color: Theme.muted; horizontal-stretch: 1; }
+                        Copy { text: root.total; color: Theme.accent-text; font-weight: Theme.heading-weight; }
+                    }
+                    Rectangle {
+                        height: 9px;
+                        border-radius: 4px;
+                        clip: true;
+                        background: Theme.border;
+                        HorizontalLayout {
+                            spacing: 2px;
+                            for segment in root.timeline: Rectangle {
+                                min-width: 0px;
+                                horizontal-stretch: segment.share;
+                                background: FocusPalette.tint(segment.phase);
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 6px;
+                        for phase in [0, 1, 2]: HorizontalLayout {
+                            spacing: 4px;
+                            Rectangle { width: 6px; height: 6px; border-radius: 3px; background: FocusPalette.tint(phase); }
+                            Copy { text: FocusPalette.name(phase); color: Theme.muted; font-size: Theme.caption-size; }
+                        }
+                    }
+                    if root.lock-session: HorizontalLayout {
+                        spacing: 7px;
+                        LineEdit { width: 52px; accessible-label: "Locked rounds"; input-type: number; text <=> root.lock-rounds; }
+                        Copy { text: "Rounds before pause, skip and stop become available"; color: Theme.muted; wrap: word-wrap; vertical-alignment: center; }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Copy { text: "Block list"; vertical-alignment: center; }
+                        BlockListPicker {
+                            horizontal-stretch: 1;
+                            min-width: 120px;
+                            accessible-label: "Focus block list";
+                            model: root.lists;
+                            list-index: root.list-index;
+                            selected => { root.select-list(self.current-index); }
+                        }
+                    }
+                    if root.lists.length == 0: Copy { text: "Create a block list to start."; color: Theme.muted; }
+                    ContentButton {
+                        label: "Start focus";
+                        primary: true;
+                        enabled: root.list-index >= 0;
+                        clicked => { root.action(0); }
+                    }
+                }
+                if root.running: VerticalLayout {
+                    spacing: Theme.control-gap;
+                    CountdownText { label: root.time; characters: root.digits; tint: FocusPalette.tint(root.phase); font-size: 42px; font-weight: 650; }
+                    Copy { text: root.detail; color: Theme.muted; wrap: word-wrap; }
+                    Rectangle {
+                        height: 5px;
+                        border-radius: 2px;
+                        background: Theme.border;
+                        Rectangle {
+                            x: 0px;
+                            width: parent.width * root.progress;
+                            height: parent.height;
+                            border-radius: 2px;
+                            background: FocusPalette.tint(root.phase);
+                            animate width { duration: Theme.progress-duration; easing: ease-out; }
+                        }
+                    }
+                    if root.locked: Copy { text: "Session locked"; color: Theme.warning; }
+                    if !root.locked: HorizontalLayout {
+                        spacing: 4px;
+                        ContentButton { label: root.paused ? "Resume" : "Pause"; outlined: true; clicked => { root.action(root.paused ? 2 : 1); } }
+                        ContentButton { label: "Skip"; outlined: true; clicked => { root.action(3); } }
+                        ContentButton { label: "Stop"; outlined: true; clicked => { root.action(4); } }
+                    }
+                }
+                if root.error != "": Copy { text: root.error; color: Theme.error; wrap: word-wrap; }
+            }
+        }
+        history := Card {
+            x: body.width + parent.gap;
+            y: 0px;
+            width: parent.width - self.x;
+            height: body.height;
+            history-header := VerticalLayout {
+                x: Theme.card-inset;
+                y: Theme.card-inset;
+                width: parent.width - 2 * Theme.card-inset;
+                height: self.preferred-height;
+                spacing: 7px;
+                Copy { text: "History"; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; }
+                ComboBox {
+                    min-width: 0px;
+                    accessible-label: "History period";
+                    model: ["Today", "Yesterday", "Last 7 days"];
+                    current-index: root.history-period;
+                    selected => { root.history-period = self.current-index; records.content-y = 0px; root.choose-period(); }
+                }
+                Copy { text: "Total focus"; color: Theme.muted; font-size: Theme.caption-size; }
+                Copy { text: root.history-focus; color: Theme.accent-text; font-size: 24px; font-weight: 700; overflow: elide; }
+                Copy { text: "Breaks · " + root.history-breaks; color: Theme.muted; font-size: Theme.caption-size; overflow: elide; }
+                Rectangle { height: 1px; background: Theme.border; }
+            }
+            if root.history-rows.length == 0: Copy {
+                x: history-header.x;
+                y: records.y;
+                width: history-header.width;
+                text: root.history-error != "" ? root.history-error : "No phases recorded for this period.";
+                color: root.history-error != "" ? Theme.error : Theme.muted;
+                wrap: word-wrap;
+            }
+            records := ListView {
+                x: history-header.x;
+                y: history-header.y + history-header.height + 7px;
+                width: history-header.width;
+                height: max(0px, parent.height - self.y - Theme.card-inset);
+                horizontal-scrollbar-policy: always-off;
+                for record in root.history-rows: Rectangle {
+                    height: 76px;
+                    Rectangle { x: 0px; y: 3px; height: parent.height - 10px; width: 3px; border-radius: 1px; background: FocusPalette.tint(record.phase); }
+                    VerticalLayout {
+                        x: 9px;
+                        width: parent.width - self.x - 3px;
+                        height: self.preferred-height;
+                        spacing: 1px;
+                        Copy { text: FocusPalette.name(record.phase); font-weight: Theme.heading-weight; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Copy { text: record.duration; color: FocusPalette.tint(record.phase); font-weight: Theme.control-weight; }
+                            Copy { text: record.disposition; color: Theme.muted; font-size: Theme.caption-size; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                        }
+                        Copy { text: record.time; color: Theme.muted; font-size: Theme.caption-size; overflow: elide; }
+                        Copy { text: record.list-name; color: Theme.muted; font-size: Theme.caption-size; overflow: elide; }
+                    }
+                }
+            }
+        }
+    }
+}

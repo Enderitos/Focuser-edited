@@ -1,3 +1,5 @@
+import { FocusSession, FocusRing, FocusDialValue, FocusSegment, FocusHistoryRow } from "focus-session.slint";
+export { FocusDialValue, FocusSegment, FocusHistoryRow }
 import { ApplicationsPage, ApplicationRow, DiscoveredApp } from "applications.slint";
 export { ApplicationRow, DiscoveredApp }
 import { Modal } from "modal.slint";
@@ -329,6 +331,78 @@ export component DashboardLayoutTestWindow inherits Window {
     dashboard := DashboardPage {}
 }
 
+export component FocusRingTestWindow inherits Window {
+    in-out property <FocusDialValue> value: { text: "25", scale: "60", seconds: 1500, minimum: 5, maximum: 3600 };
+    callback committed(string, int);
+    default-font-family: "Inter Variable";
+    background: Theme.canvas;
+    ring := FocusRing {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: self.preferred-height;
+        label: "Focus";
+        tint: Theme.accent-text;
+        value: root.value;
+        committed(value, seconds) => { root.committed(value, seconds); }
+    }
+    ContentButton {
+        x: 0px;
+        y: 156px;
+        width: root.width;
+        label: "Next control";
+    }
+
+}
+
+export component FocusSessionTestWindow inherits Window {
+    in-out property <int> period <=> session.history-period;
+    in property <[FocusHistoryRow]> rows;
+    in-out property <int> phase;
+    in-out property <bool> running;
+    out property <length> controls-height: session.setup-height;
+    out property <length> history-height: session.history-height;
+    out property <length> records-y: session.history-records-y;
+    out property <length> records-height: session.history-records-height;
+    default-font-family: "Inter Variable";
+    background: Theme.canvas;
+    session := FocusSession {
+        x: 16px;
+        y: 16px;
+        width: root.width - 32px;
+        height: self.preferred-height;
+        available: true;
+        running: root.running;
+        phase: root.phase;
+        phase-label: root.phase == 1 ? "Short break" : "Long break";
+        time: "04:25";
+        detail: "Study · Round 3 · Long break every 4 rounds";
+        progress: 0.2;
+        lists: ["Study"];
+        list-index: 0;
+        presets: ["Classic", "Long", "Sprint"];
+        preset: 0;
+        shortcuts: [1, 2, 3, 4, 5, 6, 7, 8];
+        cycles: 4;
+        shortcut-labels: ["1", "2", "3", "4", "5", "6", "7", "8"];
+        dials: [
+            { text: "25", scale: "60", seconds: 1500, minimum: 5, maximum: 3600 },
+            { text: "5", scale: "15", seconds: 300, minimum: 30, maximum: 900 },
+            { text: "15", scale: "30", seconds: 900, minimum: 30, maximum: 1800 },
+        ];
+        timeline: [
+            { phase: 0, share: 25 / 130 }, { phase: 1, share: 5 / 130 },
+            { phase: 0, share: 25 / 130 }, { phase: 1, share: 5 / 130 },
+            { phase: 0, share: 25 / 130 }, { phase: 1, share: 5 / 130 },
+            { phase: 0, share: 25 / 130 }, { phase: 2, share: 15 / 130 },
+        ];
+        total: "2h 10m";
+        history-focus: root.rows.length > 0 ? "1h 20m" : "0s";
+        history-breaks: root.rows.length > 0 ? "25m" : "0s";
+        history-rows: root.rows;
+    }
+}
+
 export component ProtectionLayoutTestWindow inherits Window {
     default-font-family: "Inter Variable";
     background: Theme.canvas;
@@ -483,14 +557,9 @@ export component WebsitesWindow inherits Window {
     in-out property <int> dashboard-range: 1;
     in-out property <int> dashboard-chart: 0;
     in-out property <int> dashboard-metric: 0;
-    in-out property <int> dashboard-focus-preset: 0;
-    in-out property <bool> dashboard-focus-custom: false;
+    in-out property <int> dashboard-focus-preset: -1;
     in-out property <bool> dashboard-lock-session: false;
     in-out property <string> dashboard-lock-rounds: "1";
-    in-out property <string> dashboard-work: "25";
-    in-out property <string> dashboard-short-break: "5";
-    in-out property <string> dashboard-long-break: "15";
-    in-out property <string> dashboard-cycles: "4";
     in property <[DashboardStat]> overview-stats;
     in property <string> activity-summary;
     in property <[DashboardStat]> statistics-totals;
@@ -501,6 +570,20 @@ export component WebsitesWindow inherits Window {
     in property <[string]> dashboard-axis;
     in property <[string]> dashboard-targets;
     in property <[string]> dashboard-focus-presets;
+    in property <[int]> dashboard-focus-shortcuts;
+    in property <[string]> dashboard-focus-shortcut-labels;
+    in property <bool> dashboard-focus-custom-cycle;
+    in property <int> dashboard-focus-cycles;
+    in property <[FocusDialValue]> dashboard-focus-dials;
+    in property <[FocusSegment]> dashboard-focus-timeline;
+    in property <string> dashboard-focus-total;
+    in property <int> dashboard-focus-phase-index;
+    in property <string> dashboard-history-focus;
+    in property <string> dashboard-history-breaks;
+    in property <[FocusHistoryRow]> dashboard-history-rows;
+    in property <string> dashboard-history-error;
+    in-out property <int> dashboard-history-period;
+
     in property <float> dashboard-enabled-share;
     in property <bool> dashboard-has-lists;
     in property <bool> dashboard-has-locks;
@@ -548,6 +631,10 @@ export component WebsitesWindow inherits Window {
     in property <int> dashboard-target-count;
     callback dashboard-preset-selected(int);
     callback dashboard-focus-action(int);
+    callback dashboard-focus-duration(int, string, int);
+    callback dashboard-focus-manage(string, string);
+    callback dashboard-history-changed();
+
     callback dashboard-target-selected(int);
     callback dashboard-clear();
     callback dashboard-retry();
@@ -983,13 +1070,8 @@ export component WebsitesWindow inherits Window {
                 dashboard-metric <=> root.dashboard-metric;
                 dashboard-focus-list: root.selected;
                 dashboard-focus-preset <=> root.dashboard-focus-preset;
-                dashboard-focus-custom <=> root.dashboard-focus-custom;
                 dashboard-lock-session <=> root.dashboard-lock-session;
                 dashboard-lock-rounds <=> root.dashboard-lock-rounds;
-                dashboard-work <=> root.dashboard-work;
-                dashboard-short-break <=> root.dashboard-short-break;
-                dashboard-long-break <=> root.dashboard-long-break;
-                dashboard-cycles <=> root.dashboard-cycles;
                 overview-stats: root.overview-stats;
                 activity-summary: root.activity-summary;
                 statistics-totals: root.statistics-totals;
@@ -1001,6 +1083,19 @@ export component WebsitesWindow inherits Window {
                 dashboard-targets: root.dashboard-targets;
                 dashboard-focus-lists: root.lists;
                 dashboard-focus-presets: root.dashboard-focus-presets;
+                dashboard-focus-shortcuts: root.dashboard-focus-shortcuts;
+                dashboard-focus-shortcut-labels: root.dashboard-focus-shortcut-labels;
+                dashboard-focus-custom-cycle: root.dashboard-focus-custom-cycle;
+                dashboard-focus-cycles: root.dashboard-focus-cycles;
+                dashboard-focus-dials: root.dashboard-focus-dials;
+                dashboard-focus-timeline: root.dashboard-focus-timeline;
+                dashboard-focus-total: root.dashboard-focus-total;
+                dashboard-focus-phase-index: root.dashboard-focus-phase-index;
+                dashboard-history-focus: root.dashboard-history-focus;
+                dashboard-history-breaks: root.dashboard-history-breaks;
+                dashboard-history-rows: root.dashboard-history-rows;
+                dashboard-history-error: root.dashboard-history-error;
+                dashboard-history-period <=> root.dashboard-history-period;
                 dashboard-enabled-share: root.dashboard-enabled-share;
                 dashboard-has-lists: root.dashboard-has-lists;
                 dashboard-has-locks: root.dashboard-has-locks;
@@ -1024,6 +1119,9 @@ export component WebsitesWindow inherits Window {
                 dashboard-target-count: root.dashboard-target-count;
                 dashboard-preset-selected(value) => { root.dashboard-preset-selected(value); }
                 dashboard-focus-action(value) => { root.dashboard-focus-action(value); }
+                dashboard-focus-duration(index, value, seconds) => { root.dashboard-focus-duration(index, value, seconds); }
+                dashboard-focus-manage(action, value) => { root.dashboard-focus-manage(action, value); }
+                dashboard-history-changed => { root.dashboard-history-changed(); }
                 dashboard-list-selected(value) => { root.select-list(value); }
                 dashboard-target-selected(value) => { root.dashboard-target-selected(value); }
                 dashboard-clear() => { root.dashboard-clear(); }

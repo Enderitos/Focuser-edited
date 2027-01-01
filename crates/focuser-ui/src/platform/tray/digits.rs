@@ -105,8 +105,27 @@ fn icon_resource(digits: &Digits, size: IconSize) -> Result<Vec<u32>> {
         Tone::Purple => [139, 92, 246],
         Tone::Orange => [251, 146, 60],
         Tone::Red => [248, 113, 113],
+        Tone::Focus(accent) => accent.map(u32::from),
+        Tone::ShortBreak => [65, 218, 145],
+        Tone::LongBreak => [255, 195, 77],
     };
-    let ink = [18, 18, 26];
+    let ink = if matches!(digits.tone, Tone::Focus(_)) {
+        let [red, green, blue] = background.map(|channel| {
+            let value = f64::from(channel) / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        if 0.2126 * red + 0.7152 * green + 0.0722 * blue < 0.179 {
+            [255; 3]
+        } else {
+            [18, 18, 26]
+        }
+    } else {
+        [18, 18, 26]
+    };
 
     // BITMAPINFOHEADER, bottom-up premultiplied BGRA, and a 1-bit AND mask.
     let stride = size.width.div_ceil(32);

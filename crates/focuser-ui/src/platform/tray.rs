@@ -191,7 +191,9 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
             ..Default::default()
         };
         let mut countdown = TrayCountdown::new(icon_handle);
-        countdown.read(&mut icon, &state);
+        #[cfg(feature = "native-slint")]
+        super::slint_websites::appearance::listen(window, notify_overrides_changed);
+        countdown.read(&mut icon, &state, true);
         RECEIVER.store(window.0 as isize, Ordering::Relaxed);
         if !Shell_NotifyIconW(NIM_ADD, &icon).as_bool() {
             tracing::warn!("Tray is unavailable, waiting for Explorer");
@@ -572,7 +574,7 @@ unsafe fn message_loop(
                     countdown.refresh(icon, state, true);
                 }
                 WM_TIMER if message.hwnd == window => match message.wParam.0 {
-                    COUNTDOWN_TIMER => countdown.refresh(icon, state, false),
+                    COUNTDOWN_TIMER => countdown.refresh_timer(icon, state),
                     TRAY_RETRY_TIMER => countdown.refresh(icon, state, true),
                     _ => {}
                 },
@@ -811,6 +813,7 @@ fn balloon(icon: &NOTIFYICONDATAW, title: &str, body: &str) {
 
 struct TrayCountdown {
     branded: HICON,
+    accent: [u8; 3],
     rendered: Option<(countdown::Digits, digits::IconSize, TrayIcon)>,
 }
 
@@ -818,18 +821,43 @@ impl TrayCountdown {
     fn new(branded: HICON) -> Self {
         Self {
             branded,
+            accent: [96, 165, 250],
             rendered: None,
         }
     }
 
-    fn read(&mut self, icon: &mut NOTIFYICONDATAW, state: &AppState) -> NOTIFY_ICON_DATA_FLAGS {
+    fn read(
+        &mut self,
+        icon: &mut NOTIFYICONDATAW,
+        state: &AppState,
+        refresh_grants: bool,
+    ) -> NOTIFY_ICON_DATA_FLAGS {
         let view = if let Ok(engine) = state.engine.lock() {
-            let grants = read_grants(&engine);
-            let view = countdown::Countdown::new(
-                &grants,
-                focuser_common::blocking_time::utc_now().timestamp_millis(),
+            let focus = engine
+                .db()
+                .get_active_pomodoro_session()
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "Could not read the Focus Session for the tray");
+                    None
+                });
+            let grants = (refresh_grants || focus.is_none()).then(|| read_grants(&engine));
+            #[cfg(feature = "native-slint")]
+            if refresh_grants
+                && focus
+                    .as_ref()
+                    .is_some_and(|session| session.current_phase.is_work())
+            {
+                self.accent = super::slint_websites::appearance::accent_rgb();
+            }
+            let view = countdown::Countdown::select(
+                focus.as_ref(),
+                grants.as_deref().unwrap_or_default(),
+                focuser_common::blocking_time::utc_now(),
+                self.accent,
             );
-            *DISPLAYED_GRANTS.lock().unwrap() = grants;
+            if let Some(grants) = grants {
+                *DISPLAYED_GRANTS.lock().unwrap() = grants;
+            }
             view
         } else {
             None
@@ -850,7 +878,7 @@ impl TrayCountdown {
         icon: &mut NOTIFYICONDATAW,
         view: Option<&countdown::Countdown>,
     ) -> (NOTIFY_ICON_DATA_FLAGS, Option<u32>) {
-        let wake = view.map(|view| {
+        let wake = view.and_then(|view| {
             let wake = view.wake_in_ms.clamp(1, i64::from(USER_TIMER_MAXIMUM)) as u32;
             let size = digits::IconSize::for_taskbar();
             if self
@@ -869,10 +897,14 @@ impl TrayCountdown {
                 };
             }
             // Retry after a transient native allocation failure.
-            if self.rendered.is_some() {
-                wake
+            if self.rendered.is_none() {
+                Some(if view.wake_in_ms == 0 {
+                    2_000
+                } else {
+                    wake.min(2_000)
+                })
             } else {
-                wake.min(2_000)
+                (view.wake_in_ms > 0).then_some(wake)
             }
         });
         if view.is_none() {
@@ -901,7 +933,16 @@ impl TrayCountdown {
     }
 
     fn refresh(&mut self, icon: &mut NOTIFYICONDATAW, state: &AppState, restore: bool) {
-        let changes = self.read(icon, state);
+        let changes = self.read(icon, state, true);
+        self.publish(icon, changes, restore);
+    }
+
+    fn refresh_timer(&mut self, icon: &mut NOTIFYICONDATAW, state: &AppState) {
+        let changes = self.read(icon, state, false);
+        self.publish(icon, changes, false);
+    }
+
+    fn publish(&self, icon: &NOTIFYICONDATAW, changes: NOTIFY_ICON_DATA_FLAGS, restore: bool) {
         // SAFETY: The descriptor and any icon it references are valid for the
         // call. Explorer copies the icon and does not own our handles.
         unsafe {

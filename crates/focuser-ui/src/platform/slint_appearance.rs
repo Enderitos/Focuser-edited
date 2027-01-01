@@ -38,18 +38,7 @@ impl Preferences {
     }
 
     fn read() -> Self {
-        let settings_accent = UISettings::new()
-            .and_then(|settings| settings.GetColorValue(UIColorType::Accent))
-            .ok()
-            .map(|color| u32::from_be_bytes([color.A, color.R, color.G, color.B]));
-        let accent = settings_accent.or_else(|| {
-            let mut argb = 0;
-            let mut opaque = BOOL::default();
-            // SAFETY: DWM writes synchronously to these two valid outputs.
-            unsafe { DwmGetColorizationColor(&mut argb, &mut opaque) }
-                .ok()
-                .map(|()| argb)
-        });
+        let accent = read_accent();
         let mut animations = BOOL::default();
         // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL.
         let allowed = unsafe {
@@ -86,6 +75,26 @@ impl Preferences {
         theme.set_accent_foreground(foreground(accent));
         theme.set_reduced_motion(self.reduced_motion);
     }
+}
+
+fn read_accent() -> Option<u32> {
+    let settings_accent = UISettings::new()
+        .and_then(|settings| settings.GetColorValue(UIColorType::Accent))
+        .ok()
+        .map(|color| u32::from_be_bytes([color.A, color.R, color.G, color.B]));
+    settings_accent.or_else(|| {
+        let mut argb = 0;
+        let mut opaque = BOOL::default();
+        // SAFETY: DWM writes synchronously to these two valid outputs.
+        unsafe { DwmGetColorizationColor(&mut argb, &mut opaque) }
+            .ok()
+            .map(|()| argb)
+    })
+}
+
+pub(in crate::platform) fn accent_rgb() -> [u8; 3] {
+    let [_, red, green, blue] = read_accent().unwrap_or(FALLBACK_ACCENT).to_be_bytes();
+    [red, green, blue]
 }
 
 fn luminance(color: Color) -> f64 {
@@ -133,7 +142,7 @@ impl Drop for Listener {
     }
 }
 
-pub(super) fn listen(hwnd: HWND, schedule_refresh: impl Fn() + Send + Sync + 'static) {
+pub(in crate::platform) fn listen(hwnd: HWND, schedule_refresh: impl Fn() + Send + Sync + 'static) {
     let refresh: Arc<dyn Fn() + Send + Sync> = Arc::new(schedule_refresh);
     let color_subscription = UISettings::new().ok().and_then(|settings| {
         let notify = refresh.clone();

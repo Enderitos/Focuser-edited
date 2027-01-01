@@ -1,5 +1,8 @@
 //! Dashboard snapshots and adapters for the existing statistics and focus commands.
-use super::{format_usage_duration as duration, model};
+use super::{
+    focus::{Focus, phase_index, phase_name},
+    format_usage_duration as duration, model,
+};
 use crate::platform::{
     slint_backend::{
         Backend, DashboardLive, DashboardOverview, DashboardStatistics, Request, execute,
@@ -8,10 +11,7 @@ use crate::platform::{
 };
 use chrono::{Days, Local, NaiveDate};
 use focuser_app::Command;
-use focuser_common::{
-    pomodoro::{PomodoroConfig, PomodoroPhase, presets},
-    types::{EntityId, UsageStat},
-};
+use focuser_common::types::{EntityId, UsageStat};
 use slint::{Color, Model, ModelRc, VecModel};
 use std::{collections::BTreeMap, fmt::Write};
 
@@ -22,6 +22,7 @@ const SERIES_COLORS: [u32; 6] = [
 
 #[derive(Default)]
 pub(super) struct Dashboard {
+    pub focus: Focus,
     stats: Option<Statistics>,
     ranking_revision: Option<(i64, u64)>,
     activity_revision: Option<(NaiveDate, (i64, u64))>,
@@ -124,14 +125,19 @@ impl Dashboard {
         Ok(statistics.map(|statistics| self.publish_statistics(view, from, today, statistics)))
     }
 
-    pub(super) fn live(view: &WebsitesWindow, state: &Backend) {
+    pub(super) fn live(&mut self, view: &WebsitesWindow, state: &Backend) {
         let now = focuser_common::blocking_time::local_now();
         let live: Result<DashboardLive, _> = state.call(Request::DashboardLive);
-        let DashboardLive { grants, focus } = match live {
+        let DashboardLive {
+            grants,
+            focus,
+            history_revision,
+        } = match live {
             Ok(live) => live,
             Err(error) => DashboardLive {
                 grants: Err(error.clone()),
                 focus: Err(error),
+                history_revision: None,
             },
         };
         let grants = match grants {
@@ -180,14 +186,13 @@ impl Dashboard {
                 view.set_dashboard_focus_available(true);
                 view.set_dashboard_focus_running(status.is_some());
                 if let Some(status) = status {
-                    let phase = match status.current_phase {
-                        PomodoroPhase::Work => "Focus",
-                        PomodoroPhase::ShortBreak => "Short break",
-                        PomodoroPhase::LongBreak => "Long break",
-                    };
-                    view.set_dashboard_focus_phase(
-                        if status.paused { "Paused" } else { phase }.into(),
-                    );
+                    let phase = phase_name(status.current_phase);
+                    view.set_dashboard_focus_phase_index(phase_index(status.current_phase));
+                    view.set_dashboard_focus_phase(if status.paused {
+                        format!("{phase} · Paused").into()
+                    } else {
+                        phase.into()
+                    });
                     let time = countdown(status.remaining_secs.into());
                     super::publish_countdown(&time, view.get_dashboard_focus_digits(), |digits| {
                         view.set_dashboard_focus_digits(digits)
@@ -195,7 +200,7 @@ impl Dashboard {
                     view.set_dashboard_focus_time(time.into());
                     view.set_dashboard_focus_detail(
                         format!(
-                            "{} · Round {} of {}",
+                            "{} · Round {} · Long break every {} rounds",
                             status.block_list_name,
                             status.current_cycle,
                             status.config.cycles_until_long_break
@@ -217,19 +222,11 @@ impl Dashboard {
                 tracing::warn!(%error, "Could not read focus session for Dashboard");
             }
         }
-    }
-
-    pub(super) fn show_preset(view: &WebsitesWindow, index: i32) {
-        if let Some(preset) = presets().get(index as usize) {
-            let config = preset.config;
-            view.set_dashboard_work((config.work_secs / 60).to_string().into());
-            view.set_dashboard_short_break((config.short_break_secs / 60).to_string().into());
-            view.set_dashboard_long_break((config.long_break_secs / 60).to_string().into());
-            view.set_dashboard_cycles(config.cycles_until_long_break.to_string().into());
-        }
+        self.focus.live_history(view, state, history_revision);
     }
 
     pub(super) fn focus_command(
+        &mut self,
         view: &WebsitesWindow,
         state: &Backend,
         selected: Option<EntityId>,
@@ -239,35 +236,7 @@ impl Dashboard {
             0 => {
                 let block_list_id =
                     selected.ok_or_else(|| anyhow::anyhow!("Choose a block list."))?;
-                let config = if view.get_dashboard_focus_custom() {
-                    let number = |input: slint::SharedString, field: &str| {
-                        input
-                            .trim()
-                            .parse::<u32>()
-                            .map_err(|_| anyhow::anyhow!("Enter a whole number for {field}."))
-                    };
-                    PomodoroConfig {
-                        work_secs: number(view.get_dashboard_work(), "focus minutes")?
-                            .saturating_mul(60),
-                        short_break_secs: number(
-                            view.get_dashboard_short_break(),
-                            "short break minutes",
-                        )?
-                        .saturating_mul(60),
-                        long_break_secs: number(
-                            view.get_dashboard_long_break(),
-                            "long break minutes",
-                        )?
-                        .saturating_mul(60),
-                        cycles_until_long_break: number(view.get_dashboard_cycles(), "rounds")?,
-                    }
-                } else {
-                    let idx = view.get_dashboard_focus_preset() as usize;
-                    presets()
-                        .get(idx)
-                        .map(|preset| preset.config)
-                        .ok_or_else(|| anyhow::anyhow!("Choose a focus preset."))?
-                };
+                let config = self.focus.config;
                 let lock_rounds = if view.get_dashboard_lock_session() {
                     Some(
                         view.get_dashboard_lock_rounds()
@@ -293,7 +262,7 @@ impl Dashboard {
             _ => return Ok(()),
         };
         execute(state, command)?;
-        Self::live(view, state);
+        self.live(view, state);
         Ok(())
     }
 

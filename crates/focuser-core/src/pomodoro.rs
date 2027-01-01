@@ -11,7 +11,7 @@ use std::time::Instant;
 use tracing::{info, warn};
 
 use crate::Database;
-use crate::engine::BlockEngine;
+use crate::{db::PhaseDisposition, engine::BlockEngine};
 
 /// Max allowed positive drift between wall-clock and monotonic elapsed
 /// before we treat it as a tamper event (seconds).
@@ -39,6 +39,8 @@ pub struct PomodoroRuntime {
     /// Anchor for monotonic clock (instant at last tick).
     last_tick_instant: Option<Instant>,
     last_tick_wall: Option<DateTime<Utc>>,
+    observed_phase: Option<(EntityId, PomodoroPhase, DateTime<Utc>, Option<u32>)>,
+    session_revision: u64,
 }
 
 impl Default for PomodoroRuntime {
@@ -52,6 +54,27 @@ impl PomodoroRuntime {
         Self {
             last_tick_instant: None,
             last_tick_wall: None,
+            observed_phase: None,
+            session_revision: 0,
+        }
+    }
+
+    pub fn session_revision(&self) -> u64 {
+        self.session_revision
+    }
+
+    fn observe_session(&mut self, session: Option<&PomodoroSession>) {
+        let current = session.map(|session| {
+            (
+                session.id,
+                session.current_phase,
+                session.phase_started_at,
+                session.paused_remaining_secs,
+            )
+        });
+        if current != self.observed_phase {
+            self.observed_phase = current;
+            self.session_revision = self.session_revision.wrapping_add(1);
         }
     }
 
@@ -96,12 +119,11 @@ pub fn advance_phase(session: &mut PomodoroSession, now: DateTime<Utc>) -> TickO
     let (next_phase, new_cycle, new_completed) = match session.current_phase {
         PomodoroPhase::Work => {
             let completed = session.completed_cycles + 1;
-            // After N work cycles → long break; else short break
-            if completed.is_multiple_of(session.config.cycles_until_long_break) {
-                (PomodoroPhase::LongBreak, session.current_cycle, completed)
-            } else {
-                (PomodoroPhase::ShortBreak, session.current_cycle, completed)
-            }
+            (
+                session.config.break_after(completed),
+                session.current_cycle,
+                completed,
+            )
         }
         PomodoroPhase::ShortBreak | PomodoroPhase::LongBreak => {
             // After any break, next cycle begins
@@ -157,12 +179,6 @@ pub fn start_session(
     let mut session = PomodoroSession::new(block_list_id, config, prev_enabled);
     session.locked_rounds = locked_rounds;
     eng.db().create_pomodoro_session(&session)?;
-    eng.db().record_pomodoro_phase_start(
-        session.id,
-        session.current_phase,
-        session.current_cycle,
-        session.phase_started_at,
-    )?;
     let _ = eng.refresh();
     info!(
         session_id = %session.id,
@@ -225,19 +241,20 @@ pub fn skip_phase(eng: &mut BlockEngine) -> Result<Option<TickOutcome>> {
         return Ok(None);
     };
     let now = focuser_common::blocking_time::utc_now();
-    // Force remaining to 0 by shifting phase_started_at back
-    let duration = session.current_phase_duration_secs() as i64;
-    session.phase_started_at = now - chrono::Duration::seconds(duration);
+    let previous = session.clone();
+    let duration = session.current_phase_duration_secs();
+    let elapsed = duration.saturating_sub(session.remaining_secs(now));
+    // Force expiry without counting the skipped time towards history.
+    session.phase_started_at = now - chrono::Duration::seconds(i64::from(duration));
     session.paused_remaining_secs = None;
     let outcome = advance_phase(&mut session, now);
-    eng.db().record_pomodoro_phase_end(session.id, now)?;
-    eng.db().record_pomodoro_phase_start(
-        session.id,
-        session.current_phase,
-        session.current_cycle,
-        session.phase_started_at,
+    eng.db().transition_pomodoro(
+        &previous,
+        &session,
+        now,
+        elapsed,
+        PhaseDisposition::Cancelled,
     )?;
-    eng.db().update_pomodoro_session(&session)?;
     apply_phase_to_block_list(eng, &session)?;
     let _ = eng.refresh();
     Ok(Some(outcome))
@@ -247,23 +264,37 @@ pub fn skip_phase(eng: &mut BlockEngine) -> Result<Option<TickOutcome>> {
 /// and applies phase transitions.
 pub fn tick(eng: &mut BlockEngine, runtime: &mut PomodoroRuntime) -> Result<TickOutcome> {
     let Some(mut session) = eng.db().get_active_pomodoro_session()? else {
+        runtime.observe_session(None);
         runtime.last_tick_instant = None;
         runtime.last_tick_wall = None;
         return Ok(TickOutcome::Idle);
     };
+    runtime.observe_session(Some(&session));
     let now = focuser_common::blocking_time::utc_now();
 
     // Tamper detection. A locked session is not ended by it, which would end
     // the lock too: the phase it was in starts over instead.
+    let previous_tick = runtime.last_tick_wall.unwrap_or(now);
     let tampered = !focuser_common::blocking_time::is_anchored() && runtime.detect_tamper(now);
     if tampered && session.locked_rounds_left() > 0 {
         warn!(
             session_id = %session.id,
             "Pomodoro: wall-clock tamper detected in a locked session, restarting the phase"
         );
+        let previous = session.clone();
+        let elapsed = previous
+            .current_phase_duration_secs()
+            .saturating_sub(previous.remaining_secs(previous_tick));
         session.phase_started_at = now;
         session.paused_remaining_secs = None;
-        eng.db().update_pomodoro_session(&session)?;
+        eng.db().transition_pomodoro(
+            &previous,
+            &session,
+            previous_tick,
+            elapsed,
+            PhaseDisposition::Interrupted,
+        )?;
+        runtime.observe_session(Some(&session));
         return Ok(TickOutcome::NoChange);
     }
     if tampered {
@@ -271,24 +302,31 @@ pub fn tick(eng: &mut BlockEngine, runtime: &mut PomodoroRuntime) -> Result<Tick
             session_id = %session.id,
             "Pomodoro: wall-clock tamper detected, aborting session"
         );
-        eng.db().end_pomodoro_session(session.id, now)?;
+        eng.db().finish_pomodoro_session(
+            session.id,
+            previous_tick,
+            previous_tick,
+            PhaseDisposition::Interrupted,
+        )?;
         let _ = set_list_enabled(eng, session.block_list_id, session.prev_enabled);
         let _ = eng.refresh();
+        runtime.observe_session(None);
         return Ok(TickOutcome::TamperDetected);
     }
 
+    let previous = session.clone();
     let outcome = advance_phase(&mut session, now);
     match outcome {
         TickOutcome::NoChange | TickOutcome::Idle | TickOutcome::TamperDetected => {}
         TickOutcome::PhaseAdvanced { from, to, cycle } => {
-            eng.db().record_pomodoro_phase_end(session.id, now)?;
-            eng.db().record_pomodoro_phase_start(
-                session.id,
-                session.current_phase,
-                session.current_cycle,
-                session.phase_started_at,
+            eng.db().transition_pomodoro(
+                &previous,
+                &session,
+                now,
+                previous.current_phase_duration_secs(),
+                PhaseDisposition::Completed,
             )?;
-            eng.db().update_pomodoro_session(&session)?;
+            runtime.observe_session(Some(&session));
             apply_phase_to_block_list(eng, &session)?;
             let _ = eng.refresh();
             info!(

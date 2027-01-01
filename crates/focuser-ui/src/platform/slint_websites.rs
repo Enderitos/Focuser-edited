@@ -34,13 +34,16 @@ use windows::Win32::{
 #[path = "slint_acrylic.rs"]
 mod acrylic;
 #[path = "slint_appearance.rs"]
-mod appearance;
+pub(super) mod appearance;
 #[path = "slint_first_frame.rs"]
 mod first_frame;
 #[path = "slint_navigation.rs"]
 mod navigation;
 #[path = "slint_pages.rs"]
-mod pages;
+pub(super) mod pages;
+#[cfg(test)]
+#[path = "slint_focus_tests.rs"]
+mod slint_focus_tests;
 #[cfg(test)]
 #[path = "slint_visual_tests.rs"]
 mod slint_visual_tests;

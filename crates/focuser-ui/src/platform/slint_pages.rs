@@ -5,6 +5,10 @@ mod allowances;
 mod applications;
 #[path = "slint_pages/dashboard.rs"]
 mod dashboard;
+#[path = "slint_pages/focus.rs"]
+mod focus;
+#[path = "slint_pages/focus_preferences.rs"]
+pub(crate) mod focus_preferences;
 #[path = "slint_pages/override_settings.rs"]
 mod override_settings;
 #[path = "slint_pages/protection.rs"]
@@ -202,13 +206,6 @@ fn bind_timed(
     page.borrow().allowances.bind_model(view);
     page.borrow().models.bind(view);
     view.set_filter_kinds(rule_kinds(false));
-    let presets = focuser_common::pomodoro::presets();
-    view.set_dashboard_focus_presets(labels(
-        presets
-            .iter()
-            .map(|preset| preset.label.as_str())
-            .chain(["Custom"]),
-    ));
     view.on_chart_path_length(|commands, width, height| {
         dashboard::chart_path_length(&commands, width, height)
     });
@@ -222,7 +219,10 @@ fn bind_timed(
     on!(on_dashboard_frame_presented, |page, view| {
         if view.get_dashboard_visible() && !view.get_dashboard_ready() {
             view.set_dashboard_ready(true);
-            dashboard::Dashboard::live(&view, &page.state);
+            if let Err(error) = page.dashboard.focus.initialize(&view, &page.state) {
+                view.set_dashboard_focus_error(error.to_string().into());
+            }
+            page.dashboard.live(&view, &page.state);
             page.refresh_dashboard(&view);
         }
     });
@@ -233,20 +233,54 @@ fn bind_timed(
     });
     on!(on_dashboard_live, |page, view| {
         if view.get_dashboard_visible() && view.get_dashboard_ready() {
-            dashboard::Dashboard::live(&view, &page.state);
+            page.dashboard.live(&view, &page.state);
         }
     });
-    dashboard::Dashboard::show_preset(view, 0);
-    on!(on_dashboard_preset_selected, |_page, view, index| {
-        dashboard::Dashboard::show_preset(&view, index);
+    on!(on_dashboard_preset_selected, |page, view, index| {
+        page.dashboard.focus.choose(&view, index);
+        view.set_dashboard_focus_error("".into());
+    });
+    on!(
+        on_dashboard_focus_duration,
+        |page, view, index, value, seconds| {
+            let result = page
+                .dashboard
+                .focus
+                .duration(&view, index, value.as_str(), seconds);
+            view.set_dashboard_focus_error(
+                result
+                    .err()
+                    .map_or_else(String::new, |error| error.to_string())
+                    .into(),
+            );
+        }
+    );
+    on!(on_dashboard_focus_manage, |page, view, action, value| {
+        let result =
+            page.dashboard
+                .focus
+                .manage(&view, &page.state, action.as_str(), value.as_str());
+        view.set_dashboard_focus_error(
+            result
+                .err()
+                .map_or_else(String::new, |error| error.to_string())
+                .into(),
+        );
+    });
+    on!(on_dashboard_history_changed, |page, view| {
+        page.dashboard.focus.history(&view, &page.state);
     });
     on!(on_dashboard_focus_action, |page, view, action| {
         if view.get_dashboard_visible() && view.get_dashboard_ready() {
-            let error =
-                dashboard::Dashboard::focus_command(&view, &page.state, page.selected, action)
+            let result = page
+                .dashboard
+                .focus_command(&view, &page.state, page.selected, action);
+            view.set_dashboard_focus_error(
+                result
                     .err()
-                    .map_or_else(String::new, |error| error.to_string());
-            view.set_dashboard_focus_error(error.into());
+                    .map_or_else(String::new, |error| error.to_string())
+                    .into(),
+            );
         }
     });
     on!(on_dashboard_range_changed, |page, view| {

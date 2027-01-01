@@ -7,6 +7,7 @@ pub use configuration::Configuration;
 mod intentional_override;
 mod migrations;
 mod pomodoro;
+pub use pomodoro::{FocusPhaseRecord, PhaseDisposition};
 
 use focuser_common::error::{FocuserError, Result};
 use focuser_common::pomodoro::PomodoroSession;

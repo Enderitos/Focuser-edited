@@ -69,6 +69,7 @@ pub(super) fn save_frame(
             "create-list-",
             "override-footer-",
             "dashboard",
+            "focus-",
             "statistics-",
             "settings-",
             "protection-",

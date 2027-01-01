@@ -74,19 +74,49 @@ impl PomodoroConfig {
         cycles_until_long_break: 4,
     };
 
+    pub const MAX_CYCLES: u32 = 20;
+
+    pub fn break_after(self, completed: u32) -> PomodoroPhase {
+        if completed.is_multiple_of(self.cycles_until_long_break) {
+            PomodoroPhase::LongBreak
+        } else {
+            PomodoroPhase::ShortBreak
+        }
+    }
+
+    pub fn duration(self, phase: PomodoroPhase) -> u32 {
+        match phase {
+            PomodoroPhase::Work => self.work_secs,
+            PomodoroPhase::ShortBreak => self.short_break_secs,
+            PomodoroPhase::LongBreak => self.long_break_secs,
+        }
+    }
+
+    pub fn duration_bounds(phase: PomodoroPhase) -> (u32, u32) {
+        match phase {
+            PomodoroPhase::Work => (5, 8 * 3600),
+            PomodoroPhase::ShortBreak | PomodoroPhase::LongBreak => (30, 2 * 3600),
+        }
+    }
+
+    fn valid_duration(self, phase: PomodoroPhase) -> bool {
+        let (min, max) = Self::duration_bounds(phase);
+        (min..=max).contains(&self.duration(phase))
+    }
+
     /// Validate that durations are within sane bounds (5s–8h for work,
     /// 30s–2h for breaks, 1–20 cycles). Returns the error string if invalid.
     pub fn validate(&self) -> Result<(), String> {
-        if self.work_secs < 5 || self.work_secs > 8 * 3600 {
+        if !self.valid_duration(PomodoroPhase::Work) {
             return Err("work duration must be between 5s and 8h".into());
         }
-        if self.short_break_secs < 30 || self.short_break_secs > 2 * 3600 {
+        if !self.valid_duration(PomodoroPhase::ShortBreak) {
             return Err("short break must be between 30s and 2h".into());
         }
-        if self.long_break_secs < 30 || self.long_break_secs > 2 * 3600 {
+        if !self.valid_duration(PomodoroPhase::LongBreak) {
             return Err("long break must be between 30s and 2h".into());
         }
-        if self.cycles_until_long_break < 1 || self.cycles_until_long_break > 20 {
+        if self.cycles_until_long_break < 1 || self.cycles_until_long_break > Self::MAX_CYCLES {
             return Err("cycles until long break must be between 1 and 20".into());
         }
         Ok(())
@@ -179,11 +209,7 @@ impl PomodoroSession {
 
     /// Duration of the current phase in seconds.
     pub fn current_phase_duration_secs(&self) -> u32 {
-        match self.current_phase {
-            PomodoroPhase::Work => self.config.work_secs,
-            PomodoroPhase::ShortBreak => self.config.short_break_secs,
-            PomodoroPhase::LongBreak => self.config.long_break_secs,
-        }
+        self.config.duration(self.current_phase)
     }
 
     /// Remaining seconds in the current phase. Returns 0 if past the end.

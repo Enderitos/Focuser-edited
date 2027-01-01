@@ -3,20 +3,56 @@ use focuser_common::error::{FocuserError, Result};
 use focuser_common::pomodoro::{PomodoroConfig, PomodoroPhase, PomodoroSession};
 use focuser_common::types::EntityId;
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 
 use super::{Database, data_version};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FocusPhaseRecord {
+    pub phase: PomodoroPhase,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: DateTime<Utc>,
+    pub elapsed_secs: u32,
+    pub list_name: Option<String>,
+    pub disposition: PhaseDisposition,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PhaseDisposition {
+    Completed,
+    Cancelled,
+    Interrupted,
+    Unrecorded,
+}
+
+impl PhaseDisposition {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+            Self::Interrupted => "interrupted",
+            Self::Unrecorded => "unrecorded",
+        }
+    }
+}
+
+fn db_error(error: rusqlite::Error) -> FocuserError {
+    FocuserError::Database(error.to_string())
+}
 
 impl Database {
     /// Insert a freshly created session.
     pub fn create_pomodoro_session(&self, session: &PomodoroSession) -> Result<()> {
         let conn = self.conn_lock()?;
-        conn.execute(
+        let tx = conn.unchecked_transaction().map_err(db_error)?;
+        tx.execute(
             "INSERT INTO pomodoro_sessions (
                 id, block_list_id, work_secs, short_break_secs, long_break_secs,
                 cycles_until_long_break, started_at, ended_at, completed_cycles,
                 current_phase, current_cycle, phase_started_at,
-                paused_remaining_secs, prev_enabled, locked_rounds
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                paused_remaining_secs, prev_enabled, locked_rounds, list_name
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                       (SELECT name FROM block_lists WHERE id = ?2))",
             params![
                 session.id.to_string(),
                 session.block_list_id.to_string(),
@@ -35,6 +71,8 @@ impl Database {
             ],
         )
         .map_err(|e| FocuserError::Database(e.to_string()))?;
+        open_phase(&tx, session)?;
+        tx.commit().map_err(db_error)?;
         self.invalidate_active_session();
         Ok(())
     }
@@ -42,47 +80,63 @@ impl Database {
     /// Persist an update to an in-progress session.
     pub fn update_pomodoro_session(&self, session: &PomodoroSession) -> Result<()> {
         let conn = self.conn_lock()?;
-        conn.execute(
-            "UPDATE pomodoro_sessions SET
-                completed_cycles = ?1,
-                current_phase = ?2,
-                current_cycle = ?3,
-                phase_started_at = ?4,
-                paused_remaining_secs = ?5
-             WHERE id = ?6",
-            params![
-                session.completed_cycles as i64,
-                session.current_phase.as_str(),
-                session.current_cycle as i64,
-                session.phase_started_at.to_rfc3339(),
-                session.paused_remaining_secs.map(|v| v as i64),
-                session.id.to_string(),
-            ],
-        )
-        .map_err(|e| FocuserError::Database(e.to_string()))?;
+        update_session(&conn, session)?;
         self.invalidate_active_session();
         Ok(())
     }
 
-    /// Mark a session as ended. Also closes the currently-open phase row.
+    /// Close and open phase rows together with the session transition.
+    pub fn transition_pomodoro(
+        &self,
+        previous: &PomodoroSession,
+        next: &PomodoroSession,
+        ended_at: DateTime<Utc>,
+        elapsed_secs: u32,
+        disposition: PhaseDisposition,
+    ) -> Result<()> {
+        let conn = self.conn_lock()?;
+        let tx = conn.unchecked_transaction().map_err(db_error)?;
+        if phase_is_current(&tx, previous)? {
+            close_phase(&tx, previous.id, ended_at, elapsed_secs, disposition)?;
+            open_phase(&tx, next)?;
+            update_session(&tx, next)?;
+        }
+        tx.commit().map_err(db_error)?;
+        self.invalidate_active_session();
+        Ok(())
+    }
+
+    /// Mark an active session and its current phase ended atomically.
     pub fn end_pomodoro_session(
         &self,
         session_id: EntityId,
         ended_at: DateTime<Utc>,
     ) -> Result<()> {
+        self.finish_pomodoro_session(session_id, ended_at, ended_at, PhaseDisposition::Cancelled)
+    }
+
+    pub fn finish_pomodoro_session(
+        &self,
+        session_id: EntityId,
+        ended_at: DateTime<Utc>,
+        measured_at: DateTime<Utc>,
+        disposition: PhaseDisposition,
+    ) -> Result<()> {
         let conn = self.conn_lock()?;
-        conn.execute(
-            "UPDATE pomodoro_sessions SET ended_at = ?1 WHERE id = ?2",
-            params![ended_at.to_rfc3339(), session_id.to_string()],
-        )
-        .map_err(|e| FocuserError::Database(e.to_string()))?;
+        let tx = conn.unchecked_transaction().map_err(db_error)?;
+        if let Some(session) = active_session(&tx)?.filter(|session| session.id == session_id) {
+            let elapsed = session
+                .current_phase_duration_secs()
+                .saturating_sub(session.remaining_secs(measured_at));
+            close_phase(&tx, session_id, ended_at, elapsed, disposition)?;
+            tx.execute(
+                "UPDATE pomodoro_sessions SET ended_at = ?1 WHERE id = ?2",
+                params![ended_at.to_rfc3339(), session_id.to_string()],
+            )
+            .map_err(db_error)?;
+        }
+        tx.commit().map_err(db_error)?;
         self.invalidate_active_session();
-        conn.execute(
-            "UPDATE pomodoro_phases SET ended_at = ?1
-             WHERE session_id = ?2 AND ended_at IS NULL",
-            params![ended_at.to_rfc3339(), session_id.to_string()],
-        )
-        .map_err(|e| FocuserError::Database(e.to_string()))?;
         Ok(())
     }
 
@@ -108,43 +162,56 @@ impl Database {
         *self.active_session.lock().unwrap() = None;
     }
 
-    /// Log a new phase row (called on each phase transition).
-    pub fn record_pomodoro_phase_start(
-        &self,
-        session_id: EntityId,
-        phase: PomodoroPhase,
-        cycle: u32,
-        started_at: DateTime<Utc>,
-    ) -> Result<()> {
+    /// Latest ended row, used to avoid reloading an unchanged range.
+    pub fn focus_history_revision(&self) -> Result<i64> {
         let conn = self.conn_lock()?;
-        conn.execute(
-            "INSERT INTO pomodoro_phases (session_id, phase_type, started_at, cycle_number)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![
-                session_id.to_string(),
-                phase.as_str(),
-                started_at.to_rfc3339(),
-                cycle as i64,
-            ],
+        conn.query_row(
+            "SELECT coalesce((SELECT id FROM pomodoro_phases WHERE ended_at IS NOT NULL
+                ORDER BY id DESC LIMIT 1), 0)",
+            [],
+            |row| row.get(0),
         )
-        .map_err(|e| FocuserError::Database(e.to_string()))?;
-        Ok(())
+        .map_err(db_error)
     }
 
-    /// Close out the most recent open phase row for a session.
-    pub fn record_pomodoro_phase_end(
+    /// Ended phases assigned to the local calendar day on which they ended.
+    pub fn focus_history(
         &self,
-        session_id: EntityId,
-        ended_at: DateTime<Utc>,
-    ) -> Result<()> {
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<FocusPhaseRecord>> {
         let conn = self.conn_lock()?;
-        conn.execute(
-            "UPDATE pomodoro_phases SET ended_at = ?1
-             WHERE session_id = ?2 AND ended_at IS NULL",
-            params![ended_at.to_rfc3339(), session_id.to_string()],
-        )
-        .map_err(|e| FocuserError::Database(e.to_string()))?;
-        Ok(())
+        let mut query = conn.prepare_cached(
+            "SELECT p.phase_type, p.started_at, p.ended_at,
+                    coalesce(p.elapsed_secs, max(0, min(unixepoch(p.ended_at) - unixepoch(p.started_at),
+                        CASE p.phase_type WHEN 'work' THEN s.work_secs
+                            WHEN 'short_break' THEN s.short_break_secs ELSE s.long_break_secs END))),
+                    coalesce(s.list_name, l.name), p.disposition
+             FROM pomodoro_phases p JOIN pomodoro_sessions s ON s.id = p.session_id
+             LEFT JOIN block_lists l ON l.id = s.block_list_id
+             WHERE p.ended_at IS NOT NULL AND unixepoch(p.ended_at) >= ?1 AND unixepoch(p.ended_at) < ?2
+             ORDER BY unixepoch(p.ended_at) DESC, p.id DESC",
+        ).map_err(db_error)?;
+        let rows = query
+            .query_map(params![from.timestamp(), to.timestamp()], |row| {
+                let phase: String = row.get(0)?;
+                let disposition: Option<String> = row.get(5)?;
+                Ok(FocusPhaseRecord {
+                    phase: PomodoroPhase::parse(&phase).ok_or(rusqlite::Error::InvalidQuery)?,
+                    started_at: timestamp_column(row, 1)?,
+                    ended_at: timestamp_column(row, 2)?,
+                    elapsed_secs: row.get(3)?,
+                    list_name: row.get(4)?,
+                    disposition: match disposition.as_deref() {
+                        Some("completed") => PhaseDisposition::Completed,
+                        Some("cancelled") => PhaseDisposition::Cancelled,
+                        Some("interrupted") => PhaseDisposition::Interrupted,
+                        _ => PhaseDisposition::Unrecorded,
+                    },
+                })
+            })
+            .map_err(db_error)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db_error)
     }
 
     /// Aggregate completed-cycle count per session for the last N days (for stats).
@@ -185,6 +252,89 @@ impl Database {
             .lock()
             .map_err(|e| FocuserError::Database(e.to_string()))
     }
+}
+
+fn timestamp_column(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<DateTime<Utc>> {
+    let value: String = row.get(index)?;
+    DateTime::parse_from_rfc3339(&value)
+        .map(|date| date.with_timezone(&Utc))
+        .map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                index,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })
+}
+
+fn update_session(conn: &Connection, session: &PomodoroSession) -> Result<()> {
+    conn.execute(
+        "UPDATE pomodoro_sessions SET
+                completed_cycles = ?1,
+                current_phase = ?2,
+                current_cycle = ?3,
+                phase_started_at = ?4,
+                paused_remaining_secs = ?5
+             WHERE id = ?6",
+        params![
+            session.completed_cycles as i64,
+            session.current_phase.as_str(),
+            session.current_cycle as i64,
+            session.phase_started_at.to_rfc3339(),
+            session.paused_remaining_secs.map(|v| v as i64),
+            session.id.to_string(),
+        ],
+    )
+    .map_err(|e| FocuserError::Database(e.to_string()))?;
+    Ok(())
+}
+
+fn open_phase(conn: &Connection, session: &PomodoroSession) -> Result<()> {
+    conn.execute(
+        "INSERT INTO pomodoro_phases (session_id, phase_type, started_at, cycle_number)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            session.id.to_string(),
+            session.current_phase.as_str(),
+            session.phase_started_at.to_rfc3339(),
+            session.current_cycle
+        ],
+    )
+    .map_err(db_error)?;
+    Ok(())
+}
+
+fn phase_is_current(conn: &Connection, session: &PomodoroSession) -> Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pomodoro_sessions
+            WHERE id = ?1 AND ended_at IS NULL AND phase_started_at = ?2
+                AND current_cycle = ?3 AND current_phase = ?4
+                AND paused_remaining_secs IS ?5)",
+        params![
+            session.id.to_string(),
+            session.phase_started_at.to_rfc3339(),
+            session.current_cycle,
+            session.current_phase.as_str(),
+            session.paused_remaining_secs
+        ],
+        |row| row.get(0),
+    )
+    .map_err(db_error)
+}
+
+fn close_phase(
+    conn: &Connection,
+    id: EntityId,
+    end: DateTime<Utc>,
+    elapsed: u32,
+    disposition: PhaseDisposition,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE pomodoro_phases SET ended_at = ?1, elapsed_secs = ?2, disposition = ?3
+         WHERE id = (SELECT max(id) FROM pomodoro_phases WHERE session_id = ?4 AND ended_at IS NULL)",
+        params![end.to_rfc3339(), elapsed, disposition.key(), id.to_string()],
+    ).map_err(db_error)?;
+    Ok(())
 }
 
 pub(super) fn active_session(conn: &Connection) -> Result<Option<PomodoroSession>> {
@@ -264,4 +414,48 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<PomodoroSession> 
         prev_enabled: prev_enabled != 0,
         locked_rounds: locked_rounds.max(0) as u32,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use focuser_common::types::BlockList;
+
+    #[test]
+    fn focus_history_records_partial_paused_phases_once_and_filters_by_end() {
+        let db = Database::open_in_memory().unwrap();
+        let list = BlockList::new("Study");
+        db.create_block_list(&list).unwrap();
+        let start = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let mut work = PomodoroSession::new(list.id, PomodoroConfig::CLASSIC, false);
+        work.started_at = start;
+        work.phase_started_at = start;
+        db.create_pomodoro_session(&work).unwrap();
+
+        let at = |seconds| start + chrono::Duration::seconds(seconds);
+        let mut pause = work.clone();
+        pause.current_phase = PomodoroPhase::ShortBreak;
+        pause.completed_cycles = 1;
+        pause.phase_started_at = at(1500);
+        for _ in 0..2 {
+            db.transition_pomodoro(&work, &pause, at(1500), 1500, PhaseDisposition::Completed)
+                .unwrap();
+        }
+        pause.paused_remaining_secs = Some(255);
+        db.update_pomodoro_session(&pause).unwrap();
+        for _ in 0..2 {
+            db.end_pomodoro_session(work.id, at(1800)).unwrap();
+        }
+        db.delete_block_list(list.id).unwrap();
+
+        let all = db.focus_history(at(0), at(1801)).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].elapsed_secs, 45);
+        assert_eq!(all[0].disposition, PhaseDisposition::Cancelled);
+        assert_eq!(all[0].list_name.as_deref(), Some("Study"));
+        assert_eq!(all[1].elapsed_secs, 1500);
+        assert_eq!(all[1].disposition, PhaseDisposition::Completed);
+        assert_eq!(db.focus_history(at(1500), at(1800)).unwrap().len(), 1);
+        assert!(db.focus_history(at(1801), at(2000)).unwrap().is_empty());
+    }
 }

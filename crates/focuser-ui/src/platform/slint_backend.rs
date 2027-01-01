@@ -1,5 +1,5 @@
 //! Commands shared by the Slint client and the resident enforcement owner.
-use super::{slint_process::Client, tray};
+use super::{slint_process::Client, slint_websites::pages::focus_preferences, tray};
 use crate::{AppState, autostart, sound};
 use chrono::NaiveDate;
 use focuser_app::{Command, CommandResult};
@@ -27,6 +27,10 @@ pub(super) enum Request {
         ranking_known: Option<(i64, u64)>,
     },
     DashboardLive,
+    FocusHistory {
+        from: chrono::DateTime<chrono::Utc>,
+        to: chrono::DateTime<chrono::Utc>,
+    },
     DashboardStatistics {
         from: NaiveDate,
         to: NaiveDate,
@@ -224,6 +228,7 @@ pub(super) struct DashboardOverview {
 pub(super) struct DashboardLive {
     pub grants: Result<Vec<(String, i64)>, String>,
     pub focus: Result<Option<PomodoroStatus>, String>,
+    pub history_revision: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -460,8 +465,23 @@ pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
                 .map_err(|error| error.to_string());
             let focus = focuser_core::pomodoro::build_status(engine.db())
                 .map_err(|error| error.to_string());
-            drop(engine);
-            reply(DashboardLive { grants, focus })
+            let history_revision = engine.db().focus_history_revision().ok();
+            reply(DashboardLive {
+                grants,
+                focus,
+                history_revision,
+            })
+        }
+        Request::FocusHistory { from, to } => {
+            if to <= from || (to - from).num_days() > 8 {
+                return Err("Invalid Focus Session history range.".into());
+            }
+            let engine = state.engine.lock().map_err(|_| "engine lock poisoned")?;
+            let records = engine
+                .db()
+                .focus_history(from, to)
+                .map_err(|error| error.to_string())?;
+            reply(records)
         }
         Request::DashboardStatistics {
             from,
@@ -640,7 +660,14 @@ fn allowed(command: &Command) -> bool {
         },
         Command::GetSetting { key, .. } => matches!(
             key.as_str(),
-            CLOSE | GRACE | GUARD | SPARE | sound::ENABLED | sound::VOLUME | sound::FILE
+            CLOSE
+                | GRACE
+                | GUARD
+                | SPARE
+                | sound::ENABLED
+                | sound::VOLUME
+                | sound::FILE
+                | focus_preferences::KEY
         ),
         Command::SetSetting { key, value } => match key.as_str() {
             CLOSE | GUARD | SPARE | sound::ENABLED => matches!(value.as_str(), "true" | "false"),
@@ -649,6 +676,7 @@ fn allowed(command: &Command) -> bool {
                 .is_ok_and(|seconds| (5..=3600).contains(&seconds)),
             sound::VOLUME => value.parse::<u8>().is_ok_and(|volume| volume <= 100),
             sound::FILE => true,
+            focus_preferences::KEY => focus_preferences::Preferences::decode(value).is_ok(),
             _ => false,
         },
         _ => false,

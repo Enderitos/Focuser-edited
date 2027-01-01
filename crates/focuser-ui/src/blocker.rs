@@ -98,6 +98,8 @@ pub fn run_blocking_loop(
         // Evaluated every 1s so phase changes feel responsive.
         {
             let mut eng = engine()?;
+            #[cfg(all(windows, not(feature = "desktop")))]
+            let previous_focus = pomodoro_runtime.session_revision();
             match focuser_core::pomodoro::tick(&mut eng, &mut pomodoro_runtime) {
                 Ok(focuser_core::pomodoro::TickOutcome::PhaseAdvanced { to, cycle, .. }) => {
                     crate::sound::phase_changed(eng.db(), to);
@@ -110,6 +112,10 @@ pub fn run_blocking_loop(
                     state.push_pomodoro_event(crate::PomodoroEvent::TamperDetected);
                 }
                 _ => {}
+            }
+            #[cfg(all(windows, not(feature = "desktop")))]
+            if previous_focus != pomodoro_runtime.session_revision() {
+                crate::platform::tray::notify_overrides_changed();
             }
         }
 

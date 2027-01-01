@@ -97,6 +97,30 @@ fn add_allowance_protection(conn: &Connection) -> Result<()> {
         .map_err(|error| FocuserError::Database(error.to_string()))
 }
 
+fn add_focus_history(conn: &Connection) -> Result<()> {
+    let transaction = conn.unchecked_transaction().map_err(database_error)?;
+    if transaction
+        .prepare("SELECT disposition FROM pomodoro_phases LIMIT 0")
+        .is_err()
+    {
+        transaction
+            .execute_batch(
+                "ALTER TABLE pomodoro_phases ADD COLUMN disposition TEXT;
+             ALTER TABLE pomodoro_phases ADD COLUMN elapsed_secs INTEGER;
+             ALTER TABLE pomodoro_sessions ADD COLUMN list_name TEXT;
+             CREATE INDEX idx_pomodoro_history
+               ON pomodoro_phases(unixepoch(ended_at), id) WHERE ended_at IS NOT NULL;
+             CREATE INDEX idx_pomodoro_ended_id ON pomodoro_phases(id) WHERE ended_at IS NOT NULL;",
+            )
+            .map_err(database_error)?;
+    }
+    transaction.commit().map_err(database_error)
+}
+
+fn database_error(error: rusqlite::Error) -> FocuserError {
+    FocuserError::Database(error.to_string())
+}
+
 /// Run all database migrations.
 pub fn run_all(conn: &Connection) -> Result<()> {
     conn.execute_batch(
@@ -295,6 +319,7 @@ pub fn run_all(conn: &Connection) -> Result<()> {
             );",
             ),
         ),
+        ("v13: Focus Session history", Step::Code(add_focus_history)),
     ];
 
     for (i, (name, step)) in migrations.iter().enumerate() {

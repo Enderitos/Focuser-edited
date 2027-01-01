@@ -1,5 +1,6 @@
-//! Formatting and deadlines for the native tray's IOV presentation.
-use chrono::{DateTime, Datelike, Local};
+//! Formatting and deadlines for native tray countdowns.
+use chrono::{DateTime, Datelike, Local, Utc};
+use focuser_common::pomodoro::{PomodoroPhase, PomodoroSession};
 use focuser_core::intentional_override::SiteGrant;
 
 const SECOND: i64 = 1_000;
@@ -14,6 +15,9 @@ pub(super) enum Tone {
     Purple,
     Orange,
     Red,
+    Focus([u8; 3]),
+    ShortBreak,
+    LongBreak,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +75,56 @@ impl Remaining {
 }
 
 impl Countdown {
+    pub(super) fn select(
+        focus: Option<&PomodoroSession>,
+        grants: &[SiteGrant],
+        now: DateTime<Utc>,
+        accent: [u8; 3],
+    ) -> Option<Self> {
+        focus
+            .map(|session| Self::focus(session, now, accent))
+            .or_else(|| Self::new(grants, now.timestamp_millis()))
+    }
+
+    fn focus(session: &PomodoroSession, now: DateTime<Utc>, accent: [u8; 3]) -> Self {
+        let seconds = session.remaining_secs(now);
+        let (phase, tone) = match session.current_phase {
+            PomodoroPhase::Work => ("Focus", Tone::Focus(accent)),
+            PomodoroPhase::ShortBreak => ("Short break", Tone::ShortBreak),
+            PomodoroPhase::LongBreak => ("Long break", Tone::LongBreak),
+        };
+        let elapsed_ms = (now - session.phase_started_at).num_milliseconds().max(0);
+        let paused = session.is_paused();
+        let time = if seconds >= 3600 {
+            format!(
+                "{}:{:02}:{:02}",
+                seconds / 3600,
+                seconds / 60 % 60,
+                seconds % 60
+            )
+        } else {
+            format!("{:02}:{:02}", seconds / 60, seconds % 60)
+        };
+        let suffix = if paused { " (paused)" } else { "" };
+        Self {
+            digits: Digits {
+                text: if seconds == 0 {
+                    "0".into()
+                } else {
+                    Remaining::new(i64::from(seconds) * SECOND).label(false)
+                },
+                tone,
+            },
+            tooltip: format!("{phase} · {time}{suffix}"),
+            // Await the engine's phase notification once the exact tooltip reaches zero.
+            wake_in_ms: if paused || seconds == 0 {
+                0
+            } else {
+                SECOND - elapsed_ms % SECOND
+            },
+        }
+    }
+
     pub(super) fn new(grants: &[SiteGrant], now_ms: i64) -> Option<Self> {
         let mut grants: Vec<_> = grants
             .iter()
@@ -187,6 +241,59 @@ mod tests {
 
     fn at(ms: i64) -> Countdown {
         Countdown::new(&[grant("example.com", ms)], 0).unwrap()
+    }
+
+    #[test]
+    fn focus_has_priority_in_every_phase_and_returns_to_the_live_iov() {
+        use focuser_common::{pomodoro::PomodoroConfig, types::new_id};
+
+        let now = DateTime::from_timestamp_millis(100_000).unwrap();
+        let grants = [grant("example.com", 520_000)];
+        let mut session = PomodoroSession::new(new_id(), PomodoroConfig::CLASSIC, false);
+        session.phase_started_at = now;
+        let accent = [88, 140, 211];
+
+        for (phase, tone, tooltip) in [
+            (PomodoroPhase::Work, Tone::Focus(accent), "Focus · 24:59"),
+            (
+                PomodoroPhase::ShortBreak,
+                Tone::ShortBreak,
+                "Short break · 04:59",
+            ),
+            (
+                PomodoroPhase::LongBreak,
+                Tone::LongBreak,
+                "Long break · 14:59",
+            ),
+        ] {
+            session.current_phase = phase;
+            let view = Countdown::select(
+                Some(&session),
+                &grants,
+                now + chrono::Duration::milliseconds(1250),
+                accent,
+            )
+            .unwrap();
+            assert_eq!(view.digits.tone, tone);
+            assert_eq!(view.tooltip, tooltip);
+            assert_eq!(view.wake_in_ms, 750);
+        }
+        session.paused_remaining_secs = Some(42);
+        let view = Countdown::select(Some(&session), &grants, now, accent).unwrap();
+        assert_eq!(view.tooltip, "Long break · 00:42 (paused)");
+        assert_eq!(view.wake_in_ms, 0);
+        let view =
+            Countdown::select(None, &grants, now + chrono::Duration::minutes(2), accent).unwrap();
+        assert_eq!(
+            view.digits,
+            Digits {
+                text: "5".into(),
+                tone: Tone::Purple
+            }
+        );
+        assert!(
+            Countdown::select(None, &grants, now + chrono::Duration::minutes(8), accent).is_none()
+        );
     }
 
     #[test]
