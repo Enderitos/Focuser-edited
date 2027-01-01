@@ -66,6 +66,10 @@ fn focus_ring_edit_does_not_move_dial_and_drag_uses_expanded_range() {
     view.window().dispatch_event(WindowEvent::PointerMoved {
         position: LogicalPosition::new(134.0, 67.0),
     });
+    tick(1);
+    view.window().request_redraw();
+    draw(&surface, 160, 200);
+    assert!((view.get_displayed() - view.get_value().seconds as f32 / 7200.0).abs() < 0.001);
     pointer(view.window(), 134.0, 67.0, false);
     assert!(view.get_value().seconds > 3600);
     assert_eq!(view.get_value().maximum, 7200);
@@ -130,6 +134,7 @@ fn focus_history_overflow_scrolls_without_resizing_either_panel() {
                     pixels.clone(),
                 );
             }
+            assert!(view.get_header_alignment() <= 1.0);
             assert_eq!(view.get_controls_height(), view.get_history_height());
             let current = (view.get_controls_height(), view.get_records_height());
             assert_eq!(*dimensions.get_or_insert(current), current);
@@ -154,6 +159,14 @@ fn focus_history_overflow_scrolls_without_resizing_either_panel() {
             view.window().request_redraw();
             tick(220);
             let pixels = draw(&surface, width, height);
+            assert_eq!(view.get_controls_height(), view.get_history_height());
+            assert!(
+                view.get_controls_height() < dimensions.unwrap().0,
+                "active controls measured {} px against a {} px setup",
+                view.get_controls_height(),
+                dimensions.unwrap().0
+            );
+            assert!(view.get_records_height() > 0.0);
             if let Some(directory) = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW") {
                 save_frame(
                     std::path::Path::new(&directory),
@@ -179,5 +192,81 @@ fn focus_history_overflow_scrolls_without_resizing_either_panel() {
             750,
             draw(&surface, 1060, 750),
         );
+        view.set_light_backdrop(true);
+        view.global::<Theme>().set_desktop_acrylic(true);
+        view.window().request_redraw();
+        tick(260);
+        save_frame(
+            std::path::Path::new(&directory),
+            "focus-history-light-desktop.ppm",
+            1060,
+            750,
+            draw(&surface, 1060, 750),
+        );
     }
+}
+
+#[test]
+fn focus_ring_entrance_retargets_and_stops_when_hidden() {
+    let (surface, tick) = setup();
+    let view = FocusRingTestWindow::new().unwrap();
+    view.show().unwrap();
+    surface.set_size(PhysicalSize::new(160, 200));
+    let weak = view.as_weak();
+    let commits = std::rc::Rc::new(std::cell::Cell::new(0));
+    let observed = commits.clone();
+    view.on_committed(move |_, _| {
+        assert!(weak.upgrade().is_some());
+        observed.set(observed.get() + 1);
+    });
+    let frame = |time, name| {
+        tick(time);
+        view.window().request_redraw();
+        let pixels = draw(&surface, 160, 200);
+        if let Some(directory) = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW") {
+            save_frame(std::path::Path::new(&directory), name, 160, 200, pixels);
+        }
+    };
+
+    frame(0, "focus-motion-00-zero.ppm");
+    assert!(view.get_displayed().abs() < 0.001);
+    frame(180, "focus-motion-01-rise.ppm");
+    assert!((0.0..0.416).contains(&view.get_displayed()));
+    frame(750, "focus-motion-02-settled.ppm");
+    assert!((view.get_displayed() - 1500.0 / 3600.0).abs() < 0.001);
+    let set = |seconds| {
+        let mut value = view.get_value();
+        value.seconds = seconds;
+        value.text = (seconds / 60).to_string().into();
+        view.set_value(value);
+    };
+    set(3600);
+    frame(760, "focus-motion-03-retarget.ppm");
+    frame(950, "focus-motion-04-rising.ppm");
+    let interrupted = view.get_displayed();
+    assert!(interrupted > 0.416 && interrupted < 1.0);
+    set(300);
+    frame(950, "focus-motion-05-interrupted.ppm");
+    assert!((view.get_displayed() - interrupted).abs() < 0.001);
+    set(3600);
+    frame(960, "focus-motion-06-maximum-target.ppm");
+    frame(1700, "focus-motion-07-maximum.ppm");
+    assert!((view.get_displayed() - 1.0).abs() < 0.001);
+
+    set(1800);
+    frame(1710, "focus-motion-08-before-hide.ppm");
+    view.set_show_ring(false);
+    frame(1720, "focus-motion-09-hidden.ppm");
+    tick(2500);
+    assert!(!surface.draw_if_needed(|_| panic!("hidden ring requested a redraw")));
+    assert!(slint::platform::duration_until_next_timer_update().is_none());
+    view.global::<Theme>().set_reduced_motion(true);
+    view.set_show_ring(true);
+    frame(2510, "focus-motion-10-reduced.ppm");
+    assert!(
+        (view.get_displayed() - 0.5).abs() < 0.001,
+        "reduced-motion fraction {}",
+        view.get_displayed()
+    );
+    assert_eq!(commits.get(), 0, "presentation must not commit a duration");
 }

@@ -92,11 +92,6 @@ fn read_accent() -> Option<u32> {
     })
 }
 
-pub(in crate::platform) fn accent_rgb() -> [u8; 3] {
-    let [_, red, green, blue] = read_accent().unwrap_or(FALLBACK_ACCENT).to_be_bytes();
-    [red, green, blue]
-}
-
 fn luminance(color: Color) -> f64 {
     let linear = |channel| {
         let v = f64::from(channel) / 255.0;
@@ -142,7 +137,7 @@ impl Drop for Listener {
     }
 }
 
-pub(in crate::platform) fn listen(hwnd: HWND, schedule_refresh: impl Fn() + Send + Sync + 'static) {
+pub(super) fn listen(hwnd: HWND, schedule_refresh: impl Fn() + Send + Sync + 'static) {
     let refresh: Arc<dyn Fn() + Send + Sync> = Arc::new(schedule_refresh);
     let color_subscription = UISettings::new().ok().and_then(|settings| {
         let notify = refresh.clone();

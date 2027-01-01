@@ -1,5 +1,5 @@
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Theme, Card, Copy, ContentButton, Toggle, ComboBox, BlockListPicker, LineEdit, CountdownText } from "theme.slint";
+import { Theme, Card, Copy, ContentButton, Toggle, ComboBox, BlockListPicker, LineEdit, CountdownText, AnimatedFill } from "theme.slint";
 
 export struct FocusDialValue { text: string, scale: string, seconds: int, minimum: int, maximum: int }
 export struct FocusSegment { phase: int, share: float }
@@ -10,21 +10,29 @@ global FocusPalette {
         return phase == 0 ? "Focus" : phase == 1 ? "Short break" : "Long break";
     }
     pure public function tint(phase: int) -> color {
-        return phase == 0 ? Theme.accent-text : phase == 1 ? #41da91 : #ffc34d;
+        return phase == 0 ? #b7e0ff : phase == 1 ? #80f5bb : #ffe2a0;
+    }
+    pure public function base(phase: int) -> color {
+        return phase == 0 ? #4385f5 : phase == 1 ? #119b77 : #e89925;
     }
 }
 
 export component FocusRing inherits VerticalLayout {
     in property <string> label;
     in property <FocusDialValue> value;
-    in property <color> tint;
+    in property <int> phase;
+    in property <length> diameter: 134px;
+    out property <float> displayed: fill.displayed;
     callback committed(string, int);
     private property <bool> editing;
     private property <bool> dragging;
     private property <float> ratio: clamp(root.value.seconds / max(1, root.value.maximum), 0.0, 1.0);
-    private property <angle> end-angle: 135deg + root.ratio * 270deg;
-    spacing: 2px;
-    min-width: 84px;
+    private property <angle> sweep: root.displayed * 270deg;
+    private property <angle> gradient-end: 10deg + root.sweep;
+    private property <angle> end-angle: 135deg + root.sweep;
+    private property <color> tint: FocusPalette.tint(root.phase);
+    spacing: 0px;
+    min-width: 76px;
     horizontal-stretch: 1;
 
     function edit() {
@@ -50,40 +58,43 @@ export component FocusRing inherits VerticalLayout {
     }
 
     Rectangle {
-        height: 134px;
+        height: root.diameter;
         face := Rectangle {
-            width: min(parent.width, 134px);
+            width: min(parent.width, root.diameter);
             height: self.width;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
+            fill := AnimatedFill {
+                // This item owns only presentation state.
+                width: 0px;
+                height: 0px;
+                fraction: root.ratio;
+                immediate: root.dragging || !Theme.motion;
+                duration: 720ms;
+            }
+            property <length> stroke-size: self.width * 0.078;
+            property <length> endpoint-offset: self.width * 28 / 68 * cos(45deg);
             Path {
                 width: parent.width;
                 height: parent.height;
                 viewbox-width: 68;
                 viewbox-height: 68;
-                commands: "M 14.2 53.8 A 28 28 0 1 1 53.8 53.8";
-                stroke: Theme.border;
-                stroke-width: 7px;
+                commands: "M 14.201 53.799 A 28 28 0 1 1 53.799 53.799";
+                stroke: Theme.muted.mix(Theme.border, 0.09);
+                stroke-width: face.stroke-size;
+                stroke-line-cap: round;
             }
-            if root.ratio > 0: Path {
+            if root.displayed > 0: Path {
                 width: parent.width;
                 height: parent.height;
                 viewbox-width: 68;
                 viewbox-height: 68;
-                commands: "M 14.2 53.8 A 28 28 0 " + (root.ratio > 0.6667 ? "1" : "0") + " 1 "
+                commands: "M 14.201 53.799 A 28 28 0 " + (root.sweep > 180deg ? "1" : "0") + " 1 "
                     + (34 + 28 * cos(root.end-angle)) + " " + (34 + 28 * sin(root.end-angle));
-                stroke: root.tint;
-                stroke-width: 7px;
-            }
-            for endpoint in [135deg, 405deg, root.end-angle]: Rectangle {
-                width: endpoint == root.end-angle ? 10px : 7px;
-                height: self.width;
-                x: parent.width * (34 + 28 * cos(endpoint)) / 68 - self.width / 2;
-                y: parent.height * (34 + 28 * sin(endpoint)) / 68 - self.height / 2;
-                border-radius: self.width / 2;
-                background: endpoint == 405deg && root.ratio < 1 ? Theme.border : root.tint;
-                border-width: endpoint == root.end-angle ? 1px : 0px;
-                border-color: Theme.ink;
+                // Start the gradient before the cap to keep the seam outside the stroke.
+                stroke: @conic-gradient(from 215deg, FocusPalette.base(root.phase) 10deg, root.tint root.gradient-end);
+                stroke-width: face.stroke-size;
+                stroke-line-cap: round;
             }
             track := TouchArea {
                 mouse-cursor: pointer;
@@ -107,13 +118,14 @@ export component FocusRing inherits VerticalLayout {
             }
             Rectangle {
                 x: (parent.width - self.width) / 2;
-                y: parent.height * 0.32;
+                y: parent.height * 0.29;
                 width: parent.width * 0.62;
-                height: 34px;
+                height: parent.height * 0.30;
+                property <length> digits-size: face.width * (root.value.text.character-count > 4 ? 0.17 : 0.245);
                 Copy {
                     visible: !root.editing;
                     text: root.value.text;
-                    font-size: parent.width < 78px || root.value.text.character-count > 4 ? 18px : 25px;
+                    font-size: parent.digits-size;
                     font-weight: 700;
                     color: root.tint;
                     horizontal-alignment: center;
@@ -139,7 +151,7 @@ export component FocusRing inherits VerticalLayout {
                 }
                 editor := TextInput {
                     visible: root.editing;
-                    font-size: 18px;
+                    font-size: face.width * 0.18;
                     font-weight: 650;
                     color: root.tint;
                     horizontal-alignment: center;
@@ -164,15 +176,22 @@ export component FocusRing inherits VerticalLayout {
                 }
             }
             Copy {
-                y: parent.height * 0.60;
+                y: parent.height * 0.585;
                 width: parent.width;
                 text: "MIN";
                 color: Theme.muted;
-                font-size: Theme.caption-size;
+                font-size: clamp(face.width * 0.088, 9px, 13px);
+                letter-spacing: 1.3px;
                 horizontal-alignment: center;
             }
-            Copy { x: parent.width * 0.12; y: parent.height - 15px; text: "0"; color: Theme.muted; font-size: Theme.caption-size; }
-            Copy { x: parent.width * 0.88 - self.preferred-width; y: parent.height - 15px; text: root.value.scale; color: Theme.muted; font-size: Theme.caption-size; }
+            for mark[index] in ["0", root.value.scale]: Copy {
+                x: parent.width / 2 + (index == 0 ? -face.endpoint-offset : face.endpoint-offset) - self.width / 2;
+                y: parent.height / 2 + face.endpoint-offset + face.stroke-size / 2 + 3px;
+                text: mark;
+                color: Theme.muted;
+                font-size: clamp(face.width * 0.088, 9px, 13px);
+            }
+
         }
     }
     Copy { text: root.label; font-weight: Theme.control-weight; horizontal-alignment: center; }
@@ -182,7 +201,13 @@ component Chip inherits ContentButton {
     control-height: 30px;
     outlined: true;
     border-radius: 15px;
-    content-inset: 8px;
+    content-inset: 9px;
+    label-size: Theme.secondary-size;
+    foreground: !self.enabled ? Theme.disabled-ink : self.primary ? #0d223c : Theme.ink;
+    background: !self.enabled ? Theme.card
+        : self.primary ? (self.hovered ? #a9d1ff : #8abcfb)
+        : self.hovered ? #fff.mix(Theme.field, 0.10) : Theme.field;
+    border-color: self.focused ? FocusPalette.tint(0) : self.primary ? #a0cbff : Theme.muted.mix(Theme.border, 0.23);
 }
 
 export component FocusSession inherits VerticalLayout {
@@ -215,6 +240,7 @@ export component FocusSession inherits VerticalLayout {
     in property <string> history-breaks;
     in property <[FocusHistoryRow]> history-rows;
     in property <string> history-error;
+    out property <length> header-alignment: abs(hourglass.y + hourglass.height / 2 - heading.y - heading.height / 2);
     out property <length> setup-height: body.height;
     out property <length> history-height: history.height;
     out property <length> history-records-height: records.height;
@@ -233,22 +259,30 @@ export component FocusSession inherits VerticalLayout {
     private property <int> shortcut-to-delete: -1;
 
     spacing: Theme.control-gap;
-    HorizontalLayout {
-        spacing: 8px;
-        Image { source: @image-url("hourglass.svg"); colorize: Theme.accent-text; width: 17px; height: 17px; }
-        Copy { text: "Focus Session"; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; vertical-alignment: center; }
+    header := HorizontalLayout {
+        spacing: Theme.control-gap;
+        hourglass := Image {
+            source: @image-url("hourglass.svg");
+            colorize: FocusPalette.tint(0);
+            width: Theme.icon-size;
+            height: Theme.icon-size;
+            cross-axis-self-alignment: center;
+        }
+        heading := Copy { text: "Focus Session"; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; vertical-alignment: center; }
         if root.available && !root.running: ScrollView {
             horizontal-stretch: 1;
             min-width: 0px;
-            max-width: preset-chips.preferred-width;
+            preferred-width: preset-chips.preferred-width + Theme.scrollbar-gutter;
+            max-width: self.preferred-width;
             height: 36px;
             vertical-scrollbar-policy: always-off;
             content-width: max(self.visible-width, preset-chips.preferred-width);
             preset-chips := HorizontalLayout {
                 x: 0px;
+                y: (parent.height - self.height) / 2;
                 width: self.preferred-width;
                 height: 30px;
-                spacing: 4px;
+                spacing: 5px;
                 for name[index] in root.presets: Chip {
                     label: name;
                     primary: index == root.preset;
@@ -263,6 +297,7 @@ export component FocusSession inherits VerticalLayout {
         if root.available && !root.running: Chip {
             label: "+";
             hint: "Manage focus presets";
+            cross-axis-self-alignment: center;
             clicked => {
                 root.managing-presets = !root.managing-presets;
                 root.confirm-delete = false;
@@ -274,6 +309,7 @@ export component FocusSession inherits VerticalLayout {
         if root.available && !root.running: Copy { text: "Lock session"; color: Theme.muted; vertical-alignment: center; }
         if root.available && !root.running: Toggle {
             checked: root.lock-session;
+            cross-axis-self-alignment: center;
             hint: "Lock focus session";
             clicked => { root.lock-session = !root.lock-session; }
         }
@@ -285,7 +321,7 @@ export component FocusSession inherits VerticalLayout {
             x: 0px;
             y: 0px;
             width: (parent.width - parent.gap) * 0.70;
-            height: max(320px, controls.preferred-height);
+            height: controls.preferred-height;
             border-color: root.running ? Theme.accent-border : Theme.border;
             background: root.running ? @linear-gradient(180deg, Theme.accent-surface, Theme.card-surface) : Theme.card-surface;
             controls := VerticalLayout {
@@ -318,7 +354,8 @@ export component FocusSession inherits VerticalLayout {
                         spacing: 3px;
                         for dial[index] in root.dials: FocusRing {
                             label: FocusPalette.name(index);
-                            tint: FocusPalette.tint(index);
+                            phase: index;
+                            diameter: clamp((body.width - 2 * Theme.card-inset - 6px) / 3, 76px, 154px);
                             value: dial;
                             committed(value, seconds) => { root.set-duration(index, value, seconds); }
                         }
@@ -328,17 +365,19 @@ export component FocusSession inherits VerticalLayout {
                         spacing: 4px;
                         ScrollView {
                             horizontal-stretch: 1;
-                            max-width: cycle-chips.preferred-width;
+                            preferred-width: cycle-chips.width + Theme.scrollbar-gutter;
+                            max-width: self.preferred-width;
                             height: 36px;
                             vertical-scrollbar-policy: always-off;
                             content-width: max(self.visible-width, cycle-chips.preferred-width);
                             cycle-chips := HorizontalLayout {
                                 x: 0px;
-                                width: self.preferred-width;
+                                y: 0px;
+                                width: max(0px, (root.shortcuts.length + (root.custom-cycle ? 1 : 0)) * 36px - 4px);
                                 height: 30px;
                                 spacing: 4px;
                                 for cycle in root.shortcuts: Chip {
-                                    width: 30px;
+                                    width: 32px;
                                     label: cycle;
                                     primary: root.cycles == cycle;
                                     clicked => {
@@ -347,6 +386,7 @@ export component FocusSession inherits VerticalLayout {
                                     }
                                 }
                                 if root.custom-cycle: Chip {
+                                    width: 32px;
                                     label: root.cycles;
                                     primary: true;
                                     hint: "Current custom cycle count";
@@ -359,7 +399,8 @@ export component FocusSession inherits VerticalLayout {
                         }
                         Chip {
                             label: "+";
-                            width: 30px;
+                            width: 32px;
+                            cross-axis-self-alignment: center;
                             hint: "Manage cycle shortcuts";
                             clicked => {
                                 root.managing-cycles = !root.managing-cycles;
@@ -404,29 +445,30 @@ export component FocusSession inherits VerticalLayout {
                         }
                     }
                     HorizontalLayout {
-                        Copy { text: "Session timeline"; color: Theme.muted; horizontal-stretch: 1; }
-                        Copy { text: root.total; color: Theme.accent-text; font-weight: Theme.heading-weight; }
+                        Copy { text: "Session timeline"; color: Theme.muted; horizontal-stretch: 1; vertical-alignment: center; }
+                        Copy { text: root.total; color: FocusPalette.tint(0); font-weight: Theme.heading-weight; vertical-alignment: center; }
                     }
                     Rectangle {
-                        height: 9px;
-                        border-radius: 4px;
+                        height: 10px;
+                        border-radius: 5px;
                         clip: true;
                         background: Theme.border;
                         HorizontalLayout {
-                            spacing: 2px;
+                            spacing: min(2px, self.width / (4 * max(1, root.timeline.length)));
                             for segment in root.timeline: Rectangle {
                                 min-width: 0px;
                                 horizontal-stretch: segment.share;
-                                background: FocusPalette.tint(segment.phase);
+                                background: @linear-gradient(180deg, FocusPalette.tint(segment.phase), FocusPalette.tint(segment.phase).mix(FocusPalette.base(segment.phase), 0.45));
+                                animate background { duration: Theme.feedback-duration; easing: ease-out; }
                             }
                         }
                     }
                     HorizontalLayout {
                         alignment: start;
-                        spacing: 6px;
+                        spacing: 12px;
                         for phase in [0, 1, 2]: HorizontalLayout {
                             spacing: 4px;
-                            Rectangle { width: 6px; height: 6px; border-radius: 3px; background: FocusPalette.tint(phase); }
+                            Rectangle { width: 7px; height: 7px; border-radius: 4px; background: FocusPalette.tint(phase); cross-axis-self-alignment: center; }
                             Copy { text: FocusPalette.name(phase); color: Theme.muted; font-size: Theme.caption-size; }
                         }
                     }
@@ -451,13 +493,20 @@ export component FocusSession inherits VerticalLayout {
                     ContentButton {
                         label: "Start focus";
                         primary: true;
+                        border-radius: 8px;
+                        label-weight: Theme.heading-weight;
+                        foreground: self.enabled ? #0d223c : Theme.disabled-ink;
+                        background: self.enabled ? (self.hovered ? #a9d1ff : #8abcfb) : Theme.field;
+                        border-color: self.focused ? FocusPalette.tint(0) : self.enabled ? #a0cbff : Theme.border;
                         enabled: root.list-index >= 0;
                         clicked => { root.action(0); }
                     }
                 }
                 if root.running: VerticalLayout {
-                    spacing: Theme.control-gap;
-                    CountdownText { label: root.time; characters: root.digits; tint: FocusPalette.tint(root.phase); font-size: 42px; font-weight: 650; }
+                    spacing: 12px;
+                    padding-top: 16px;
+                    padding-bottom: 16px;
+                    CountdownText { label: root.time; characters: root.digits; tint: FocusPalette.tint(root.phase); font-size: 64px; font-weight: 650; }
                     Copy { text: root.detail; color: Theme.muted; wrap: word-wrap; }
                     Rectangle {
                         height: 5px;
@@ -488,12 +537,13 @@ export component FocusSession inherits VerticalLayout {
             y: 0px;
             width: parent.width - self.x;
             height: body.height;
+            clip: true;
             history-header := VerticalLayout {
                 x: Theme.card-inset;
                 y: Theme.card-inset;
                 width: parent.width - 2 * Theme.card-inset;
                 height: self.preferred-height;
-                spacing: 7px;
+                spacing: root.running ? 5px : 7px;
                 Copy { text: "History"; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; }
                 ComboBox {
                     min-width: 0px;
@@ -502,8 +552,13 @@ export component FocusSession inherits VerticalLayout {
                     current-index: root.history-period;
                     selected => { root.history-period = self.current-index; records.content-y = 0px; root.choose-period(); }
                 }
-                Copy { text: "Total focus"; color: Theme.muted; font-size: Theme.caption-size; }
-                Copy { text: root.history-focus; color: Theme.accent-text; font-size: 24px; font-weight: 700; overflow: elide; }
+                if root.running: HorizontalLayout {
+                    spacing: 5px;
+                    Copy { text: "Total focus"; color: Theme.muted; font-size: Theme.caption-size; vertical-alignment: center; }
+                    Copy { text: root.history-focus; color: FocusPalette.tint(0); font-weight: Theme.heading-weight; overflow: elide; vertical-alignment: center; }
+                }
+                if !root.running: Copy { text: "Total focus"; color: Theme.muted; font-size: Theme.caption-size; }
+                if !root.running: Copy { text: root.history-focus; color: FocusPalette.tint(0); font-size: 24px; font-weight: 700; overflow: elide; }
                 Copy { text: "Breaks · " + root.history-breaks; color: Theme.muted; font-size: Theme.caption-size; overflow: elide; }
                 Rectangle { height: 1px; background: Theme.border; }
             }
@@ -522,10 +577,12 @@ export component FocusSession inherits VerticalLayout {
                 height: max(0px, parent.height - self.y - Theme.card-inset);
                 horizontal-scrollbar-policy: always-off;
                 for record in root.history-rows: Rectangle {
-                    height: 76px;
-                    Rectangle { x: 0px; y: 3px; height: parent.height - 10px; width: 3px; border-radius: 1px; background: FocusPalette.tint(record.phase); }
+                    height: 84px;
+                    Rectangle { x: 0px; y: parent.height - 4px; width: parent.width; height: 1px; background: Theme.border; }
+                    Rectangle { x: 0px; y: 3px; height: parent.height - 17px; width: 2px; border-radius: 1px; background: FocusPalette.tint(record.phase); }
                     VerticalLayout {
-                        x: 9px;
+                        x: 10px;
+                        y: 1px;
                         width: parent.width - self.x - 3px;
                         height: self.preferred-height;
                         spacing: 1px;

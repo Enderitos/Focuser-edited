@@ -34,7 +34,7 @@ use windows::Win32::{
 #[path = "slint_acrylic.rs"]
 mod acrylic;
 #[path = "slint_appearance.rs"]
-pub(super) mod appearance;
+mod appearance;
 #[path = "slint_first_frame.rs"]
 mod first_frame;
 #[path = "slint_navigation.rs"]

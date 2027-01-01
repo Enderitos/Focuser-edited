@@ -1787,6 +1787,22 @@ mod tests {
             save("dashboard.ppm", loaded);
             save("dashboard-statistics.ppm", scrolled);
         }
+        view.invoke_dashboard_preset_selected(1);
+        assert_eq!(
+            view.get_dashboard_focus_dials()
+                .row_data(0)
+                .unwrap()
+                .seconds,
+            3000
+        );
+        tick(450);
+        view.window().request_redraw();
+        draw(&surface, width, height);
+        assert_eq!(
+            take_dashboard_requests(),
+            0,
+            "preset ring motion stays in the UI"
+        );
         assert_eq!(overview.row_data(0).unwrap().value, "4");
         assert_eq!(totals.row_data(0).unwrap().value, "11");
         assert_eq!(

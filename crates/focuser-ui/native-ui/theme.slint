@@ -174,13 +174,15 @@ export component AnimatedFill inherits Rectangle {
     in property <duration> duration: 450ms;
     in property <duration> stagger;
     in property <int> replay;
+    in property <bool> immediate;
     private property <float> target;
     private property <float> amount: root.target;
     private property <bool> revealed;
-    out property <float> displayed: Theme.motion ? root.amount : root.fraction;
+    private property <bool> animate-fill: Theme.motion && !root.immediate;
+    out property <float> displayed: root.animate-fill ? root.amount : root.fraction;
     animate amount {
-        duration: Theme.motion && root.revealed ? root.duration : 0ms;
-        delay: Theme.motion && root.revealed ? root.stagger : 0ms;
+        duration: root.animate-fill && root.revealed ? root.duration : 0ms;
+        delay: root.animate-fill && root.revealed ? root.stagger : 0ms;
         easing: ease-out;
     }
     function reveal() {
@@ -192,7 +194,19 @@ export component AnimatedFill inherits Rectangle {
     }
     init => { self.reveal(); }
     changed replay => { self.reveal(); }
-    changed fraction => { root.target = root.fraction; }
+    changed fraction => {
+        root.target = root.fraction;
+        if root.immediate { let settled = root.amount; }
+    }
+    changed immediate => {
+        if root.immediate {
+            // Sample a zero-duration target so an interrupted tween cannot resume.
+            root.target = root.fraction + 1;
+            let cancelled = root.amount;
+            root.target = root.fraction;
+            let settled = root.amount;
+        }
+    }
 }
 
 // Keep the page viewport fixed while moving the existing page subtree.
@@ -971,6 +985,7 @@ export component ActionButton inherits Rectangle {
     in property <image> icon;
     in property <color> icon-color: enabled ? (primary ? Theme.accent-foreground : Theme.ink) : Theme.disabled-ink;
     in property <color> foreground: enabled ? (primary ? Theme.accent-foreground : Theme.ink) : Theme.disabled-ink;
+    in property <length> label-size: Theme.body-size;
     in property <int> label-weight: Theme.control-weight;
     in property <bool> selected;
     in property <bool> enabled: true;
@@ -1032,7 +1047,7 @@ export component ActionButton inherits Rectangle {
         if root.label != "": Copy {
             text: root.label;
             font-weight: root.label-weight;
-            font-size: Theme.body-size * (1 - 2 * root.press-inset);
+            font-size: root.label-size * (1 - 2 * root.press-inset);
             color: root.foreground;
             overflow: elide;
             vertical-alignment: center;

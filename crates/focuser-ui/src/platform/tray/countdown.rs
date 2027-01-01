@@ -15,7 +15,7 @@ pub(super) enum Tone {
     Purple,
     Orange,
     Red,
-    Focus([u8; 3]),
+    Focus,
     ShortBreak,
     LongBreak,
 }
@@ -79,17 +79,16 @@ impl Countdown {
         focus: Option<&PomodoroSession>,
         grants: &[SiteGrant],
         now: DateTime<Utc>,
-        accent: [u8; 3],
     ) -> Option<Self> {
         focus
-            .map(|session| Self::focus(session, now, accent))
+            .map(|session| Self::focus(session, now))
             .or_else(|| Self::new(grants, now.timestamp_millis()))
     }
 
-    fn focus(session: &PomodoroSession, now: DateTime<Utc>, accent: [u8; 3]) -> Self {
+    fn focus(session: &PomodoroSession, now: DateTime<Utc>) -> Self {
         let seconds = session.remaining_secs(now);
         let (phase, tone) = match session.current_phase {
-            PomodoroPhase::Work => ("Focus", Tone::Focus(accent)),
+            PomodoroPhase::Work => ("Focus", Tone::Focus),
             PomodoroPhase::ShortBreak => ("Short break", Tone::ShortBreak),
             PomodoroPhase::LongBreak => ("Long break", Tone::LongBreak),
         };
@@ -251,10 +250,9 @@ mod tests {
         let grants = [grant("example.com", 520_000)];
         let mut session = PomodoroSession::new(new_id(), PomodoroConfig::CLASSIC, false);
         session.phase_started_at = now;
-        let accent = [88, 140, 211];
 
         for (phase, tone, tooltip) in [
-            (PomodoroPhase::Work, Tone::Focus(accent), "Focus · 24:59"),
+            (PomodoroPhase::Work, Tone::Focus, "Focus · 24:59"),
             (
                 PomodoroPhase::ShortBreak,
                 Tone::ShortBreak,
@@ -271,7 +269,6 @@ mod tests {
                 Some(&session),
                 &grants,
                 now + chrono::Duration::milliseconds(1250),
-                accent,
             )
             .unwrap();
             assert_eq!(view.digits.tone, tone);
@@ -279,11 +276,10 @@ mod tests {
             assert_eq!(view.wake_in_ms, 750);
         }
         session.paused_remaining_secs = Some(42);
-        let view = Countdown::select(Some(&session), &grants, now, accent).unwrap();
+        let view = Countdown::select(Some(&session), &grants, now).unwrap();
         assert_eq!(view.tooltip, "Long break · 00:42 (paused)");
         assert_eq!(view.wake_in_ms, 0);
-        let view =
-            Countdown::select(None, &grants, now + chrono::Duration::minutes(2), accent).unwrap();
+        let view = Countdown::select(None, &grants, now + chrono::Duration::minutes(2)).unwrap();
         assert_eq!(
             view.digits,
             Digits {
@@ -291,9 +287,7 @@ mod tests {
                 tone: Tone::Purple
             }
         );
-        assert!(
-            Countdown::select(None, &grants, now + chrono::Duration::minutes(8), accent).is_none()
-        );
+        assert!(Countdown::select(None, &grants, now + chrono::Duration::minutes(8)).is_none());
     }
 
     #[test]

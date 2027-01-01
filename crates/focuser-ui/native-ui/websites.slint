@@ -334,15 +334,20 @@ export component DashboardLayoutTestWindow inherits Window {
 export component FocusRingTestWindow inherits Window {
     in-out property <FocusDialValue> value: { text: "25", scale: "60", seconds: 1500, minimum: 5, maximum: 3600 };
     callback committed(string, int);
+    in property <bool> show-ring: true;
+    out property <float> displayed: root.ring-progress;
+    private property <float> ring-progress;
     default-font-family: "Inter Variable";
     background: Theme.canvas;
-    ring := FocusRing {
+    if root.show-ring: FocusRing {
+        init => { root.ring-progress = self.displayed; }
+        changed displayed => { root.ring-progress = self.displayed; }
         x: 0px;
         y: 0px;
         width: root.width;
         height: self.preferred-height;
         label: "Focus";
-        tint: Theme.accent-text;
+        phase: 0;
         value: root.value;
         committed(value, seconds) => { root.committed(value, seconds); }
     }
@@ -360,12 +365,17 @@ export component FocusSessionTestWindow inherits Window {
     in property <[FocusHistoryRow]> rows;
     in-out property <int> phase;
     in-out property <bool> running;
+    in property <bool> light-backdrop;
+    out property <length> header-alignment: session.header-alignment;
     out property <length> controls-height: session.setup-height;
     out property <length> history-height: session.history-height;
     out property <length> records-y: session.history-records-y;
     out property <length> records-height: session.history-records-height;
     default-font-family: "Inter Variable";
-    background: Theme.canvas;
+    background: root.light-backdrop ? #eff2f7 : Theme.canvas;
+    if root.light-backdrop: Rectangle {
+        background: @linear-gradient(135deg, #182032a8 0%, #10141b8c 55%, #0d121896 100%);
+    }
     session := FocusSession {
         x: 16px;
         y: 16px;

@@ -297,7 +297,7 @@ export component DashboardPage inherits VerticalLayout {
             height: self.preferred-height;
             padding-bottom: Theme.control-gap;
             alignment: start;
-            spacing: Theme.section-gap;
+            spacing: Theme.card-gap + Theme.control-gap;
             if root.dashboard-overview-error != "": Copy {
                 text: root.dashboard-overview-error;
                 color: Theme.error;

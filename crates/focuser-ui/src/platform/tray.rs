@@ -191,8 +191,6 @@ pub fn run(elevated: bool) -> anyhow::Result<()> {
             ..Default::default()
         };
         let mut countdown = TrayCountdown::new(icon_handle);
-        #[cfg(feature = "native-slint")]
-        super::slint_websites::appearance::listen(window, notify_overrides_changed);
         countdown.read(&mut icon, &state, true);
         RECEIVER.store(window.0 as isize, Ordering::Relaxed);
         if !Shell_NotifyIconW(NIM_ADD, &icon).as_bool() {
@@ -813,7 +811,6 @@ fn balloon(icon: &NOTIFYICONDATAW, title: &str, body: &str) {
 
 struct TrayCountdown {
     branded: HICON,
-    accent: [u8; 3],
     rendered: Option<(countdown::Digits, digits::IconSize, TrayIcon)>,
 }
 
@@ -821,7 +818,6 @@ impl TrayCountdown {
     fn new(branded: HICON) -> Self {
         Self {
             branded,
-            accent: [96, 165, 250],
             rendered: None,
         }
     }
@@ -841,19 +837,10 @@ impl TrayCountdown {
                     None
                 });
             let grants = (refresh_grants || focus.is_none()).then(|| read_grants(&engine));
-            #[cfg(feature = "native-slint")]
-            if refresh_grants
-                && focus
-                    .as_ref()
-                    .is_some_and(|session| session.current_phase.is_work())
-            {
-                self.accent = super::slint_websites::appearance::accent_rgb();
-            }
             let view = countdown::Countdown::select(
                 focus.as_ref(),
                 grants.as_deref().unwrap_or_default(),
                 focuser_common::blocking_time::utc_now(),
-                self.accent,
             );
             if let Some(grants) = grants {
                 *DISPLAYED_GRANTS.lock().unwrap() = grants;
