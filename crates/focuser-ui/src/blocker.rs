@@ -466,9 +466,7 @@ fn blocked_applications_with_usage<'a>(
             .iter()
             .any(|status| !status.exhausted && !status.allowance.strict_mode);
     if budgets.iter().any(|(_, exhausted)| !exhausted)
-        && (!focuser_common::session::app_usage_measurable()
-            || matches!(eng.db().get_active_pomodoro_session(),
-                Ok(Some(session)) if session.current_phase.is_work() && !session.is_paused()))
+        && (!focuser_common::session::app_usage_measurable() || !eng.db().focus_allows_exemptions())
     {
         budgets.retain(|(_, exhausted)| *exhausted);
     }
@@ -1050,6 +1048,31 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn daily_app_allowance_respects_work_and_pause_in_the_process_scan() {
+        use focuser_common::allowance::{Allowance, AllowanceMatch};
+        use focuser_common::pomodoro::{PomodoroConfig, PomodoroSession};
+        use focuser_common::types::AppRule;
+
+        let engine = engine_with_app_rules(vec![AppRule::executable("game.exe")]);
+        let db = engine.db();
+        let app = Allowance::new(AllowanceMatch::AppExecutable("game.exe".into()), 60, false);
+        db.create_allowance(&app).unwrap();
+        let processes = [proc(10, "game.exe")];
+        let blocked = || !blocked_applications(&engine, || &processes).is_empty();
+        let measurable = focuser_common::session::app_usage_measurable();
+        assert_eq!(blocked(), !measurable);
+        let mut session =
+            PomodoroSession::new(engine.block_lists()[0].id, PomodoroConfig::CLASSIC, true);
+        db.create_pomodoro_session(&session).unwrap();
+        assert!(blocked());
+        session.paused_remaining_secs = Some(10);
+        db.update_pomodoro_session(&session).unwrap();
+        assert_eq!(blocked(), !measurable);
+        db.increment_allowance_usage(app.id, 60).unwrap();
+        assert!(blocked());
     }
 
     #[test]

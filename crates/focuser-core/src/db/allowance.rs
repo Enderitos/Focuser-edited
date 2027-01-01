@@ -41,6 +41,18 @@ pub(super) struct AppAllowanceSnapshot {
 }
 
 impl Database {
+    /// Only a successful session read can authorize daily or shared exceptions.
+    pub fn focus_allows_exemptions(&self) -> bool {
+        match self.get_active_pomodoro_session() {
+            Ok(None) => true,
+            Ok(Some(session)) => session.is_paused() || !session.current_phase.is_work(),
+            Err(error) => {
+                self.warn_allowance_data(&error);
+                false
+            }
+        }
+    }
+
     pub fn create_allowance(&self, a: &Allowance) -> Result<()> {
         let mut conn = self.conn_lock()?;
         let tx = conn
@@ -547,7 +559,7 @@ impl Database {
         if let Ok(mut last) = self.last_allowance_warning.lock()
             && last.is_none_or(|at| at.elapsed().as_secs() >= 60)
         {
-            tracing::warn!(%error, "Invalid daily allowance data");
+            tracing::warn!(%error, "Could not read allowance policy or eligibility");
             *last = Some(std::time::Instant::now());
         }
     }

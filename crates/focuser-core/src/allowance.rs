@@ -373,7 +373,7 @@ impl AllowanceTracker {
     /// They also stop at a scheduled list's hours, which are a hard block.
     pub fn active_allowance_domains(&self, engine: &BlockEngine) -> Vec<String> {
         let db = engine.db();
-        if is_pomodoro_work_phase(db) {
+        if !db.focus_allows_exemptions() {
             return Vec::new();
         }
         let Ok(budgets) = db.domain_budgets(local_now().date_naive()) else {
@@ -400,7 +400,7 @@ impl AllowanceTracker {
     /// Suspended the same way as domains (see note above).
     pub fn active_allowance_apps(&self, engine: &BlockEngine) -> Vec<String> {
         let db = engine.db();
-        if is_pomodoro_work_phase(db) {
+        if !db.focus_allows_exemptions() {
             return Vec::new();
         }
         let day = local_now().date_naive();
@@ -525,16 +525,6 @@ pub fn seconds_in_current_day<T: TimeZone>(now: &DateTime<T>, seconds: u32) -> u
         }
     }
     low
-}
-
-/// True iff an active Pomodoro session is currently in an *unpaused*
-/// Work phase. Pausing suspends the focus contract → allowance
-/// exceptions re-apply. Resuming reinstates the suspension.
-pub(crate) fn is_pomodoro_work_phase(db: &Database) -> bool {
-    matches!(
-        db.get_active_pomodoro_session(),
-        Ok(Some(s)) if s.current_phase.is_work() && !s.is_paused()
-    )
 }
 
 /// Build a map of {allowance_id → used_today_secs} for debug/UI.
@@ -873,9 +863,15 @@ mod tests {
 
     /// A list blocking reddit and steam, with an allowance for each.
     fn engine_with_hours(schedule: Option<focuser_common::types::Schedule>) -> BlockEngine {
+        engine_with_budgets(mk_db(), schedule)
+    }
+
+    fn engine_with_budgets(
+        db: Database,
+        schedule: Option<focuser_common::types::Schedule>,
+    ) -> BlockEngine {
         use focuser_common::types::{AppRule, BlockList, WebsiteRule};
 
-        let db = mk_db();
         for target in [
             AllowanceMatch::Domain("reddit.com".into()),
             AllowanceMatch::AppExecutable("steam.exe".into()),
@@ -901,6 +897,84 @@ mod tests {
                 chrono::NaiveTime::from_hms_opt(23, 59, 59).unwrap(),
             )],
             enabled: true,
+        }
+    }
+
+    #[test]
+    fn focus_read_failure_suspends_daily_and_shared_allowances_until_recovery() {
+        use focuser_common::allowance::SharedAllowanceConfig;
+        use focuser_common::pomodoro::{PomodoroConfig, PomodoroPhase, PomodoroSession};
+        use focuser_common::types::{AppRule, BlockList, WebsiteRule};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("focus.db");
+        let mut engine = engine_with_budgets(Database::open(&path).unwrap(), None);
+        let other = rusqlite::Connection::open(&path).unwrap();
+        let mut shared = BlockList::new("Shared");
+        shared.websites.push(WebsiteRule::domain("shared.test"));
+        shared.applications.push(AppRule::executable("shared.exe"));
+        shared.shared_allowance = Some(SharedAllowanceConfig { minutes: 5 });
+        engine.db().create_block_list(&shared).unwrap();
+        engine.refresh().unwrap();
+        let db = engine.db();
+        let tracker = AllowanceTracker::new();
+        let check = |eligible: bool| {
+            let now = local_now();
+            let rules = engine
+                .browser_rule_inputs_at(now, true)
+                .unwrap()
+                .browser_rules()
+                .unwrap();
+            assert_eq!(
+                rules.allowance_domains.contains(&"reddit.com".to_string()),
+                eligible
+            );
+            assert!(
+                rules
+                    .scopes
+                    .iter()
+                    .any(|scope| scope.shared_permits == Some(eligible))
+            );
+            // The hosts/HTTP fallback and native application projection use
+            // separate entry points from the normal browser poll.
+            assert_eq!(
+                !tracker.active_allowance_domains(&engine).is_empty(),
+                eligible
+            );
+            assert_eq!(!tracker.active_allowance_apps(&engine).is_empty(), eligible);
+            assert_eq!(engine.check_domain("shared.test").is_none(), eligible);
+            assert_eq!(
+                engine.check_app("shared.exe", None, None).is_none(),
+                eligible && focuser_common::session::app_usage_measurable()
+            );
+        };
+        check(true);
+        let mut session =
+            PomodoroSession::new(engine.block_lists()[0].id, PomodoroConfig::CLASSIC, true);
+        db.create_pomodoro_session(&session).unwrap();
+        check(false);
+        session.paused_remaining_secs = Some(10);
+        db.update_pomodoro_session(&session).unwrap();
+        check(true);
+        session.paused_remaining_secs = None;
+        db.update_pomodoro_session(&session).unwrap();
+        check(false);
+
+        // External corruption invalidates the warm cache but leaves budgets readable.
+        other
+            .execute("UPDATE pomodoro_sessions SET current_phase = 'invalid'", [])
+            .unwrap();
+        assert!(db.get_active_pomodoro_session().is_err());
+        check(false);
+        other
+            .execute("UPDATE pomodoro_sessions SET current_phase = 'work'", [])
+            .unwrap();
+        assert!(db.get_active_pomodoro_session().unwrap().is_some());
+        check(false);
+        for phase in [PomodoroPhase::ShortBreak, PomodoroPhase::LongBreak] {
+            session.current_phase = phase;
+            db.update_pomodoro_session(&session).unwrap();
+            check(true);
         }
     }
 

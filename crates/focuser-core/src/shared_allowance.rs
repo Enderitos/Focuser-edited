@@ -346,7 +346,7 @@ impl Database {
         now: &DateTime<T>,
         period: BudgetPeriod,
     ) -> bool {
-        !crate::allowance::is_pomodoro_work_phase(self)
+        self.focus_allows_exemptions()
             && self
                 .shared_status_during(list, now, Some(period))
                 .ok()

@@ -290,9 +290,8 @@ impl BlockEngine {
     ) -> Result<ExtensionRuleInputs> {
         let mut inputs = self.rule_inputs_with_overrides_at(now)?;
         inputs.daily = self.db.domain_budgets(now.date_naive())?;
-        inputs.exemptions_enabled = !inputs.daily.is_empty()
-            && connected
-            && !crate::allowance::is_pomodoro_work_phase(&self.db);
+        inputs.exemptions_enabled =
+            !inputs.daily.is_empty() && connected && self.db.focus_allows_exemptions();
         Ok(inputs)
     }
 }
