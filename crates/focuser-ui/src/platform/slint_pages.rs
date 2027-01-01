@@ -13,6 +13,23 @@ mod protection;
 mod schedule;
 #[path = "slint_pages/settings.rs"]
 mod settings;
+fn format_usage_duration(seconds: u64) -> String {
+    let parts = [
+        (seconds / 3600, "h"),
+        (seconds / 60 % 60, "m"),
+        (seconds % 60, "s"),
+    ];
+    if seconds == 0 {
+        return "0s".into();
+    }
+    parts
+        .into_iter()
+        .filter(|(value, _)| *value != 0)
+        .map(|(value, unit)| format!("{value}{unit}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 use super::{ListRow, RuleRow, Theme, WebsitesWindow, navigation};
 use crate::platform::{
     slint_backend::{Backend, ListRules, ListSnapshot, ListSummary, Request, execute},
@@ -1678,7 +1695,7 @@ mod tests {
         {
             let engine = state.engine.lock().unwrap();
             let db = engine.db();
-            db.record_usage_on("example.com", &today.to_string(), 4, 40)
+            db.record_usage_on("example.com", &today.to_string(), 4, 90)
                 .unwrap();
             db.record_usage_on("editor.exe", &(today - Days::new(5)).to_string(), 7, 100)
                 .unwrap();
@@ -1740,7 +1757,7 @@ mod tests {
         assert_eq!(totals.row_data(0).unwrap().value, "11");
         assert_eq!(
             view.get_activity_summary(),
-            "11 blocked attempts · 2m tracked activity"
+            "11 blocked attempts · 3m 10s tracked activity"
         );
         view.invoke_dashboard_frame_presented();
         view.invoke_window_activated();
@@ -1768,10 +1785,40 @@ mod tests {
             "example.com  4"
         );
 
+        let capture_metric = |name, ms| {
+            if let Some(directory) = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW") {
+                tick(ms);
+                view.window().request_redraw();
+                super::super::slint_visual_tests::save_frame(
+                    &PathBuf::from(directory),
+                    name,
+                    width,
+                    height,
+                    draw(&surface, width, height),
+                );
+            }
+        };
+        capture_metric("statistics-individual-blocked-attempts.ppm", 1400);
+        view.set_dashboard_metric(1);
+        view.invoke_dashboard_chart_changed();
+        assert_eq!(
+            view.get_dashboard_lines().row_data(0).unwrap().label,
+            "example.com  1m 30s"
+        );
+        assert!(
+            view.get_dashboard_chart_summary()
+                .contains("1m 30s recorded")
+        );
+        assert_eq!(totals.row_data(1).unwrap().value, "3m 10s");
+        capture_metric("statistics-individual-time-recorded.ppm", 2700);
+
+        assert_eq!(ranked.row_data(0).unwrap().recorded, "1m 40s");
         view.set_dashboard_range(0);
         view.invoke_dashboard_range_changed();
         assert_eq!(view.get_dashboard_days().row_count(), 1);
         assert!(view.get_dashboard_ranked() == ranked);
+        assert_eq!(ranked.row_data(0).unwrap().recorded, "1m 40s");
+        assert_eq!(ranked.row_data(0).unwrap().attempts, "7");
         assert_eq!(view.get_statistics_totals().row_data(0).unwrap().value, "4");
 
         assert_eq!(take_dashboard_requests(), 1);
@@ -1800,6 +1847,45 @@ mod tests {
         assert_eq!(view.get_dashboard_ranked().row_count(), 0);
         assert_eq!(view.get_statistics_totals().row_data(0).unwrap().value, "0");
         assert_eq!(view.get_overview_stats().row_data(0).unwrap().value, "0");
+    }
+
+    #[test]
+    fn all_time_count_time_can_be_enabled_in_native_allowances() {
+        use super::super::slint_visual_tests::{draw, save_frame, setup};
+        use slint::PhysicalSize;
+
+        let (surface, tick) = setup();
+        let db = Database::open_in_memory().unwrap();
+        let mut list = BlockList::new("All Time focus");
+        list.websites
+            .push(focuser_common::types::WebsiteRule::domain("example.com"));
+        db.create_block_list(&list).unwrap();
+        let state = Arc::new(AppState::new_headless(BlockEngine::new(db).unwrap()));
+        let view = WebsitesWindow::new().unwrap();
+        bind(&view, Backend::local(state)).unwrap();
+        view.global::<Theme>().set_reduced_motion(true);
+        view.invoke_navigate_page(navigation::ALLOWANCES);
+        view.invoke_set_shared_allowance(list.id.to_string().into(), 30);
+        let shared = view.get_shared_allowance_rows().row_data(0).unwrap();
+        assert_eq!(shared.minutes, 30);
+        assert!(!shared.has_hours);
+        assert_eq!(shared.status, "30m left");
+
+        if let Some(directory) = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW") {
+            view.show().unwrap();
+            for (width, height, time) in [(1200, 850, 0), (760, 740, 300)] {
+                surface.set_size(PhysicalSize::new(width as u32, height as u32));
+                tick(time);
+                view.window().request_redraw();
+                save_frame(
+                    &PathBuf::from(&directory),
+                    &format!("allowance-card-all-time-{width}.ppm"),
+                    width,
+                    height,
+                    draw(&surface, width, height),
+                );
+            }
+        }
     }
 
     #[test]

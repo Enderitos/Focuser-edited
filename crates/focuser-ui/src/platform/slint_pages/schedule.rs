@@ -462,11 +462,9 @@ impl Page {
         };
         let always = self.schedule.always;
         let total = self.schedule.week.total();
-        if (list.scheduled_protection.is_some() || list.shared_allowance.is_some())
-            && (always || total == 0 || total == DAY * 7)
-        {
+        if list.scheduled_protection.is_some() && (always || total == 0 || total == DAY * 7) {
             view.set_schedule_notice(format!(
-                "{} locks during its schedule or has a shared allowance. Both need a gap in the week. Leave a gap, or turn those off first.",
+                "{} locks during its schedule. Leave a gap in the week or turn off scheduled protection first.",
                 list.name
             ).into());
             view.set_schedule_dialog(1);

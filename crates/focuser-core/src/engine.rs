@@ -116,7 +116,10 @@ impl BlockEngine {
     ) -> Option<&str> {
         let mut now = None;
         for list in self.cached_lists.iter() {
-            if (!daily_allowance || has_hours(list) || list.effective_protection().is_some())
+            if (!daily_allowance
+                || has_hours(list)
+                || list.shared_allowance.is_some()
+                || list.effective_protection().is_some())
                 && list.should_block_app(process_name, exe_path, window_title)
                 && !(focuser_common::session::app_usage_measurable()
                     && self.db.shared_permits_at(
@@ -146,10 +149,23 @@ impl BlockEngine {
     }
 
     pub fn shared_covers_app(&self, exe: &str) -> bool {
-        self.cached_lists.iter().any(|l| {
-            crate::shared_allowance::occurrence(l, focuser_common::blocking_time::local_now())
+        self.shared_covers_process(exe, None, None)
+    }
+
+    pub fn shared_covers_process(
+        &self,
+        exe: &str,
+        path: Option<&str>,
+        title: Option<&str>,
+    ) -> bool {
+        self.cached_lists.iter().any(|list| {
+            list.shared_allowance.is_some()
+                && list.should_block_app(exe, path, title)
+                && crate::shared_allowance::occurrence(
+                    list,
+                    focuser_common::blocking_time::local_now(),
+                )
                 .is_some()
-                && crate::shared_allowance::covers(l, None, None, Some(exe))
         })
     }
 
@@ -388,7 +404,8 @@ impl ExtensionRuleInputs {
         // its domain-wide allowance open a scheduled domain rule.
         for domain in extra_allowed_domains {
             if !self.active_lists().any(|(list, _)| {
-                has_hours(list) && crate::shared_allowance::covers(list, Some(domain), None, None)
+                (has_hours(list) || list.shared_allowance.is_some())
+                    && crate::shared_allowance::covers(list, Some(domain), None, None)
             }) {
                 rules.allowed_domains.extend(hosts_entries(domain));
             }

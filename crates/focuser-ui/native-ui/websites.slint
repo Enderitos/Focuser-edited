@@ -482,6 +482,7 @@ export component WebsitesWindow inherits Window {
     }
     in-out property <int> dashboard-range: 1;
     in-out property <int> dashboard-chart: 0;
+    in-out property <int> dashboard-metric: 0;
     in-out property <int> dashboard-focus-preset: 0;
     in-out property <bool> dashboard-focus-custom: false;
     in-out property <bool> dashboard-lock-session: false;
@@ -561,6 +562,7 @@ export component WebsitesWindow inherits Window {
     changed dashboard-visible => { root.dashboard-visibility-changed(); }
     changed dashboard-range => { root.dashboard-range-changed(); }
     changed dashboard-chart => { root.dashboard-chart-changed(); }
+    changed dashboard-metric => { root.dashboard-chart-changed(); }
     Timer {
         interval: 5s;
         running: root.dashboard-visible && root.dashboard-ready;
@@ -978,6 +980,7 @@ export component WebsitesWindow inherits Window {
                 x: (parent.width - self.width) / 2;
                 dashboard-range <=> root.dashboard-range;
                 dashboard-chart <=> root.dashboard-chart;
+                dashboard-metric <=> root.dashboard-metric;
                 dashboard-focus-list: root.selected;
                 dashboard-focus-preset <=> root.dashboard-focus-preset;
                 dashboard-focus-custom <=> root.dashboard-focus-custom;

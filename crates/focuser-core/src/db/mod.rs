@@ -1,3 +1,4 @@
+mod activity;
 mod allowance;
 mod allowance_conflicts;
 pub use allowance::AllowanceProtection;
@@ -591,7 +592,7 @@ impl Database {
         sql.push_str(if range.is_some() {
             " SELECT name, seconds, attempts, date FROM daily ORDER BY attempts DESC, name, date"
         } else {
-            " SELECT name, sum(seconds), sum(attempts), '' FROM daily GROUP BY name
+            " SELECT name, sum(seconds), sum(attempts), '' FROM daily GROUP BY name HAVING sum(attempts)>0
               ORDER BY sum(attempts) DESC, sum(seconds) DESC, name LIMIT 10"
         });
         let mut stmt = conn
@@ -724,6 +725,8 @@ impl Database {
                 rusqlite::params![cutoff],
             )
             .map_err(|e| FocuserError::Database(e.to_string()))?;
+        conn.execute("DELETE FROM statistics_activity WHERE date < ?1", [&cutoff])
+            .map_err(|e| FocuserError::Database(e.to_string()))?;
         // Also cleanup blocked events (timestamped, not date-based)
         let cutoff_ts =
             (chrono::Utc::now() - chrono::Duration::days(keep_days as i64)).to_rfc3339();
@@ -747,15 +750,16 @@ impl Database {
 
     /// Clear all statistics and blocked events.
     pub fn clear_all_statistics(&self) -> Result<()> {
-        let conn = self
-            .conn
-            .lock()
+        let mut conn = self.conn_lock()?;
+        let tx = conn
+            .transaction()
             .map_err(|e| FocuserError::Database(e.to_string()))?;
-        conn.execute("DELETE FROM statistics", [])
-            .map_err(|e| FocuserError::Database(e.to_string()))?;
-        conn.execute("DELETE FROM blocked_events", [])
-            .map_err(|e| FocuserError::Database(e.to_string()))?;
-        Ok(())
+        tx.execute_batch(
+            "DELETE FROM statistics; DELETE FROM statistics_activity; DELETE FROM blocked_events;",
+        )
+        .map_err(|e| FocuserError::Database(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| FocuserError::Database(e.to_string()))
     }
 
     /// Delete EVERYTHING: block lists, rules, schedules, exceptions,
@@ -769,6 +773,7 @@ impl Database {
         allowance::ensure_no_active_protection(&tx)?;
         tx.execute_batch(
             "DELETE FROM statistics;
+             DELETE FROM statistics_activity;
              DELETE FROM blocked_events;
              DELETE FROM active_blocks;
              DELETE FROM block_lists;
@@ -1270,6 +1275,37 @@ mod tests {
 
         let total = db.get_total_blocked_today().unwrap();
         assert_eq!(total, 3);
+    }
+
+    #[test]
+    fn all_time_ranking_includes_usage_outside_statistics_range() {
+        let db = Database::open_in_memory().unwrap();
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+        for (target, date, attempts, seconds) in [
+            ("example.com", today, 4, 35),
+            ("example.com", today.pred_opt().unwrap(), 1, 60),
+            ("editor.exe", today, 3, 90000),
+            ("usage-only.test", today, 0, 3600),
+        ] {
+            db.record_usage_on(target, &date.to_string(), attempts, seconds)
+                .unwrap();
+        }
+        let (_, all_time) = db.dashboard_history_if_changed(None, None).unwrap();
+        let all_time = all_time.unwrap();
+        assert_eq!(all_time.len(), 2);
+        assert_eq!(
+            (
+                all_time[0].domain_or_app.as_str(),
+                all_time[0].blocked_attempts,
+                all_time[0].duration_seconds
+            ),
+            ("example.com", 5, 95)
+        );
+        assert_eq!(all_time[1].duration_seconds, 90000);
+        let (_, today_only) = db
+            .dashboard_history_if_changed(Some((today, today)), None)
+            .unwrap();
+        assert_eq!(today_only.unwrap()[0].duration_seconds, 35);
     }
 
     #[test]

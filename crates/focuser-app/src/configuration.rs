@@ -177,7 +177,7 @@ fn validate(document: &mut Document) -> CommandOutcome<()> {
                     .ok_or_else(|| invalid("invalid website exception"))?;
             }
         }
-        if list.scheduled_protection.is_some() || list.shared_allowance.is_some() {
+        if list.scheduled_protection.is_some() {
             ensure_schedule_ends(list)?;
         }
         if let Some(config) = &list.shared_allowance {

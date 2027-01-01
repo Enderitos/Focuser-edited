@@ -286,6 +286,15 @@ pub fn run_all(conn: &Connection) -> Result<()> {
             "v11: daily allowance protection",
             Step::Code(add_allowance_protection),
         ),
+        (
+            "v12: recorded activity intervals",
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS statistics_activity (
+                date TEXT PRIMARY KEY,
+                intervals TEXT NOT NULL
+            );",
+            ),
+        ),
     ];
 
     for (i, (name, step)) in migrations.iter().enumerate() {
@@ -326,7 +335,7 @@ mod tests {
         db.create_allowance(&allowance).unwrap();
         db.increment_allowance_usage(allowance.id, 55).unwrap();
         let conn = db.conn_lock().unwrap();
-        conn.execute_batch("ALTER TABLE allowances DROP COLUMN protection; DELETE FROM schema_version WHERE version = 11;")
+        conn.execute_batch("ALTER TABLE allowances DROP COLUMN protection; DELETE FROM schema_version WHERE version >= 11;")
             .unwrap();
         run_all(&conn).unwrap();
         drop(conn);

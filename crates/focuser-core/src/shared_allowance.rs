@@ -1,6 +1,6 @@
-//! List-scoped scheduled budgets. Runtime activity is stored separately from
+//! List-scoped daily and scheduled budgets. Runtime activity is stored separately from
 //! exported configuration, as a union of intervals to avoid double charging.
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Utc};
 use focuser_common::allowance::{
     AllowanceMatch, AllowanceStatus, AllowanceTick, SharedAllowanceStatus,
 };
@@ -14,10 +14,34 @@ pub fn occurrence<T: TimeZone>(
     list: &BlockList,
     now: DateTime<T>,
 ) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+    budget_period(list, now).map(|(start, end, _)| (start, end))
+}
+
+fn budget_period<T: TimeZone>(
+    list: &BlockList,
+    now: DateTime<T>,
+) -> Option<(DateTime<Utc>, DateTime<Utc>, bool)> {
     if !list.enabled || list.shared_allowance.as_ref()?.validate().is_err() {
         return None;
     }
-    list.occurrence_at(now)
+    if let Some(schedule) = list.schedule.as_ref().filter(|s| !s.time_slots.is_empty()) {
+        let (start, end) = schedule.active_period_at(now.clone())?;
+        if end != DateTime::<Utc>::MAX_UTC {
+            return Some((start, end, false));
+        }
+    }
+    let day = now.date_naive();
+    let timezone = now.timezone();
+    Some((
+        crate::allowance::local_day_start(&timezone, day)?,
+        crate::allowance::local_day_start(&timezone, day.succ_opt()?)?,
+        true,
+    ))
+}
+
+fn day_key(day: NaiveDate) -> i64 {
+    // Keep civil-date keys disjoint from every representable Unix timestamp.
+    i64::MIN + i64::from(day.num_days_from_ce()) + i64::from(i32::MAX)
 }
 
 pub fn active_at<T: TimeZone>(list: &BlockList, now: DateTime<T>) -> bool {
@@ -34,6 +58,17 @@ pub fn covers(
     hostname: Option<&str>,
     url: Option<&str>,
     app: Option<&str>,
+) -> bool {
+    covers_with_process(list, hostname, url, app, None, None)
+}
+
+pub(crate) fn covers_with_process(
+    list: &BlockList,
+    hostname: Option<&str>,
+    url: Option<&str>,
+    app: Option<&str>,
+    path: Option<&str>,
+    title: Option<&str>,
 ) -> bool {
     if let Some(host) = hostname {
         if list.exceptions.iter().any(|e| {
@@ -60,7 +95,7 @@ pub fn covers(
     app.is_some_and(|exe| {
         list.applications
             .iter()
-            .any(|r| r.enabled && r.matches_process(exe, None, None))
+            .any(|r| r.enabled && r.matches_process(exe, path, title))
     })
 }
 
@@ -93,7 +128,7 @@ fn usage_anchor(conn: &Connection, id: EntityId, start: i64, end: i64, now: i64)
                 // an earlier occurrence. Reserve an unused anchor, persisted
                 // even before its first activity report arrives.
                 let last: Option<i64> = conn.query_row(
-                    "SELECT MAX(occurrence_start) FROM shared_allowance_usage WHERE block_list_id=?1",
+                    "SELECT MAX(occurrence_start) FROM shared_allowance_usage WHERE block_list_id=?1 AND occurrence_start > -100000000000000",
                     [id.to_string()], |r| r.get(0),
                 ).map_err(db_error)?;
                 now.max(previous).max(last.unwrap_or(start)) + 1
@@ -128,19 +163,44 @@ pub(crate) fn schedule_edited<T: TimeZone>(
     let before = old
         .schedule
         .as_ref()
-        .and_then(|s| s.active_period_at(now.clone()));
+        .and_then(|s| s.active_period_at(now.clone()))
+        .filter(|(_, end)| *end != DateTime::<Utc>::MAX_UTC);
     let after = new
         .schedule
         .as_ref()
-        .and_then(|s| s.active_period_at(now.clone()));
+        .and_then(|s| s.active_period_at(now.clone()))
+        .filter(|(_, end)| *end != DateTime::<Utc>::MAX_UTC);
+    let civil_key = day_key(now.date_naive());
     if let Some((start, end)) = before {
-        usage_anchor(
+        let key = usage_anchor(
             conn,
             old.id,
             start.timestamp(),
             end.timestamp(),
             now.timestamp(),
         )?;
+        if after.is_none()
+            && !new
+                .schedule
+                .as_ref()
+                .is_some_and(|s| !s.time_slots.is_empty() && !s.never_ends())
+        {
+            // Include time already charged by builds that predate the daily budget.
+            if let Some(midnight) =
+                crate::allowance::local_day_start(&now.timezone(), now.date_naive())
+            {
+                for (from, to) in shared_intervals(conn, old.id, key)? {
+                    store_shared_interval(
+                        conn,
+                        old.id,
+                        civil_key,
+                        from.max(midnight.timestamp()),
+                        to,
+                        0,
+                    )?;
+                }
+            }
+        }
     }
     if before.is_none() || after.is_none() {
         conn.execute(
@@ -149,14 +209,67 @@ pub(crate) fn schedule_edited<T: TimeZone>(
         ).map_err(|e| FocuserError::Database(e.to_string()))?;
     }
     if let Some((start, end)) = after {
-        usage_anchor(
+        let key = usage_anchor(
             conn,
             new.id,
             start.timestamp(),
             end.timestamp(),
             now.timestamp(),
         )?;
+        if before.is_none()
+            && old
+                .schedule
+                .as_ref()
+                .is_none_or(|s| s.time_slots.is_empty() || s.never_ends())
+        {
+            // Switching an All Time list to scheduled hours cannot refill it.
+            for (from, to) in shared_intervals(conn, old.id, civil_key)? {
+                store_shared_interval(conn, new.id, key, from, to, 1)?;
+            }
+        }
     }
+    Ok(())
+}
+
+fn db_error(error: rusqlite::Error) -> FocuserError {
+    FocuserError::Database(error.to_string())
+}
+
+fn shared_intervals(conn: &Connection, id: EntityId, key: i64) -> Result<Vec<(i64, i64)>> {
+    let json: Option<String> = conn.prepare_cached(
+        "SELECT intervals FROM shared_allowance_usage WHERE block_list_id=?1 AND occurrence_start=?2",
+    ).map_err(db_error)?.query_row(params![id.to_string(), key], |row| row.get(0))
+        .optional().map_err(db_error)?;
+    Ok(match json {
+        Some(json) => serde_json::from_str(&json)?,
+        None => Vec::new(),
+    })
+}
+
+fn store_shared_interval(
+    conn: &Connection,
+    id: EntityId,
+    key: i64,
+    from: i64,
+    to: i64,
+    gap: i64,
+) -> Result<()> {
+    if from >= to {
+        return Ok(());
+    }
+    let mut intervals = shared_intervals(conn, id, key)?;
+    crate::allowance::merge_usage_interval(&mut intervals, from, to, gap);
+    conn.prepare_cached(
+        "INSERT INTO shared_allowance_usage VALUES (?1,?2,?3)
+         ON CONFLICT(block_list_id,occurrence_start) DO UPDATE SET intervals=excluded.intervals",
+    )
+    .map_err(db_error)?
+    .execute(params![
+        id.to_string(),
+        key,
+        serde_json::to_string(&intervals)?
+    ])
+    .map_err(db_error)?;
     Ok(())
 }
 
@@ -172,70 +285,12 @@ impl Database {
         usage_anchor(&conn, list.id, start.timestamp(), end.timestamp(), now)
     }
 
-    fn shared_intervals(&self, id: EntityId, start: i64) -> Result<Vec<(i64, i64)>> {
-        let conn = self.conn_lock()?;
-        let json: Option<String> = conn.query_row(
-            "SELECT intervals FROM shared_allowance_usage WHERE block_list_id=?1 AND occurrence_start=?2",
-            params![id.to_string(), start], |r| r.get(0),
-        ).optional().map_err(|e| FocuserError::Database(e.to_string()))?;
-        Ok(match json {
-            Some(s) => serde_json::from_str(&s)?,
-            None => vec![],
-        })
-    }
-
     pub fn shared_used(&self, id: EntityId, start: i64) -> Result<u32> {
-        Ok(self
-            .shared_intervals(id, start)?
-            .iter()
-            .map(|(a, b)| (b - a) as u64)
-            .sum::<u64>()
-            .min(u32::MAX as u64) as u32)
-    }
-
-    fn record_shared_interval(
-        &self,
-        id: EntityId,
-        occurrence: i64,
-        from: i64,
-        to: i64,
-    ) -> Result<()> {
-        if from >= to {
-            return Ok(());
-        }
-        // One DB transaction serializes overlapping reports even across trackers.
-        let mut conn = self.conn_lock()?;
-        let tx = conn
-            .transaction()
-            .map_err(|e| FocuserError::Database(e.to_string()))?;
-        let json: Option<String> = tx.query_row(
-            "SELECT intervals FROM shared_allowance_usage WHERE block_list_id=?1 AND occurrence_start=?2",
-            params![id.to_string(), occurrence], |r| r.get(0),
-        ).optional().map_err(|e| FocuserError::Database(e.to_string()))?;
-        let mut intervals: Vec<(i64, i64)> = match json {
-            Some(s) => serde_json::from_str(&s)?,
-            None => vec![],
-        };
-        intervals.push((from, to));
-        intervals.sort_unstable();
-        // A gap of one second joins too. Reports come every few seconds and
-        // are stamped in whole seconds, so two that are back to back can land
-        // one second apart here. Left open, each such gap is a second of use
-        // that is never charged.
-        let mut merged: Vec<(i64, i64)> = Vec::new();
-        for (a, b) in intervals {
-            if let Some(last) = merged.last_mut().filter(|last| last.1 + 1 >= a) {
-                last.1 = last.1.max(b);
-            } else {
-                merged.push((a, b));
-            }
-        }
-        tx.execute("INSERT INTO shared_allowance_usage VALUES (?1,?2,?3) ON CONFLICT(block_list_id,occurrence_start) DO UPDATE SET intervals=excluded.intervals",
-            params![id.to_string(), occurrence, serde_json::to_string(&merged)?])
-            .map_err(|e| FocuserError::Database(e.to_string()))?;
-        tx.commit()
-            .map_err(|e| FocuserError::Database(e.to_string()))?;
-        Ok(())
+        let conn = self.conn_lock()?;
+        Ok(
+            crate::allowance::interval_seconds(&shared_intervals(&conn, id, start)?)
+                .min(u64::from(u32::MAX)) as u32,
+        )
     }
 
     pub fn shared_status_at<T: TimeZone>(
@@ -246,9 +301,10 @@ impl Database {
         let Some(config) = &list.shared_allowance else {
             return Ok(None);
         };
-        let period = occurrence(list, now.clone());
+        let period = budget_period(list, now.clone());
         let used = match period {
-            Some((start, end)) => self.shared_used(
+            Some((_, _, true)) => self.shared_used(list.id, day_key(now.date_naive()))?,
+            Some((start, end, false)) => self.shared_used(
                 list.id,
                 self.shared_anchor(list, start, end, now.timestamp())?,
             )?,
@@ -283,16 +339,28 @@ impl Database {
         tick: &AllowanceTick,
         now: DateTime<T>,
     ) -> Result<bool> {
+        self.ingest_shared_with_process(tick, None, None, now)
+    }
+
+    pub(crate) fn ingest_shared_with_process<T: TimeZone>(
+        &self,
+        tick: &AllowanceTick,
+        path: Option<&str>,
+        title: Option<&str>,
+        now: DateTime<T>,
+    ) -> Result<bool> {
         let lists = self.block_lists_snapshot()?;
         let mut applicable: Vec<_> = lists
             .iter()
             .filter(|l| {
                 active_at(l, now.clone())
-                    && covers(
+                    && covers_with_process(
                         l,
                         tick.hostname.as_deref(),
                         tick.url.as_deref(),
                         tick.app_exe.as_deref(),
+                        path,
+                        title,
                     )
             })
             .collect();
@@ -329,17 +397,25 @@ impl Database {
         }
         let to = now.timestamp();
         let from = to - i64::from(tick.increment_secs.unwrap_or(5).clamp(1, 120));
+        let mut conn = self.conn_lock()?;
+        let tx = conn.transaction().map_err(db_error)?;
         for list in applicable {
-            if let Some((start, end)) = occurrence(list, now.clone()) {
-                let anchor = self.shared_anchor(list, start, end, to)?;
-                self.record_shared_interval(
-                    list.id,
-                    anchor,
-                    from.max(start.timestamp()),
-                    to.min(end.timestamp()),
-                )?;
+            if let Some((start, end, daily)) = budget_period(list, now.clone()) {
+                let (from, to) = if daily {
+                    (from, to)
+                } else {
+                    let key = usage_anchor(&tx, list.id, start.timestamp(), end.timestamp(), to)?;
+                    let from = from.max(start.timestamp());
+                    let to = to.min(end.timestamp());
+                    store_shared_interval(&tx, list.id, key, from, to, 1)?;
+                    (from, to)
+                };
+                for (day, from, to) in crate::allowance::activity_slices(&now, from, to) {
+                    store_shared_interval(&tx, list.id, day_key(day), from, to, 0)?;
+                }
             }
         }
+        tx.commit().map_err(db_error)?;
         Ok(true)
     }
 
@@ -413,6 +489,86 @@ mod tests {
     }
     fn remaining(db: &Database, l: &BlockList, now: DateTime<Utc>) -> u32 {
         db.shared_status_at(l, now).unwrap().unwrap().remaining_secs
+    }
+
+    #[test]
+    fn all_time_budget_spans_website_and_app_usage_and_survives_edits_and_restart() {
+        use focuser_common::types::{AppMatchType, AppRule};
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("usage.db");
+        let db = Database::open(&path).unwrap();
+        let mut daily = list();
+        let scheduled = daily.schedule.clone();
+        daily.schedule = None;
+        daily.applications = vec![AppRule {
+            id: focuser_common::types::new_id(),
+            match_type: AppMatchType::ExecutableFolder {
+                path: r"C:\Games".into(),
+                include_subfolders: true,
+            },
+            enabled: true,
+        }];
+        db.create_block_list(&daily).unwrap();
+        let now = at(10, 1);
+        assert!(db.shared_permits_at(&daily, now));
+        db.ingest_shared_at(&tick("youtube.com", 30), now).unwrap();
+        daily.enabled = false;
+        db.update_block_list_at(&daily, now).unwrap();
+        assert!(
+            !db.ingest_shared_at(&tick("youtube.com", 30), now + Duration::seconds(30))
+                .unwrap()
+        );
+        daily.enabled = true;
+        daily.name = "Edited".into();
+        db.update_block_list_at(&daily, now).unwrap();
+        daily.schedule = scheduled;
+        db.update_block_list_at(&daily, now).unwrap();
+        assert_eq!(remaining(&db, &daily, now), 30);
+        daily.schedule = None;
+        db.update_block_list_at(&daily, now).unwrap();
+        drop(db);
+
+        let db = Database::open(path).unwrap();
+        let daily = db.get_block_list(daily.id).unwrap();
+        assert_eq!(remaining(&db, &daily, now), 30);
+        let mut app = tick("unused.example", 30);
+        app.hostname = None;
+        app.url = None;
+        app.app_exe = Some("game.exe".into());
+        db.ingest_shared_with_process(
+            &app,
+            Some(r"C:\Games\game.exe"),
+            None,
+            now + Duration::seconds(30),
+        )
+        .unwrap();
+        assert!(!db.shared_permits_at(&daily, now + Duration::seconds(30)));
+        assert!(db.shared_permits_at(&daily, now + Duration::days(1)));
+    }
+
+    #[test]
+    fn all_time_reset_uses_local_midnight_and_keeps_overlapping_block_in_force() {
+        let db = Database::open_in_memory().unwrap();
+        let mut daily = list();
+        daily.schedule = None;
+        db.create_block_list(&daily).unwrap();
+        let offset = chrono::FixedOffset::east_opt(5 * 3600 + 1800).unwrap();
+        let midnight = offset.with_ymd_and_hms(2026, 9, 29, 0, 0, 0).unwrap();
+        let before = midnight - Duration::seconds(1);
+        db.ingest_shared_at(&tick("youtube.com", 60), before)
+            .unwrap();
+        assert!(!db.shared_permits_at(&daily, before));
+        assert!(db.shared_permits_at(&daily, midnight));
+        let mut independent = BlockList::new("Independent");
+        independent
+            .websites
+            .push(WebsiteRule::domain("youtube.com"));
+        db.create_block_list(&independent).unwrap();
+        let after = midnight + Duration::seconds(15);
+        db.ingest_shared_at(&tick("youtube.com", 15), after)
+            .unwrap();
+        let status = db.shared_status_at(&daily, after).unwrap().unwrap();
+        assert_eq!(status.remaining_secs, 60);
     }
 
     fn edit_hours(db: &Database, l: &mut BlockList, start: u32, end: u32, now: DateTime<Utc>) {
@@ -677,10 +833,10 @@ mod tests {
     }
 
     #[test]
-    fn hours_with_no_gap_give_no_shared_budget() {
+    fn hours_with_no_gap_use_a_daily_shared_budget() {
         let db = Database::open_in_memory().unwrap();
         let mut l = list();
-        // One block that never ends would be one budget that never refills.
+        // A full week is All Time and uses a daily budget.
         l.schedule.as_mut().unwrap().time_slots =
             std::iter::successors(Some(Weekday::Mon), |d| Some(d.succ()))
                 .take(7)
@@ -688,11 +844,10 @@ mod tests {
                 .collect();
         db.create_block_list(&l).unwrap();
 
-        assert!(!db.shared_status_at(&l, at(10, 0)).unwrap().unwrap().active);
-        assert!(!db.shared_permits_at(&l, at(10, 0)));
-        // The single-site allowances carry on as if there were no shared one.
+        assert!(db.shared_status_at(&l, at(10, 0)).unwrap().unwrap().active);
+        assert!(db.shared_permits_at(&l, at(10, 0)));
         assert!(
-            !db.ingest_shared_at(&tick("youtube.com", 20), at(10, 0))
+            db.ingest_shared_at(&tick("youtube.com", 20), at(10, 0))
                 .unwrap()
         );
     }

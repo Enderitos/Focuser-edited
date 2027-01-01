@@ -397,7 +397,7 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
                         enabled: true,
                     })
                 };
-                if list.scheduled_protection.is_some() || list.shared_allowance.is_some() {
+                if list.scheduled_protection.is_some() {
                     ensure_schedule_ends(list)?;
                 }
                 Ok(())
@@ -525,9 +525,6 @@ pub fn execute(ctx: &AppContext, cmd: Command) -> CommandOutcome<CommandResult> 
                 config.validate().map_err(CommandError::Validation)?;
             }
             let mut list = engine.db().get_block_list(list_id)?;
-            if config.is_some() {
-                ensure_schedule_ends(&list)?;
-            }
             if list.shared_allowance == config {
                 ensure_unprotected(&engine, list_id)?;
             }
@@ -1074,7 +1071,7 @@ fn app_icons(targets: Vec<String>) -> Vec<AppIcon> {
 /// A scheduled lock and a shared allowance both last for one scheduled block,
 /// so the list needs hours, and hours that stop. A list that is on all week,
 /// with no hours set or with every hour set, has no block to tie them to: the
-/// lock would never open and the allowance would never refill.
+/// lock would never open.
 fn ensure_schedule_ends(list: &BlockList) -> CommandOutcome<()> {
     let on_all_week = list
         .schedule
@@ -1082,7 +1079,7 @@ fn ensure_schedule_ends(list: &BlockList) -> CommandOutcome<()> {
         .is_none_or(|s| s.time_slots.is_empty() || s.never_ends());
     if on_all_week {
         return Err(CommandError::Validation(
-            "this list is on all week, so a lock or a shared allowance that follows its \
+            "this list is on all week, so a lock that follows its \
              hours would never end; set hours with a gap on the Schedule page first"
                 .into(),
         ));
@@ -3267,7 +3264,7 @@ mod tests {
     }
 
     #[test]
-    fn hours_with_no_gap_cannot_carry_a_lock_or_a_shared_allowance() {
+    fn all_time_supports_shared_allowance_but_rejects_scheduled_protection() {
         use chrono::{Datelike, NaiveTime, Weekday::*};
         let ctx = ctx();
         let list = create(&ctx, "Always");
@@ -3295,10 +3292,10 @@ mod tests {
         // way to unlock, a lock on either would refuse quitting, uninstalling
         // and editing for good.
         refused(lock());
-        refused(share());
+        execute(&ctx, share()).unwrap();
         execute(&ctx, hours(&every_day)).unwrap();
         refused(lock());
-        refused(share());
+        execute(&ctx, share()).unwrap();
 
         // A day that is not today, so turning the lock on does not lock the test out.
         let later = chrono::Local::now().weekday().succ().succ();

@@ -1,5 +1,5 @@
 //! Dashboard snapshots and adapters for the existing statistics and focus commands.
-use super::model;
+use super::{format_usage_duration as duration, model};
 use crate::platform::{
     slint_backend::{
         Backend, DashboardLive, DashboardOverview, DashboardStatistics, Request, execute,
@@ -26,19 +26,7 @@ pub(super) struct Dashboard {
     ranking_revision: Option<(i64, u64)>,
     activity_revision: Option<(NaiveDate, (i64, u64))>,
     blocked_today: u64,
-    chart: Option<(i32, slint::SharedString)>,
-}
-
-fn duration(seconds: u64) -> String {
-    if seconds < 60 {
-        return format!("{seconds}s");
-    }
-    let minutes = seconds / 60 + u64::from(seconds % 60 >= 30);
-    match (minutes / 60, minutes % 60) {
-        (0, minutes) => format!("{minutes}m"),
-        (hours, 0) => format!("{hours}h"),
-        (hours, minutes) => format!("{hours}h {minutes}m"),
-    }
+    chart: Option<(i32, slint::SharedString, bool)>,
 }
 
 fn countdown(seconds: u64) -> String {
@@ -367,6 +355,7 @@ impl Dashboard {
                         application: row.domain_or_app.to_ascii_lowercase().ends_with(".exe"),
                         name: row.domain_or_app.into(),
                         attempts: row.blocked_attempts.to_string().into(),
+                        recorded: duration(row.duration_seconds).into(),
                         share: row.blocked_attempts as f32 / max_attempts as f32,
                     })
                     .collect(),
@@ -403,7 +392,12 @@ impl Dashboard {
 
     pub(super) fn publish_chart(&mut self, view: &WebsitesWindow) {
         let Some(stats) = &self.stats else { return };
-        let key = (view.get_dashboard_chart(), view.get_dashboard_target());
+        let mode = view.get_dashboard_chart();
+        let key = (
+            mode,
+            view.get_dashboard_target(),
+            mode == 1 && view.get_dashboard_metric() == 1,
+        );
         if self.chart.as_ref() == Some(&key) {
             return;
         }
@@ -412,7 +406,7 @@ impl Dashboard {
             .iter()
             .position(|target| key.1 == target.name)
             .or_else(|| (!stats.targets.is_empty()).then_some(0));
-        stats.publish_chart(view, key.0, index);
+        stats.publish_chart(view, key.0, index, key.2);
         self.chart = Some(key);
     }
 }
@@ -571,32 +565,44 @@ impl Statistics {
         );
     }
 
-    fn publish_chart(&self, view: &WebsitesWindow, mode: i32, index: Option<usize>) {
+    fn publish_chart(&self, view: &WebsitesWindow, mode: i32, index: Option<usize>, time: bool) {
         view.set_dashboard_target_index(index.map_or(-1, |index| index as i32));
         let days = self.daily.len();
         let mut series = Vec::new();
+        let mut detailed_time = Vec::new();
         let mut summary = String::new();
         if mode == 1 {
             if let Some(target) = index.map(|index| &self.targets[index]) {
-                let points = target_points(target, days);
-                let share = if self.total.attempts > 0 {
-                    (100.0 * target.total.attempts as f64 / self.total.attempts as f64).round()
-                        as u64
+                let points = target_points(target, days, time);
+                let total = if time {
+                    target.total.seconds
+                } else {
+                    target.total.attempts
+                };
+                let all = if time {
+                    self.total.seconds
+                } else {
+                    self.total.attempts
+                };
+                let peak = points.iter().copied().max().unwrap_or_default();
+                let share = if all > 0 {
+                    (100.0 * total as f64 / all as f64).round() as u64
                 } else {
                     0
                 };
-                summary = format!(
-                    "{} blocked  ·  {} recorded  ·  {share}% share  ·  {} daily peak",
-                    target.total.attempts,
-                    duration(target.total.seconds),
-                    points.iter().max().unwrap()
-                );
-                series.push((
-                    target.name.as_str(),
-                    target.total.attempts,
-                    SERIES_COLORS[0],
-                    points,
-                ));
+                summary = if time {
+                    format!(
+                        "{} recorded  ·  {share}% share  ·  {} daily peak",
+                        duration(total),
+                        duration(peak)
+                    )
+                } else {
+                    format!(
+                        "{total} blocked  ·  {} recorded  ·  {share}% share  ·  {peak} daily peak",
+                        duration(target.total.seconds)
+                    )
+                };
+                series.push((target.name.as_str(), total, SERIES_COLORS[0], points));
             }
         } else if mode == 2 {
             for (index, target) in self.targets.iter().take(SERIES_COLORS.len()).enumerate() {
@@ -604,19 +610,23 @@ impl Statistics {
                     target.name.as_str(),
                     target.total.attempts,
                     SERIES_COLORS[index],
-                    target_points(target, days),
+                    target_points(target, days, false),
                 ));
+                detailed_time.push(target_points(target, days, true));
             }
             let rest = self.targets.get(SERIES_COLORS.len()..).unwrap_or_default();
             if !rest.is_empty() {
                 let mut values = vec![0u64; days];
+                let mut seconds = vec![0u64; days];
                 for target in rest {
                     for (&day, counts) in &target.daily {
                         values[day] = values[day].saturating_add(counts.attempts);
+                        seconds[day] = seconds[day].saturating_add(counts.seconds);
                     }
                 }
                 let sum = values.iter().copied().fold(0u64, u64::saturating_add);
                 series.push(("Other", sum, 0xffa9a9bd, values));
+                detailed_time.push(seconds);
             }
         }
         let peak = if mode == 0 {
@@ -628,14 +638,28 @@ impl Statistics {
                 .max()
         }
         .unwrap_or(0);
-        let step = peak.div_ceil(4).max(1);
+        let quantum = if time && peak >= 3600 {
+            900
+        } else if time && peak >= 60 {
+            15
+        } else {
+            1
+        };
+        let step = peak.div_ceil(4 * quantum).max(1).saturating_mul(quantum);
         let scale = step.saturating_mul(4);
         publish_rows(
             view.get_dashboard_axis(),
             |rows| view.set_dashboard_axis(rows),
             (0..=4)
                 .rev()
-                .map(|i| step.saturating_mul(i).to_string().into())
+                .map(|i| {
+                    let value = step.saturating_mul(i);
+                    if time {
+                        duration(value).into()
+                    } else {
+                        value.to_string().into()
+                    }
+                })
                 .collect(),
         );
         view.set_dashboard_chart_summary(summary.into());
@@ -651,7 +675,20 @@ impl Statistics {
                     } else {
                         series
                             .iter()
-                            .map(|(name, _, _, values)| format!("{name}: {}", values[i]))
+                            .enumerate()
+                            .map(|(index, (name, _, _, values))| {
+                                if time {
+                                    format!("{name}: {}", duration(values[i]))
+                                } else if mode == 2 {
+                                    format!(
+                                        "{name}: {}, {}",
+                                        values[i],
+                                        duration(detailed_time[index][i])
+                                    )
+                                } else {
+                                    format!("{name}: {}", values[i])
+                                }
+                            })
                             .collect::<Vec<_>>()
                             .join("  ·  ")
                             .into()
@@ -664,8 +701,23 @@ impl Statistics {
             |rows| view.set_dashboard_lines(rows),
             series
                 .into_iter()
-                .map(|(name, total, color, values)| ChartLine {
-                    label: format!("{name}  {total}").into(),
+                .enumerate()
+                .map(|(index, (name, total, color, values))| ChartLine {
+                    label: format!(
+                        "{name}  {}",
+                        if time {
+                            duration(total)
+                        } else if mode == 2 {
+                            let seconds = detailed_time[index]
+                                .iter()
+                                .copied()
+                                .fold(0u64, u64::saturating_add);
+                            format!("{total} · {}", duration(seconds))
+                        } else {
+                            total.to_string()
+                        }
+                    )
+                    .into(),
                     tint: Color::from_argb_encoded(color),
                     commands: path(&values, scale, false).into(),
                     area: if mode == 1 {
@@ -679,9 +731,17 @@ impl Statistics {
     }
 }
 
-fn target_points(target: &Target, days: usize) -> Vec<u64> {
+fn target_points(target: &Target, days: usize, time: bool) -> Vec<u64> {
     (0..days)
-        .map(|day| target.daily.get(&day).map_or(0, |counts| counts.attempts))
+        .map(|day| {
+            target.daily.get(&day).map_or(0, |counts| {
+                if time {
+                    counts.seconds
+                } else {
+                    counts.attempts
+                }
+            })
+        })
         .collect()
 }
 
@@ -732,4 +792,29 @@ pub(super) fn chart_path_length(commands: &str, width: f32, height: f32) -> f32 
         position = Some(point);
     }
     length
+}
+
+#[cfg(test)]
+mod tests {
+    use super::duration;
+
+    #[test]
+    fn duration_formats_exact_seconds_across_unit_boundaries() {
+        for (seconds, expected) in [
+            (0, "0s"),
+            (35, "35s"),
+            (95, "1m 35s"),
+            (1800, "30m"),
+            (45, "45s"),
+            (60, "1m"),
+            (90, "1m 30s"),
+            (300, "5m"),
+            (3600, "1h"),
+            (5400, "1h 30m"),
+            (9000, "2h 30m"),
+            (90000, "25h"),
+        ] {
+            assert_eq!(duration(seconds), expected);
+        }
+    }
 }

@@ -3,7 +3,7 @@
 //! quota is exhausted the target is added to a transient block set that
 //! the extension picks up on its next rules poll.
 
-use chrono::{DateTime, NaiveDate, TimeDelta, TimeZone};
+use chrono::{DateTime, NaiveDate, TimeDelta, TimeZone, Utc};
 use focuser_common::allowance::{Allowance, AllowanceMatch, AllowanceStatus, AllowanceTick};
 use focuser_common::blocking_time::local_now;
 use focuser_common::error::Result;
@@ -147,21 +147,34 @@ impl AllowanceTracker {
         now: DateTime<T>,
         foreground_only: bool,
     ) -> Result<()> {
-        if db.ingest_shared_at(tick, now.clone())? || tick.shared_only {
+        let inc = tick
+            .increment_secs
+            .unwrap_or(TICK_INCREMENT_SECS)
+            .clamp(1, 120);
+        if tick.active && tick.shared_active {
+            let hostname = tick.hostname.as_deref().map(canonical_host);
+            let target = if let Some(host) = hostname.as_deref() {
+                Some(host.strip_prefix("www.").unwrap_or(host))
+            } else {
+                // The browser extension identifies the actual site. Do not
+                // attribute those same foreground seconds to the browser exe.
+                tick.app_exe
+                    .as_deref()
+                    .filter(|exe| focuser_common::browser::identify_browser(exe).is_none())
+            };
+            if let Some(target) = target.filter(|target| !target.is_empty())
+                && let Err(error) = db.record_active_usage(target, &now, inc)
+            {
+                tracing::warn!(%error, "Could not record activity history");
+            }
+        }
+        if db.ingest_shared_with_process(tick, path, title, now.clone())? || tick.shared_only {
             return Ok(());
         }
         let mut inner = self.inner.lock().expect("tracker mutex poisoned");
         let day = now.date_naive();
         self.sync_day(&mut inner, db, day, false)?;
         drop(inner);
-
-        // Use the client-provided increment (capped to [1, 120]) so that
-        // alarm-driven ticks (30s) credit correctly while interval ticks (5s)
-        // stay fine-grained. Default to TICK_INCREMENT_SECS for old clients.
-        let inc = tick
-            .increment_secs
-            .unwrap_or(TICK_INCREMENT_SECS)
-            .clamp(1, 120);
 
         let inc = seconds_in_current_day(&now, inc);
         if inc == 0 {
@@ -367,7 +380,11 @@ impl AllowanceTracker {
             .into_iter()
             .filter(|(_, exhausted)| !exhausted)
             .map(|(domain, _)| canonical_host(&domain))
-            .filter(|host| !spent.contains(host) && !engine.scheduled_block_on_domain(host))
+            .filter(|host| {
+                !spent.contains(host)
+                    && !engine.scheduled_block_on_domain(host)
+                    && !engine.shared_covers_domain(host)
+            })
             .collect()
     }
 
@@ -423,6 +440,57 @@ impl AllowanceTracker {
         let mut inner = self.inner.lock().expect("tracker mutex poisoned");
         std::mem::take(&mut inner.pending_notifications)
     }
+}
+
+pub(crate) fn local_day_start<T: TimeZone>(zone: &T, day: NaiveDate) -> Option<DateTime<Utc>> {
+    let mut minute = day.and_hms_opt(0, 0, 0)?;
+    loop {
+        if let Some(time) = zone.from_local_datetime(&minute).earliest() {
+            return Some(time.with_timezone(&Utc));
+        }
+        minute = minute.checked_add_signed(TimeDelta::minutes(1))?;
+    }
+}
+
+/// Activity reports span at most two local calendar days. Attribute both
+/// portions without inventing a sample at the midnight boundary.
+pub(crate) fn activity_slices<T: TimeZone>(
+    now: &DateTime<T>,
+    from: i64,
+    to: i64,
+) -> impl Iterator<Item = (NaiveDate, i64, i64)> {
+    let zone = now.timezone();
+    let day_at = |instant| {
+        zone.timestamp_opt(instant, 0)
+            .single()
+            .map(|t| t.date_naive())
+    };
+    let first = day_at(from);
+    let last = day_at(to.saturating_sub(1));
+    let split = if first != last {
+        last.and_then(|day| local_day_start(&zone, day))
+            .map_or(to, |t| t.timestamp())
+    } else {
+        to
+    };
+    [(first, from, split), (last, split, to)]
+        .into_iter()
+        .filter_map(|(day, from, to)| day.filter(|_| from < to).map(|day| (day, from, to)))
+}
+
+pub(crate) fn interval_seconds(intervals: &[(i64, i64)]) -> u64 {
+    intervals.iter().map(|(from, to)| (to - from) as u64).sum()
+}
+
+pub(crate) fn merge_usage_interval(intervals: &mut Vec<(i64, i64)>, from: i64, to: i64, gap: i64) {
+    let first = intervals.partition_point(|(_, end)| end.saturating_add(gap) < from);
+    let last = intervals.partition_point(|(start, _)| *start <= to.saturating_add(gap));
+    let merged = if first < last {
+        (from.min(intervals[first].0), to.max(intervals[last - 1].1))
+    } else {
+        (from, to)
+    };
+    intervals.splice(first..last, [merged]);
 }
 
 // A daily tick describes current activity. Do not charge the new day's
@@ -481,6 +549,58 @@ pub fn usage_map(db: &Database) -> Result<HashMap<EntityId, u32>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn statistics_count_measured_site_and_app_time_once_across_local_days() {
+        use chrono::TimeZone;
+        let db = Database::open_in_memory().unwrap();
+        let tracker = AllowanceTracker::new();
+        let zone = chrono::FixedOffset::east_opt(7200).unwrap();
+        let midnight = zone.with_ymd_and_hms(2026, 10, 1, 0, 0, 0).unwrap();
+        let mut tick = AllowanceTick {
+            hostname: Some("www.example.com".into()),
+            url: Some("https://www.example.com/".into()),
+            app_exe: None,
+            active: true,
+            shared_active: true,
+            shared_only: true,
+            source: "shared-activity".into(),
+            increment_secs: Some(10),
+        };
+        let report_end = midnight + chrono::TimeDelta::seconds(3);
+        tracker.ingest_tick_at(&db, &tick, report_end).unwrap();
+        tracker.ingest_tick_at(&db, &tick, report_end).unwrap();
+        tick.hostname = None;
+        tick.app_exe = Some("editor.exe".into());
+        tick.shared_only = false;
+        tracker
+            .ingest_tick_at(&db, &tick, midnight + chrono::TimeDelta::seconds(8))
+            .unwrap();
+
+        let today = midnight.date_naive();
+        let yesterday = today.pred_opt().unwrap();
+        let prior = db.get_stats(yesterday, yesterday).unwrap();
+        assert_eq!(
+            (prior[0].domain_or_app.as_str(), prior[0].duration_seconds),
+            ("example.com", 7)
+        );
+        let rows = db.get_stats(today, today).unwrap();
+        let seconds = |name| {
+            rows.iter()
+                .find(|row| row.domain_or_app == name)
+                .unwrap()
+                .duration_seconds
+        };
+        assert_eq!(seconds("example.com"), 3);
+        assert_eq!(seconds("editor.exe"), 5);
+        assert!(
+            db.dashboard_history_if_changed(None, None)
+                .unwrap()
+                .1
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     use super::*;
     use focuser_common::allowance::{Allowance, AllowanceMatch};
 

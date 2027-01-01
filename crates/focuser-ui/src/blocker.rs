@@ -500,13 +500,14 @@ fn blocked_applications_with_usage<'a>(
         }
         let mut current = HashSet::new();
         if has_background {
-            let wants_paths = statuses.iter().any(|status| {
-                matches!(
-                    status.allowance.target,
-                    focuser_common::allowance::AllowanceMatch::AppPath(_)
-                        | focuser_common::allowance::AllowanceMatch::AppFolder { .. }
-                )
-            });
+            let wants_paths = active_app_rules(eng).any(AppMatchType::needs_executable_path)
+                || statuses.iter().any(|status| {
+                    matches!(
+                        status.allowance.target,
+                        focuser_common::allowance::AllowanceMatch::AppPath(_)
+                            | focuser_common::allowance::AllowanceMatch::AppFolder { .. }
+                    )
+                });
             for app in processes.iter().filter(|app| app.is_killable()) {
                 let executable = wants_paths.then(|| path(app.pid)).flatten();
                 let process_titles = titles
@@ -517,10 +518,13 @@ fn blocked_applications_with_usage<'a>(
                     &statuses,
                     &app.name,
                     executable.as_deref(),
-                    titles,
+                    titles.clone(),
                 ) && !status.exhausted
                     && !status.allowance.strict_mode
-                    && !eng.shared_covers_app(&app.name)
+                    && !eng.shared_covers_process(&app.name, executable.as_deref(), None)
+                    && !titles.clone().any(|title| {
+                        eng.shared_covers_process(&app.name, executable.as_deref(), Some(title))
+                    })
                     && current.insert(status.allowance.id)
                     && usage.previous.contains(&status.allowance.id)
                 {
@@ -584,7 +588,8 @@ fn blocked_processes(
             let mut daily_allowance = false;
             for (rule, exhausted) in budgets {
                 if rule.matches_process(&proc.name, path.as_deref(), title) {
-                    if *exhausted && !eng.shared_covers_app(&proc.name) {
+                    if *exhausted && !eng.shared_covers_process(&proc.name, path.as_deref(), title)
+                    {
                         return Some("Daily allowance");
                     }
                     daily_allowance |= !exhausted;

@@ -154,7 +154,10 @@ impl Page {
                     });
                     row.status = match remaining.get(id) {
                         Some(0) => "Used up".into(),
-                        Some(secs) => format!("{} min left", secs.div_ceil(60)).into(),
+                        Some(secs) => {
+                            format!("{} left", super::format_usage_duration(u64::from(*secs)))
+                                .into()
+                        }
                         None => "Outside scheduled hours".into(),
                     };
                 }
@@ -433,9 +436,5 @@ fn daily_row(row: &AllowanceStatus, scope: Option<&AllowanceProtectionStatus>) -
 }
 
 fn duration(seconds: u32) -> String {
-    if seconds < 60 {
-        return format!("{seconds}s");
-    }
-    let minutes = (u64::from(seconds) + 30) / 60;
-    schedule::duration(minutes * 60_000_000_000)
+    super::format_usage_duration(u64::from(seconds))
 }

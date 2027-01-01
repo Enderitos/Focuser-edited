@@ -492,7 +492,7 @@ export component AllowancesPage inherits Rectangle {
             Rectangle { height: root.section-spacer; }
             Copy { text: "Shared allowances"; font-weight: Theme.heading-weight; font-size: Theme.section-title-size; }
             Caption {
-                text: "Each budget covers a block list's scheduled hours. Daily allowances pause while a shared allowance is active.";
+                text: "Count Time pools website and app usage for a block list. Individual allowances pause for matching rules while the shared allowance is active.";
                 wrap: word-wrap;
             }
             if root.shared.length == 0 && root.load-error == "": Caption { text: "No block lists yet."; }
@@ -513,12 +513,13 @@ export component AllowancesPage inherits Rectangle {
                         alignment: start;
                         Toggle {
                             checked: row.minutes > 0;
-                            enabled: !row.locked && (row.has-hours || self.checked);
+                            enabled: !row.locked;
                             hint: row.locked ? "Unlock the parent block list to edit this allowance."
-                                : "Shared allowance for " + row.name;
+                                : "Count Time for " + row.name;
                             if row.locked: Tooltip { text: @markdown("Unlock the parent block list to edit this allowance."); }
                             clicked => { root.set-shared(row.id, self.checked ? 0 : 30); }
                         }
+                        Caption { text: "Count Time"; vertical-alignment: center; }
                         if row.minutes > 0: Minutes {
                             value: row.minutes;
                             label: "Shared allowance for " + row.name;
@@ -528,7 +529,7 @@ export component AllowancesPage inherits Rectangle {
                             committed(value) => { root.set-shared(row.id, value); }
                         }
                         Caption {
-                            text: row.minutes > 0 ? "per scheduled block" : "Off";
+                            text: row.minutes > 0 ? (row.has-hours ? "per scheduled block" : "per day · resets at midnight") : (row.has-hours ? "Scheduled" : "All Time");
                             vertical-alignment: center;
                         }
                         Caption { text: row.status; color: Theme.accent-text; vertical-alignment: center; }
@@ -549,9 +550,8 @@ export component AllowancesPage inherits Rectangle {
                             background: row.progress >= 1 ? Theme.error : row.progress > 0.75 ? Theme.warning : Theme.success;
                         }
                     }
-                    if row.locked || !row.has-hours: Caption {
-                        text: row.locked ? "Protected by this block list. You can reduce the limit."
-                            : "Set hours on the Schedule page to enable a shared allowance.";
+                    if row.locked: Caption {
+                        text: "Protected by this block list. You can reduce the limit.";
                         wrap: word-wrap;
                     }
                 }

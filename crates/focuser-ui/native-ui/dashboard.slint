@@ -2,7 +2,7 @@ import { ScrollView } from "std-widgets.slint";
 import { StatusIndicator, StatusTone, Theme, Card, Copy, ContentButton, HoldAction, EmptyState, Toggle, SegmentedTabs, ComboBox, BlockListPicker, LineEdit, MetricValue, AnimatedFill, CountdownText } from "theme.slint";
 
 export struct DashboardStat { label: string, value: string, hint: string }
-export struct DashboardRank { rank: string, name: string, attempts: string, application: bool, share: float }
+export struct DashboardRank { rank: string, name: string, attempts: string, recorded: string, application: bool, share: float }
 export struct ChartDay { label: string, height: float, detail: string }
 export struct ChartLine { label: string, tint: color, commands: string, area: string }
 
@@ -147,18 +147,20 @@ export component LineTrace inherits AnimatedFill {
 
 component DailyChart inherits VerticalLayout {
     in property <int> mode;
+    in property <bool> time-metric;
     in property <int> replay;
     in property <[ChartDay]> days;
     in property <[ChartLine]> lines;
     in property <[string]> axis;
     private property <int> hovered: -1;
+    private property <length> axis-width: root.time-metric ? 70px : 35px;
     pure callback path-length(string, float, float) -> float;
     spacing: 7px;
 
     Copy {
         text: root.hovered >= 0 && root.hovered < root.days.length
             ? root.days[root.hovered].label + "  ·  " + root.days[root.hovered].detail
-            : "Blocked attempts";
+            : root.time-metric ? "Time recorded" : "Blocked attempts";
         color: Theme.muted;
         font-size: Theme.caption-size;
         height: 20px;
@@ -168,7 +170,7 @@ component DailyChart inherits VerticalLayout {
         spacing: Theme.control-gap;
         height: 206px;
         Rectangle {
-            width: 35px;
+            width: root.axis-width;
             for label[index] in root.axis: Copy {
                 text: label;
                 font-size: 10px;
@@ -193,6 +195,7 @@ component DailyChart inherits VerticalLayout {
                 for line in root.lines: Path {
                     width: plot.width;
                     height: plot.height;
+                    fit: fill;
                     viewbox-width: 1000;
                     viewbox-height: 200;
                     commands: line.area;
@@ -202,6 +205,7 @@ component DailyChart inherits VerticalLayout {
                 for line in root.lines: Path {
                     width: plot.width;
                     height: plot.height;
+                    fit: fill;
                     viewbox-width: 1000;
                     viewbox-height: 200;
                     commands: line.commands;
@@ -246,7 +250,7 @@ component DailyChart inherits VerticalLayout {
         }
     }
     HorizontalLayout {
-        padding-left: 43px;
+        padding-left: root.axis-width + Theme.control-gap;
         height: 16px;
         for day[index] in root.days: Rectangle {
             horizontal-stretch: 1;
@@ -273,6 +277,9 @@ export component DashboardPage inherits VerticalLayout {
     changed dashboard-range => { root.chart-replay += 1; }
     changed dashboard-chart => { root.chart-replay += 1; }
     in-out property <int> dashboard-chart: 0;
+    in-out property <int> dashboard-metric: 0;
+    private property <bool> time-metric: root.dashboard-chart == 1 && root.dashboard-metric == 1;
+    changed dashboard-metric => { if root.dashboard-chart == 1 { root.chart-replay += 1; } }
     in property <int> dashboard-focus-list: -1;
     in-out property <int> dashboard-focus-preset: 0;
     in-out property <bool> dashboard-focus-custom: false;
@@ -549,7 +556,7 @@ export component DashboardPage inherits VerticalLayout {
                 }
                 HorizontalLayout {
                     spacing: 5px;
-                    SectionTitle { text: "Blocked attempts per day"; horizontal-stretch: 1; wrap: word-wrap; }
+                    SectionTitle { text: root.time-metric ? "Time recorded per day" : "Blocked attempts per day"; horizontal-stretch: 1; wrap: word-wrap; }
                     SegmentedTabs {
                         width: min(312px, parent.width * 0.52);
                         labels: ["Bars", "Individual", "Detailed"];
@@ -568,7 +575,7 @@ export component DashboardPage inherits VerticalLayout {
                         chart := VerticalLayout {
                             x: 0px;
                             y: 0px;
-                            width: parent.stacked ? parent.width : (parent.width - Theme.card-gap) * 0.70;
+                            width: parent.stacked ? parent.width : min((parent.width - Theme.card-gap) * 0.70, parent.width - Theme.card-gap - 304px);
                             height: self.preferred-height;
                             spacing: Theme.control-gap;
                             if root.dashboard-chart != 0 && root.dashboard-target-count == 0: Copy {
@@ -578,23 +585,35 @@ export component DashboardPage inherits VerticalLayout {
                                 horizontal-alignment: center;
                                 color: Theme.muted;
                             }
-                            if root.dashboard-chart == 1 && root.dashboard-target-count > 0: HorizontalLayout {
-                                spacing: Theme.control-gap;
-                                ComboBox {
-                                    accessible-label: "Site or app";
-                                    width: min(220px, root.width * 0.33);
-                                    model: root.dashboard-targets;
-                                    current-index: root.dashboard-target-index;
-                                    selected => {
-                                        root.chart-replay += 1;
-                                        root.dashboard-target-selected(self.current-index);
+                            if root.dashboard-chart == 1: VerticalLayout {
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    spacing: Theme.control-gap;
+                                    alignment: start;
+                                    ComboBox {
+                                        accessible-label: "Site or app";
+                                        width: min(220px, (parent.width - Theme.control-gap) / 2);
+                                        enabled: root.dashboard-target-count > 0;
+                                        placeholder: "No sites or apps";
+                                        model: root.dashboard-targets;
+                                        current-index: root.dashboard-target-index;
+                                        selected => {
+                                            root.chart-replay += 1;
+                                            root.dashboard-target-selected(self.current-index);
+                                        }
+                                    }
+                                    ComboBox {
+                                        accessible-label: "Chart metric";
+                                        width: min(176px, (parent.width - Theme.control-gap) / 2);
+                                        model: ["Blocked attempts", "Time recorded"];
+                                        current-index <=> root.dashboard-metric;
                                     }
                                 }
-                                MetricValue {
+                                if root.dashboard-chart-summary != "": Copy {
                                     text: root.dashboard-chart-summary;
-                                    vertical-alignment: center;
-                                    tint: Theme.muted;
+                                    color: Theme.muted;
                                     font-size: Theme.caption-size;
+                                    wrap: word-wrap;
                                 }
                             }
                             if root.dashboard-chart == 2 && root.dashboard-target-count > 0: Rectangle {
@@ -612,11 +631,25 @@ export component DashboardPage inherits VerticalLayout {
                             }
                             if root.dashboard-chart == 0 || root.dashboard-target-count > 0: DailyChart {
                                 mode: root.dashboard-chart;
+                                time-metric: root.time-metric;
                                 replay: root.chart-replay;
                                 days: root.dashboard-days;
                                 lines: root.dashboard-lines;
                                 axis: root.dashboard-axis;
                                 path-length(commands, width, height) => { root.path-length(commands, width, height) }
+                            }
+                        }
+                        Rectangle {
+                            height: 0px;
+                            width: 0px;
+                            clip: true;
+                            attempt-column := VerticalLayout {
+                                Copy { text: "Attempts"; font-size: Theme.caption-size; accessible-role: none; }
+                                for row in root.dashboard-ranked: Copy { text: row.attempts; accessible-role: none; }
+                            }
+                            time-column := VerticalLayout {
+                                Copy { text: "Time recorded"; font-size: Theme.caption-size; accessible-role: none; }
+                                for row in root.dashboard-ranked: Copy { text: row.recorded; accessible-role: none; }
                             }
                         }
                         ranking := VerticalLayout {
@@ -631,11 +664,11 @@ export component DashboardPage inherits VerticalLayout {
                                 heading: "No blocked activity";
                                 description: "Blocked attempts will appear here as they are recorded.";
                             }
-                            if root.dashboard-ranked.length > 0: Copy {
-                                text: "Attempts";
-                                font-size: Theme.caption-size;
-                                color: Theme.muted;
-                                horizontal-alignment: right;
+                            if root.dashboard-ranked.length > 0: HorizontalLayout {
+                                spacing: Theme.control-gap;
+                                Rectangle { horizontal-stretch: 1; }
+                                Copy { text: "Attempts"; width: attempt-column.preferred-width; font-size: Theme.caption-size; color: Theme.muted; horizontal-alignment: right; }
+                                Copy { text: "Time recorded"; width: time-column.preferred-width; font-size: Theme.caption-size; color: Theme.muted; horizontal-alignment: right; }
                             }
                             for row in root.dashboard-ranked: VerticalLayout {
                                 spacing: 2px;
@@ -655,7 +688,8 @@ export component DashboardPage inherits VerticalLayout {
                                         vertical-alignment: center;
                                         if self.preferred-width > self.width: Tooltip { text: @markdown("\{row.name}"); }
                                     }
-                                    Copy { text: row.attempts; width: 64px; horizontal-alignment: right; vertical-alignment: center; }
+                                    Copy { text: row.attempts; width: attempt-column.preferred-width; horizontal-alignment: right; vertical-alignment: center; }
+                                    Copy { text: row.recorded; width: time-column.preferred-width; horizontal-alignment: right; vertical-alignment: center; }
                                 }
                                 Rectangle {
                                     height: 2px;

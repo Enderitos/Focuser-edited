@@ -1813,6 +1813,41 @@ mod tests {
     }
 
     #[test]
+    fn official_shared_allowance_activity_payload_keeps_all_time_websites_scoped() {
+        let state = ctx_with_extension(|db| {
+            let mut list = BlockList::new("All Time");
+            list.websites.push(WebsiteRule::domain("example.com"));
+            list.shared_allowance =
+                Some(focuser_common::allowance::SharedAllowanceConfig { minutes: 1 });
+            db.create_block_list(&list).unwrap();
+        });
+        let rules: serde_json::Value = serde_json::from_str(
+            &super::api_rules(
+                &state,
+                &super::RulesCache::default(),
+                false,
+                chrono::Local::now,
+            )
+            .body,
+        )
+        .unwrap();
+        assert_eq!(rules["scopes"][0]["shared_permits"], true);
+        assert_eq!(rules["scopes"][0]["scheduled"], false);
+        let (status, body) = super::api_allowance_tick(
+            r#"{"hostname":"example.com","app_exe":null,"url":"https://example.com/","active":true,"shared_active":true,"shared_only":true,"increment_secs":5,"source":"shared-activity"}"#,
+            &state,
+        );
+        assert_eq!((status, body.as_str()), ("200 OK", r#"{"ok":true}"#));
+        let end = chrono::Local::now().date_naive();
+        let engine = state.engine.lock().unwrap();
+        let history = engine.db().get_stats(end.pred_opt().unwrap(), end).unwrap();
+        assert_eq!(
+            history.iter().map(|row| row.duration_seconds).sum::<u64>(),
+            5
+        );
+    }
+
+    #[test]
     fn compiled_rules_carry_the_extension_only_kinds() {
         let state = ctx_with_extension(|db| {
             let mut list = BlockList::new("Patterns");
