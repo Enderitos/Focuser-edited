@@ -71,6 +71,7 @@ pub(super) fn save_frame(
             "dashboard",
             "statistics-",
             "settings-",
+            "protection-",
             "block-list",
             "allowance-card-",
             "mixed-allowances-",
@@ -174,7 +175,108 @@ fn duplicate_settings_section_renders_at_normal_and_constrained_widths() {
 }
 
 #[test]
-fn page_entry_motion_restarts_only_for_new_non_dashboard_pages() {
+fn protection_setup_keeps_full_footer_visible_at_scaled_sizes() {
+    use super::ProtectionLayoutTestWindow;
+
+    let (surface, advance) = setup();
+    let view = ProtectionLayoutTestWindow::new().unwrap();
+    let output = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW");
+    view.show().unwrap();
+    for (index, (size, logical_width, logical_height, scale)) in
+        [("normal", 950, 700, 1.0), ("constrained", 380, 320, 1.5)]
+            .into_iter()
+            .enumerate()
+    {
+        let width = (logical_width as f32 * scale) as usize;
+        let height = (logical_height as f32 * scale) as usize;
+        view.window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+            });
+        surface.set_size(PhysicalSize::new(width as u32, height as u32));
+        for (variant, allowance) in [("block-list", false), ("allowance", true)] {
+            let time = index as u64 * 1200 + if allowance { 600 } else { 0 };
+            view.set_allowance(allowance);
+            advance(time);
+            view.invoke_open();
+            advance(time);
+            advance(time + 300);
+            let pixels = draw(&surface, width, height);
+            if let Some(path) = &output {
+                save_frame(
+                    std::path::Path::new(path),
+                    &format!("protection-{variant}-{size}.ppm"),
+                    width,
+                    height,
+                    pixels.clone(),
+                );
+            }
+            assert!(view.get_opened());
+            let pixel = |x, y| pixels[y * width + x];
+            let bottom = (0..height)
+                .rev()
+                .find(|&y| pixel(width / 2, y) != pixel(0, y))
+                .unwrap();
+            assert!(bottom <= height - (15.0 * scale) as usize);
+            let right = (logical_width as f32 + 478.0_f32.min(logical_width as f32 - 32.0)) / 2.0;
+            let footer_y = bottom as f32 / scale - 44.0;
+            // Measure the rendered ink across the disabled primary label.
+            let left_x = ((right - 193.0) * scale) as usize;
+            let right_x = ((right - 24.0) * scale) as usize;
+            let y_start = ((footer_y - 10.0) * scale) as usize;
+            let y_end = ((footer_y + 10.0) * scale) as usize;
+            let ink = |x| (y_start..y_end).any(|y| pixel(x, y).r > 85);
+            let first = (left_x..right_x).find(|&x| ink(x)).unwrap();
+            let last = (left_x..right_x).rfind(|&x| ink(x)).unwrap();
+            assert!(
+                (last - first) as f32 / scale > 125.0,
+                "the full lock label is visible"
+            );
+
+            let click = |x| {
+                let position = LogicalPosition::new(x, footer_y);
+                for event in [
+                    WindowEvent::PointerPressed {
+                        position,
+                        button: PointerEventButton::Left,
+                    },
+                    WindowEvent::PointerReleased {
+                        position,
+                        button: PointerEventButton::Left,
+                    },
+                ] {
+                    view.window().dispatch_event(event);
+                }
+            };
+            if size == "constrained" {
+                view.window().dispatch_event(WindowEvent::PointerScrolled {
+                    position: LogicalPosition::new(logical_width as f32 / 2.0, 130.0),
+                    delta_x: 0.0,
+                    delta_y: -600.0,
+                });
+                advance(time + 320);
+                let scrolled = draw(&surface, width, height);
+                let footer = y_start * width..y_end * width;
+                assert_eq!(
+                    pixels[footer.clone()],
+                    scrolled[footer],
+                    "scrolling the form leaves the footer fixed"
+                );
+                assert_ne!(pixels, scrolled, "the constrained form scrolls");
+            }
+            click(right - 110.0);
+            assert!(
+                view.get_opened(),
+                "indefinite protection needs an unlock method"
+            );
+            click(right - 250.0);
+            assert!(!view.get_opened(), "Cancel is reachable without scrolling");
+        }
+    }
+}
+
+#[test]
+fn page_entry_motion_restarts_only_on_navigation_and_excludes_overview() {
     use super::WebsitesWindow;
 
     let (_, tick) = setup();
@@ -226,20 +328,29 @@ fn page_entry_motion_restarts_only_for_new_non_dashboard_pages() {
     assert_progress(1.0);
     view.invoke_navigate_page(1);
     advance(450);
-    assert_progress(1.0);
+    assert_progress(0.0);
+    advance(500);
+    let block_lists_progress = view.get_page_entry_opacity();
+    assert!((0.50..0.75).contains(&block_lists_progress));
+    view.invoke_toggle_list("fixture".into());
+    view.invoke_refresh();
+    view.set_protection_dialog(1);
+    view.set_protection_dialog(0);
+    advance(500);
+    assert_progress(block_lists_progress);
 
     view.invoke_navigate_page(2);
-    advance(450);
+    advance(500);
     assert_progress(0.0);
     let theme = view.global::<Theme>();
     theme.set_reduced_motion(true);
-    advance(475);
+    advance(525);
     assert_progress(1.0);
     view.invoke_navigate_page(4);
-    advance(475);
+    advance(525);
     assert_progress(1.0);
     theme.set_reduced_motion(false);
-    advance(475);
+    advance(525);
     assert_progress(1.0);
 }
 

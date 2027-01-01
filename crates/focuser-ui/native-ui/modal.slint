@@ -32,7 +32,7 @@ export component Modal inherits PopupWindow {
                 property <length> footer-space: root.action-label == "" ? 0px : footer.height + Theme.card-gap + Theme.page-inset;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
-                width: min(root.panel-width, parent.width - 32px) * (1 - 0.025 * entrance.distance);
+                width: min(root.panel-width, max(0px, parent.width - 32px)) * (1 - 0.025 * entrance.distance);
                 height: min(body.preferred-height + self.footer-space, max(0px, parent.height - 32px));
                 opacity: 1 - entrance.distance;
                 panel-scroll := ScrollView {
@@ -53,16 +53,27 @@ export component Modal inherits PopupWindow {
                         @children
                     }
                 }
-                footer := HorizontalLayout {
+                footer := Rectangle {
                     visible: root.action-label != "";
                     x: Theme.page-inset;
                     y: parent.height - Theme.page-inset - self.height;
                     width: max(0px, parent.width - 2 * Theme.page-inset);
-                    height: Theme.control-height;
-                    alignment: end;
-                    spacing: Theme.control-gap;
-                    ContentButton { label: "Cancel"; outlined: true; clicked => { root.cancel(); } }
-                    ContentButton {
+                    property <bool> stacked: cancel-button.content-width + Theme.control-gap + action.content-width > self.width;
+                    height: self.stacked ? 2 * Theme.control-height + Theme.control-gap : Theme.control-height;
+                    cancel-button := ContentButton {
+                        visible: footer.visible;
+                        width: min(footer.width, self.content-width);
+                        x: footer.width - self.width - (footer.stacked ? 0px : action.width + Theme.control-gap);
+                        y: 0px;
+                        label: "Cancel";
+                        outlined: true;
+                        clicked => { root.cancel(); }
+                    }
+                    action := ContentButton {
+                        visible: footer.visible;
+                        width: min(footer.width, self.content-width);
+                        x: footer.width - self.width;
+                        y: footer.height - self.height;
                         label: root.action-label;
                         primary: true;
                         enabled: root.action-enabled;

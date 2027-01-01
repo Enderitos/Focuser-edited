@@ -1,5 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
-import { ActionButton, Copy, Theme, Toggle, LineEdit } from "theme.slint";
+import { ContentButton, Copy, Theme, Toggle, LineEdit } from "theme.slint";
+import { Modal } from "modal.slint";
 import { ChallengeEntry } from "challenge-entry.slint";
 
 component MethodChoice inherits Rectangle {
@@ -49,6 +50,7 @@ component MethodChoice inherits Rectangle {
 
 export component UnlockMethod inherits VerticalLayout {
     in-out property <int> method: 2;
+    in property <bool> allow-wait: true;
     in-out property <string> length: "16";
     out property <string> password: password-draft;
     out property <bool> ready: method == 0 ? length != ""
@@ -58,7 +60,7 @@ export component UnlockMethod inherits VerticalLayout {
     public function clear-password() { password-draft = ""; confirmation-draft = ""; }
 
     spacing: 6px;
-    Copy { text: "How can you unlock early?"; }
+    Copy { text: root.allow-wait ? "How can you unlock early?" : "How will you unlock it?"; }
     MethodChoice {
         label: "Type random text";
         selected: root.method == 0;
@@ -73,7 +75,7 @@ export component UnlockMethod inherits VerticalLayout {
         if root.method == 0: Copy { text: "characters"; color: Theme.muted; vertical-alignment: center; font-size: Theme.secondary-size; }
     }
     MethodChoice { label: "Password"; selected: root.method == 1; choose => { root.method = 1; } }
-    MethodChoice { label: "None — wait it out"; selected: root.method == 2; choose => { root.method = 2; } }
+    if root.allow-wait: MethodChoice { label: "None — wait it out"; selected: root.method == 2; choose => { root.method = 2; } }
     if root.method == 1: HorizontalLayout {
         spacing: 8px;
         LineEdit {
@@ -86,10 +88,11 @@ export component UnlockMethod inherits VerticalLayout {
         }
     }
     Copy {
-        text: root.method == 0 ? "Retype a freshly generated string later to end the lock early."
-            : root.method == 2 ? "Wait until protection expires to unlock."
+        text: root.method == 0 ? "Retype a freshly generated string to end the lock."
+            : root.method == 2 ? (root.allow-wait ? "Wait until protection expires to unlock."
+                : "Choose a password or random text to end the lock.")
             : root.confirmation-draft != "" && !root.ready ? "The passwords must match."
-            : "Enter this password later to end the lock early.";
+            : "Enter this password to end the lock.";
         color: Theme.muted; font-size: Theme.secondary-size; wrap: word-wrap;
     }
 }
@@ -107,18 +110,33 @@ component ProtectionGuard inherits HorizontalLayout {
     Rectangle { horizontal-stretch: 1; }
 }
 
-export component TimedProtection inherits VerticalLayout {
+export component TimedProtection inherits Modal {
     in property <bool> list-guards: true;
-    in property <bool> default-indefinite: root.list-guards;
-    in property <bool> show-cancel: root.list-guards;
-    in property <string> action: "Lock";
+    in property <string> title;
+    in property <string> notice;
     callback protect(int, string, string, string, bool, bool, bool);
-    callback cancel;
     private property <bool> guard-uninstall: true;
     private property <bool> guard-service: true;
     private property <bool> guard-editing: true;
-    spacing: 8px;
-
+    panel-width: 478px;
+    action-label: until-unlocked.checked ? "Lock until unlocked" : minutes.text != "" && minutes.text.character-count <= 10 ? "Lock for " + minutes.text + " min" : "Lock";
+    action-enabled: method.ready && (until-unlocked.checked ? method.method != 2 : minutes.text != "");
+    accept-action => {
+        if root.action-enabled {
+            root.protect(method.method, until-unlocked.checked ? "" : minutes.text, method.length,
+                method.password, root.guard-uninstall, root.guard-service, root.guard-editing);
+            method.clear-password();
+        }
+    }
+    HorizontalLayout {
+        spacing: Theme.control-gap;
+        Image {
+            width: 18px; height: 18px;
+            colorize: root.list-guards ? Theme.warning : Theme.accent-text;
+            source: @image-url("lock.svg");
+        }
+        Copy { text: root.title; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; wrap: word-wrap; }
+    }
     HorizontalLayout {
         spacing: 8px;
         Copy { text: "Lock for"; color: Theme.muted; vertical-alignment: center; }
@@ -130,28 +148,13 @@ export component TimedProtection inherits VerticalLayout {
         Copy { text: "min"; color: Theme.muted; vertical-alignment: center; }
         Rectangle { horizontal-stretch: 1; }
     }
-    until-unlocked := ProtectionGuard { label: "Until I unlock it"; checked: root.default-indefinite; }
-    if until-unlocked.checked: Copy {
-        text: "Choose a password or random text to end the lock.";
-        color: Theme.muted; font-size: Theme.secondary-size; wrap: word-wrap;
-    }
+    until-unlocked := ProtectionGuard { label: "Until I unlock it"; checked: true; }
     if root.list-guards: ProtectionGuard { label: "Block uninstalling"; checked <=> root.guard-uninstall; }
     if root.list-guards: ProtectionGuard { label: "Block stopping the service"; checked <=> root.guard-service; }
     if root.list-guards: ProtectionGuard { label: "Block editing the list"; checked <=> root.guard-editing; }
-    method := UnlockMethod {}
-    HorizontalLayout {
-        alignment: end; spacing: 8px;
-        if root.show-cancel: ActionButton { label: "Cancel"; clicked => { root.cancel(); } }
-        ActionButton {
-            primary: true;
-            label: root.list-guards ? (until-unlocked.checked ? "Lock until unlocked" : "Lock for \{minutes.text} min") : root.action;
-            enabled: method.ready && (until-unlocked.checked ? method.method != 2 : minutes.text != "");
-            clicked => {
-                root.protect(method.method, until-unlocked.checked ? "" : minutes.text, method.length, method.password,
-                    root.guard-uninstall, root.guard-service, root.guard-editing);
-                method.clear-password();
-            }
-        }
+    method := UnlockMethod { allow-wait: !until-unlocked.checked; }
+    if root.notice != "": Copy {
+        text: root.notice; color: Theme.warning; wrap: word-wrap; accessible-live-region: polite;
     }
 }
 
@@ -207,8 +210,8 @@ export component ProtectionUnlock inherits VerticalLayout {
     }
     HorizontalLayout {
         alignment: end; spacing: 8px;
-        ActionButton { label: "Cancel"; clicked => { password.text = ""; root.cancel(); } }
-        ActionButton {
+        ContentButton { label: "Cancel"; clicked => { password.text = ""; root.cancel(); } }
+        ContentButton {
             label: root.action; primary: true;
             enabled: root.challenge == "" ? password.text != "" : root.response == root.challenge;
             clicked => { root.submit(); }

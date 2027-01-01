@@ -333,6 +333,23 @@ export component DashboardLayoutTestWindow inherits Window {
     dashboard := DashboardPage {}
 }
 
+export component ProtectionLayoutTestWindow inherits Window {
+    default-font-family: "Inter Variable";
+    background: Theme.canvas;
+    in property <bool> allowance;
+    out property <bool> opened: modal.is-open;
+    public function open() { modal.show(); }
+    modal := TimedProtection {
+        width: root.width;
+        height: root.height;
+        list-guards: !root.allowance;
+        title: root.allowance ? "Lock the daily allowance for news and research websites"
+            : "Lock the block list for weekday focus and personal projects";
+        protect => { modal.close(); }
+        cancel => { modal.close(); }
+    }
+}
+
 export component OverrideFooterTestWindow inherits Window {
     background: Theme.canvas;
     out property <bool> opened: modal.is-open;
@@ -580,7 +597,7 @@ export component WebsitesWindow inherits Window {
     in property <string> override-title;
     out property <bool> modal-active: root.protection-dialog != 0 || root.confirmation != ""
         || root.name-open || root.override-open || root.schedule-dialog != 0;
-    private property <bool> action-modal-active: root.protection-dialog != 0 || root.confirmation != ""
+    private property <bool> action-modal-active: root.protection-dialog == 2 || root.confirmation != ""
         || root.name-open || root.override-open;
     changed action-modal-active => {
         if root.action-modal-active { action-modal.show(); }
@@ -875,7 +892,7 @@ export component WebsitesWindow inherits Window {
         }
         page-entry := PageEntry {
             vertical-stretch: 1;
-            enabled: Theme.motion && !root.dashboard-section && !root.startup-pending && !root.minimized;
+            enabled: Theme.motion && root.page != 3 && !root.startup-pending && !root.minimized;
             if root.page == 5: ApplicationsPage {
                 width: min(parent.width, Theme.content-max-width);
                 x: (parent.width - self.width) / 2;
@@ -1337,16 +1354,35 @@ export component WebsitesWindow inherits Window {
     public function celebrate-enable() { celebration.celebrate(); }
     public function stop-celebration() { celebration.stop(); }
 
+    changed protection-dialog => {
+        if root.protection-dialog == 1 { protection-modal.show(); }
+        else { protection-modal.close(); }
+    }
+    protection-modal := TimedProtection {
+        width: root.width;
+        height: root.height;
+        title: root.protection-title;
+        notice: root.protection-notice;
+        list-guards: !root.protection-allowance;
+        protect(method, duration, length, password, uninstall, service, editing) => {
+            root.save-protection(method, duration, length, password, uninstall, service, editing);
+        }
+        cancel => { root.close-protection(); }
+    }
+
     action-modal := Modal {
         width: root.width;
         height: root.height;
         panel-width: root.protection-dialog == 2 ? 700px : 478px;
         fixed-body: root.override-open;
-        action-label: root.name-open ? "Create" : "";
-        action-enabled: root.list-name != "";
-        accept-action => { root.create-list(root.list-name); }
+        action-label: root.name-open ? "Create" : root.confirmation != "" ? "Confirm" : "";
+        action-enabled: !root.name-open || root.list-name != "";
+        accept-action => {
+            if root.name-open { root.create-list(root.list-name); }
+            else if root.confirmation != "" { root.confirm-pending(); }
+        }
         cancel => { root.cancel-pending(); }
-        if root.protection-dialog != 0: VerticalLayout {
+        if root.protection-dialog == 2: VerticalLayout {
             spacing: 10px;
             HorizontalLayout {
                 spacing: Theme.control-gap;
@@ -1354,19 +1390,10 @@ export component WebsitesWindow inherits Window {
                     alignment: center;
                     Image {
                         width: 18px; height: 18px; colorize: root.protection-allowance ? Theme.accent-text : Theme.warning;
-                        source: root.protection-dialog == 1 ? @image-url("lock.svg") : @image-url("lock-open.svg");
+                        source: @image-url("lock-open.svg");
                     }
                 }
                 Copy { text: root.protection-title; font-size: Theme.section-title-size; font-weight: Theme.heading-weight; wrap: word-wrap; }
-            }
-            if root.protection-dialog == 1: TimedProtection {
-                list-guards: !root.protection-allowance;
-                default-indefinite: true;
-                show-cancel: true;
-                protect(method, duration, length, password, uninstall, service, editing) => {
-                    root.save-protection(method, duration, length, password, uninstall, service, editing);
-                }
-                cancel => { root.close-protection(); }
             }
             if root.protection-dialog == 2: MindfulUnlock {
                 step: root.mindful-step;
@@ -1393,15 +1420,8 @@ export component WebsitesWindow inherits Window {
                 text: root.protection-notice; color: Theme.warning; wrap: word-wrap; accessible-live-region: polite;
             }
         }
-        if root.confirmation != "": VerticalLayout {
-            spacing: Theme.card-gap;
-            Copy { text: root.confirmation; wrap: word-wrap; accessible-live-region: polite; font-size: 18px; }
-            HorizontalLayout {
-                alignment: end;
-                spacing: Theme.control-gap;
-                ActionButton { label: "Cancel"; outlined: true; clicked => { root.cancel-pending(); } }
-                ActionButton { label: "Confirm"; primary: true; clicked => { root.confirm-pending(); } }
-            }
+        if root.confirmation != "": Copy {
+            text: root.confirmation; wrap: word-wrap; accessible-live-region: polite; font-size: 18px;
         }
         if root.name-open: VerticalLayout {
             spacing: Theme.card-gap;
