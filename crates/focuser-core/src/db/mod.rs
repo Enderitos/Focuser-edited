@@ -377,19 +377,11 @@ impl Database {
 
     /// Get a setting value by key.
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|e| FocuserError::Database(e.to_string()))?;
-        match conn.query_row(
-            "SELECT value FROM settings WHERE key = ?1",
-            rusqlite::params![key],
-            |row| row.get(0),
-        ) {
-            Ok(value) => Ok(Some(value)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(FocuserError::Database(e.to_string())),
-        }
+        self.conn_lock()?
+            .prepare_cached("SELECT value FROM settings WHERE key = ?1")
+            .and_then(|mut stmt| stmt.query_row([key], |row| row.get(0)))
+            .optional()
+            .map_err(|e| FocuserError::Database(e.to_string()))
     }
 
     /// Set a setting value (upsert).
@@ -400,7 +392,7 @@ impl Database {
             .map_err(|e| FocuserError::Database(e.to_string()))?;
         conn.execute(
             "INSERT INTO settings (key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = ?2",
+             ON CONFLICT(key) DO UPDATE SET value = ?2 WHERE settings.value IS NOT ?2",
             rusqlite::params![key, value],
         )
         .map_err(|e| FocuserError::Database(e.to_string()))?;
@@ -565,7 +557,17 @@ impl Database {
         }
 
         let bounds = range.map(|(from, to)| (from.to_string(), to.to_string()));
-        let mut sql = String::from(
+        // Keep the range predicates indexable. Only the all-time ranking
+        // needs to consider events outside the selected dates.
+        let (dates, timestamps) = if range.is_some() {
+            (
+                "WHERE date BETWEEN ?1 AND ?2",
+                "WHERE timestamp >= ?1 AND timestamp < date(?2, '+1 day')",
+            )
+        } else {
+            ("", "")
+        };
+        let mut sql = format!(
             "WITH hosts AS (
                 SELECT date, domain_or_app AS original,
                        CASE WHEN domain_or_app GLOB 'www.*.*'
@@ -573,11 +575,11 @@ impl Database {
                             THEN substr(domain_or_app, 5) ELSE domain_or_app END AS name,
                        blocked_attempts, duration_seconds
                 FROM statistics
-                WHERE ?1 IS NULL OR date BETWEEN ?1 AND ?2
+                {dates}
             ), events AS (
                 SELECT substr(timestamp, 1, 10) AS date, domain_or_app, count(*) AS attempts
                 FROM blocked_events
-                WHERE ?1 IS NULL OR timestamp >= ?1 AND timestamp < date(?2, '+1 day')
+                {timestamps}
                 GROUP BY 1, 2
             ), daily AS (
                 SELECT h.name, h.date, sum(h.duration_seconds) AS seconds,
@@ -597,11 +599,11 @@ impl Database {
               ORDER BY sum(attempts) DESC, sum(seconds) DESC, name LIMIT 10"
         });
         let mut stmt = conn
-            .prepare(&sql)
+            .prepare_cached(&sql)
             .map_err(|e| FocuserError::Database(e.to_string()))?;
         let rows = stmt
             .query_map(
-                rusqlite::params![bounds.as_ref().map(|b| &b.0), bounds.as_ref().map(|b| &b.1)],
+                rusqlite::params_from_iter(bounds.iter().flat_map(|(from, to)| [from, to])),
                 |row| {
                     Ok(UsageStat {
                         domain_or_app: row.get(0)?,
@@ -1261,6 +1263,14 @@ mod tests {
         // Set and get
         db.set_setting("grace_period", "60").unwrap();
         assert_eq!(db.get_setting("grace_period").unwrap(), Some("60".into()));
+
+        // Repeating a save must not invalidate unchanged dashboard data.
+        let revision = Database::stats_revision(&db.conn_lock().unwrap()).unwrap();
+        db.set_setting("grace_period", "60").unwrap();
+        assert_eq!(
+            Database::stats_revision(&db.conn_lock().unwrap()).unwrap(),
+            revision
+        );
 
         // Upsert
         db.set_setting("grace_period", "120").unwrap();

@@ -171,7 +171,7 @@ pub fn start_session(
     let prev_enabled = block_list.enabled;
 
     // Enable the block list for the work phase (will be toggled per phase).
-    let mut updated = block_list.clone();
+    let mut updated = block_list;
     updated.enabled = true;
     updated.updated_at = focuser_common::blocking_time::utc_now();
     eng.db().update_block_list(&updated)?;
@@ -364,8 +364,7 @@ pub fn build_status(db: &Database) -> Result<Option<PomodoroStatus>> {
         return Ok(None);
     };
     let block_list_name = db
-        .get_block_list(session.block_list_id)
-        .map(|bl| bl.name)
+        .focus_list_name(session.block_list_id)
         .unwrap_or_else(|_| "(unknown)".into());
     let now = focuser_common::blocking_time::utc_now();
     let remaining = session.remaining_secs(now);
@@ -401,6 +400,20 @@ mod tests {
             },
             true,
         )
+    }
+
+    #[test]
+    fn live_status_follows_list_renames_without_restarting_the_session() {
+        let list = focuser_common::types::BlockList::new("Original");
+        let mut engine = engine_with(&list);
+        start_session(&mut engine, list.id, PomodoroConfig::CLASSIC, 0).unwrap();
+        let mut renamed = engine.db().get_block_list(list.id).unwrap();
+        renamed.name = "Renamed".into();
+        engine.db().update_block_list(&renamed).unwrap();
+        assert_eq!(
+            build_status(engine.db()).unwrap().unwrap().block_list_name,
+            "Renamed"
+        );
     }
 
     #[test]

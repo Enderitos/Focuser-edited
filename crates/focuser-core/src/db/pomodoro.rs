@@ -162,15 +162,23 @@ impl Database {
         *self.active_session.lock().unwrap() = None;
     }
 
+    // Live countdowns need only the current name. Read the same column used
+    // to label phase history, so list edits are visible on the next poll.
+    pub(crate) fn focus_list_name(&self, id: EntityId) -> Result<String> {
+        self.conn_lock()?
+            .prepare_cached("SELECT name FROM block_lists WHERE id = ?1")
+            .and_then(|mut query| query.query_row([id.to_string()], |row| row.get(0)))
+            .map_err(db_error)
+    }
+
     /// Latest ended row, used to avoid reloading an unchanged range.
     pub fn focus_history_revision(&self) -> Result<i64> {
         let conn = self.conn_lock()?;
-        conn.query_row(
+        conn.prepare_cached(
             "SELECT coalesce((SELECT id FROM pomodoro_phases WHERE ended_at IS NOT NULL
                 ORDER BY id DESC LIMIT 1), 0)",
-            [],
-            |row| row.get(0),
         )
+        .and_then(|mut query| query.query_row([], |row| row.get(0)))
         .map_err(db_error)
     }
 
