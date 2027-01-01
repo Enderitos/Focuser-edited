@@ -51,7 +51,18 @@ impl Drop for Object {
         if !self.0.is_invalid() {
             // SAFETY: This object is owned here and no longer selected into a DC.
             unsafe {
-                if !DeleteObject(self.0).as_bool() {
+                #[cfg(test)]
+                windows::Win32::Foundation::SetLastError(windows::Win32::Foundation::WIN32_ERROR(
+                    0,
+                ));
+                let deleted = DeleteObject(self.0).as_bool();
+                #[cfg(test)]
+                {
+                    // DeleteObject does not document an extended error. Log it only as a clue.
+                    let error = (!deleted).then(|| windows::Win32::Foundation::GetLastError().0);
+                    tests::record_deletion(self.0, deleted, error);
+                }
+                if !deleted {
                     tracing::warn!("Could not release a dark tray GDI object");
                 }
             }
@@ -183,10 +194,21 @@ impl Style {
                 None
             } else {
                 let result = self.style_rows(menu, rows, dc);
-                SelectObject(dc, old);
+                let restored = SelectObject(dc, old);
+                #[cfg(not(test))]
+                let _ = restored;
+                #[cfg(test)]
+                if restored != self.font.0 {
+                    eprintln!(
+                        "prepare: font restore returned {restored:?}; expected {:?}",
+                        self.font.0
+                    );
+                }
                 result
             };
             if !DeleteDC(dc).as_bool() {
+                #[cfg(test)]
+                eprintln!("prepare: DeleteDC failed for {dc:?}");
                 return None;
             }
             result
@@ -347,7 +369,13 @@ impl Style {
                     HBRUSH(GetStockObject(DC_BRUSH).0),
                 );
             } else {
-                SelectObject(dc, self.font.0);
+                let previous_font = SelectObject(dc, self.font.0);
+                #[cfg(not(test))]
+                let _ = previous_font;
+                #[cfg(test)]
+                if previous_font.is_invalid() {
+                    eprintln!("paint: SelectObject(font) failed for {dc:?}");
+                }
                 SetBkMode(dc, TRANSPARENT);
                 SetTextColor(
                     dc,
@@ -400,7 +428,13 @@ impl Style {
                     );
                 }
             }
-            let _ = RestoreDC(dc, saved);
+            let restored = RestoreDC(dc, saved);
+            #[cfg(not(test))]
+            let _ = restored;
+            #[cfg(test)]
+            if !restored.as_bool() {
+                eprintln!("paint: RestoreDC failed for {dc:?}, saved={saved}");
+            }
         }
     }
 }

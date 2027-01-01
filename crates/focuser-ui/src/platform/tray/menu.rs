@@ -282,7 +282,17 @@ fn track_dark(window: HWND, anchor: RECT, rows: &[Row]) -> Option<usize> {
 fn track(window: HWND, anchor: RECT, menu: &Popup, options: TRACK_POPUP_MENU_FLAGS) -> usize {
     // SAFETY: Both handles and the exclusion rectangle stay alive through tracking.
     unsafe {
-        let _ = SetForegroundWindow(window);
+        let foreground_requested = SetForegroundWindow(window);
+        #[cfg(not(test))]
+        let _ = foreground_requested;
+        #[cfg(test)]
+        {
+            eprintln!(
+                "tracking: owner={window:?}, foreground={:?}, requested={foreground_requested:?}",
+                GetForegroundWindow()
+            );
+            windows::Win32::Foundation::SetLastError(windows::Win32::Foundation::WIN32_ERROR(0));
+        }
         let placement = TPMPARAMS {
             cbSize: size_of::<TPMPARAMS>() as u32,
             rcExclude: anchor,
@@ -295,7 +305,16 @@ fn track(window: HWND, anchor: RECT, menu: &Popup, options: TRACK_POPUP_MENU_FLA
             window,
             Some(&placement),
         );
-        let _ = PostMessageW(window, WM_NULL, WPARAM(0), LPARAM(0));
+        #[cfg(test)]
+        let last_error = (selected.0 == 0).then(|| windows::Win32::Foundation::GetLastError().0);
+        let posted = PostMessageW(window, WM_NULL, WPARAM(0), LPARAM(0));
+        #[cfg(not(test))]
+        let _ = posted;
+        #[cfg(test)]
+        eprintln!(
+            "tracking: result={}, raw last error={last_error:?}, WM_NULL={posted:?}",
+            selected.0
+        );
         selected.0 as usize
     }
 }

@@ -1,9 +1,14 @@
-use super::super::{Popup, track_dark};
+use std::time::{Duration, Instant};
+
+use super::super::{Popup, track, track_dark};
 use super::*;
 use windows::{
     Win32::{
-        Foundation::{HINSTANCE, WPARAM},
-        System::LibraryLoader::GetModuleHandleW,
+        Foundation::{GetLastError, HINSTANCE, SetLastError, WIN32_ERROR, WPARAM},
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            Threading::{GR_GDIOBJECTS, GetCurrentProcess, GetGuiResources},
+        },
         UI::Input::KeyboardAndMouse::*,
     },
     core::w,
@@ -30,14 +35,67 @@ fn sample_rows() -> Vec<Row> {
     ]
 }
 
+thread_local! {
+    static FAILED_DELETIONS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+pub(super) fn record_deletion(object: HGDIOBJ, success: bool, raw_last_error: Option<u32>) {
+    eprintln!("DeleteObject({object:?}): success={success}, raw last error={raw_last_error:?}");
+    if !success {
+        FAILED_DELETIONS.set(FAILED_DELETIONS.get() + 1);
+    }
+}
+
+fn gdi_count() -> u32 {
+    // SAFETY: The current-process pseudohandle needs no cleanup.
+    unsafe {
+        SetLastError(WIN32_ERROR(0));
+        let count = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        if count == 0 {
+            let error = GetLastError();
+            assert_eq!(error.0, 0, "GetGuiResources failed");
+        }
+        count
+    }
+}
+
+fn inspect_font(font: HGDIOBJ) -> (u32, i32) {
+    let mut info = LOGFONTW::default();
+    // SAFETY: GetObjectW can write at most the size of the supplied LOGFONTW.
+    unsafe {
+        let kind = GetObjectType(font);
+        let bytes = GetObjectW(
+            font,
+            size_of::<LOGFONTW>() as i32,
+            Some((&raw mut info).cast()),
+        );
+        (kind, bytes)
+    }
+}
+
 #[test]
 fn dark_menu_resources_accessible_names_and_dpi() {
     assert!(!supports_dark(HCF_HIGHCONTRASTON));
     assert!(supports_dark(HIGHCONTRASTW_FLAGS(0)));
     let rows = sample_rows();
     let mut previous_height = 0;
+    let mut live_after_drop = Vec::new();
+    FAILED_DELETIONS.set(0);
     for dpi in [96, 120, 144, 192] {
-        for _ in 0..8 {
+        let baseline = gdi_count();
+        let unselected = Style::for_dpi(HWND::default(), dpi, 1400).unwrap();
+        let font = unselected.font.0;
+        let before = inspect_font(font);
+        drop(unselected);
+        // SAFETY: A flush completes pending operations on this same GDI thread.
+        assert!(unsafe { GdiFlush() }.as_bool());
+        eprintln!(
+            "{dpi} DPI, never selected: font={font:?}, before={before:?}, after={:?}, GDI {baseline}->{}",
+            inspect_font(font),
+            gdi_count()
+        );
+        for cycle in 0..8 {
+            let baseline = gdi_count();
             let mut style = Style::for_dpi(HWND::default(), dpi, 1400).unwrap();
             let menu = Popup::from_rows(&rows).unwrap();
             style.prepare(menu.0, &rows).unwrap();
@@ -115,15 +173,29 @@ fn dark_menu_resources_accessible_names_and_dpi() {
                 // DeleteObject can be batched on the calling thread. Inspect the
                 // handles only after GDI has executed queued operations.
                 assert!(GdiFlush().as_bool());
+                eprintln!(
+                    "{dpi} DPI cycle {cycle}: GDI {baseline}->{}, font={:?}, font (type, bytes)={:?}",
+                    gdi_count(),
+                    resources[0],
+                    inspect_font(resources[0])
+                );
                 for (name, object) in ["font", "background", "highlight"]
                     .into_iter()
                     .zip(resources)
                 {
-                    assert_eq!(GetObjectType(object), 0, "{name} at {dpi} DPI");
+                    let kind = GetObjectType(object);
+                    if kind != 0 {
+                        live_after_drop.push((dpi, cycle, name, object, kind));
+                    }
                 }
             }
         }
     }
+    assert!(
+        FAILED_DELETIONS.get() == 0 && live_after_drop.is_empty(),
+        "{} DeleteObject failures; handles still typed after drop: {live_after_drop:?}",
+        FAILED_DELETIONS.get()
+    );
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -134,9 +206,17 @@ enum Scenario {
     Capture,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum MenuKind {
+    Plain,
+    Dark,
+}
+
 #[derive(Clone, Copy)]
 struct Run {
+    kind: MenuKind,
     scenario: Scenario,
+    first: bool,
     input_count: u32,
     expected_input_count: u32,
     observed_menu: bool,
@@ -154,6 +234,26 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     // SAFETY: Preserves the original message and native structure pointers.
     if let Some(result) = unsafe { message(hwnd, msg, wp.0, lp) } {
         return result;
+    }
+    if matches!(
+        msg,
+        WM_NULL
+            | WM_ACTIVATE
+            | WM_CANCELMODE
+            | WM_CAPTURECHANGED
+            | WM_ENTERMENULOOP
+            | WM_EXITMENULOOP
+            | WM_LBUTTONDOWN
+            | WM_LBUTTONUP
+            | WM_NCLBUTTONDOWN
+            | WM_NCLBUTTONUP
+            | WM_KEYDOWN
+            | WM_KEYUP
+    ) {
+        eprintln!(
+            "owner message {msg:#06x}: wparam={:#x}, lparam={:#x}",
+            wp.0, lp.0
+        );
     }
     RUN.with(|slot| {
         if let Some(mut run) = slot.get() {
@@ -223,7 +323,11 @@ unsafe extern "system" fn drive_menu(hwnd: HWND, _: u32, _: usize, _: u32) {
                 run.timed_out = true;
                 slot.set(Some(run));
                 if owns_menu {
-                    capture(&run.menus[..run.count], "dark-tray-failure.ppm");
+                    let filename = match run.kind {
+                        MenuKind::Plain => "plain-tray-failure.ppm",
+                        MenuKind::Dark => "dark-tray-failure.ppm",
+                    };
+                    capture(&run.menus[..run.count], filename);
                 }
                 let _ = EndMenu();
                 return;
@@ -233,6 +337,13 @@ unsafe extern "system" fn drive_menu(hwnd: HWND, _: u32, _: usize, _: u32) {
             }
             run.observed_menu = true;
             if run.expected_input_count == 0 {
+                if run.first {
+                    let filename = match run.kind {
+                        MenuKind::Plain => "plain-tray-root.ppm",
+                        MenuKind::Dark => "dark-tray-root.ppm",
+                    };
+                    capture(&run.menus[..run.count], filename);
+                }
                 (run.input_count, run.expected_input_count) = match run.scenario {
                     Scenario::Escape => keys(&[VK_ESCAPE]),
                     Scenario::Open => keys(&[VK_O]),
@@ -248,8 +359,21 @@ unsafe extern "system" fn drive_menu(hwnd: HWND, _: u32, _: usize, _: u32) {
                                 },
                             },
                         });
-                        let sent = if SetCursorPos(30, 30).is_ok() {
-                            SendInput(&mouse, size_of::<INPUT>() as i32)
+                        let mut rect = RECT::default();
+                        let sent = if GetClientRect(hwnd, &mut rect).is_ok() {
+                            let mut point = POINT {
+                                x: rect.right / 2,
+                                y: rect.bottom - 24,
+                            };
+                            // The point must be inside the owner client area and outside the popup.
+                            if ClientToScreen(hwnd, &mut point).as_bool()
+                                && WindowFromPoint(point) == hwnd
+                                && SetCursorPos(point.x, point.y).is_ok()
+                            {
+                                SendInput(&mouse, size_of::<INPUT>() as i32)
+                            } else {
+                                0
+                            }
                         } else {
                             0
                         };
@@ -269,6 +393,53 @@ unsafe extern "system" fn drive_menu(hwnd: HWND, _: u32, _: usize, _: u32) {
             slot.set(Some(run));
         }
     });
+}
+
+fn between_scenarios(hwnd: HWND) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_millis(250);
+    // SAFETY: This runs on the fixture's window thread, outside TrackPopupMenuEx.
+    unsafe {
+        let thread = GetWindowThreadProcessId(hwnd, None);
+        loop {
+            let mut msg = MSG::default();
+            while Instant::now() < deadline
+                && PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool()
+            {
+                if msg.message == WM_QUIT {
+                    return Err("unexpected WM_QUIT between popup invocations".into());
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            let mut gui = GUITHREADINFO {
+                cbSize: size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            GetGUIThreadInfo(thread, &mut gui).map_err(|error| error.to_string())?;
+            let foreground = GetForegroundWindow();
+            let queued = GetQueueStatus(QS_MOUSE | QS_KEY) >> 16;
+            let down =
+                [VK_LBUTTON, VK_RBUTTON, VK_ESCAPE].map(|key| GetAsyncKeyState(key.0.into()) < 0);
+            let in_menu = gui.flags.0 & (GUI_INMENUMODE.0 | GUI_POPUPMENUMODE.0) != 0;
+            eprintln!(
+                "between popups: foreground={foreground:?}, active={:?}, focus={:?}, capture={:?}, menu={:?}, flags={:?}, queued={queued:#x}, down={down:?}",
+                gui.hwndActive, gui.hwndFocus, gui.hwndCapture, gui.hwndMenuOwner, gui.flags
+            );
+            if queued == 0 && !down.contains(&true) && !in_menu && gui.hwndCapture.is_invalid() {
+                return if foreground == hwnd {
+                    Ok(())
+                } else {
+                    Err("fixture lost foreground ownership between popup invocations".into())
+                };
+            }
+            if Instant::now() >= deadline {
+                return Err(
+                    "input, capture, or menu mode did not settle between popup invocations".into(),
+                );
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 struct RestoreCursor(POINT);
@@ -296,6 +467,7 @@ fn interactive_dark_menu_tracking() {
             ..Default::default()
         };
         assert_ne!(RegisterClassW(&definition), 0);
+        let dpi_scope = super::super::PhysicalDpi::enter();
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             class,
@@ -311,7 +483,6 @@ fn interactive_dark_menu_tracking() {
             None,
         )
         .unwrap();
-        let dpi_scope = super::super::PhysicalDpi::enter();
         let mut original_cursor = POINT::default();
         if SetForegroundWindow(hwnd).as_bool()
             && GetForegroundWindow() == hwnd
@@ -325,19 +496,32 @@ fn interactive_dark_menu_tracking() {
                 bottom: 310,
             };
             let rows = sample_rows();
-            let result = (|| -> Result<(), String> {
-                for scenario in [
-                    Scenario::Escape,
-                    Scenario::ClickOutside,
-                    Scenario::Escape,
-                    Scenario::Escape,
-                    Scenario::Open,
-                    Scenario::Capture,
-                ] {
-                    eprintln!("Starting native dark tray scenario {scenario:?}");
+            // Run the same dismissal sequence on the same owner and anchor.
+            // The plain control uses the dark path's notification flags so the
+            // fixture can observe popup initialization in both cases.
+            let dismissals = [Scenario::Escape, Scenario::ClickOutside, Scenario::Escape];
+            let run_cases = |kind, extra: &[Scenario]| -> Result<(), String> {
+                SetCursorPos(original_cursor.x, original_cursor.y)
+                    .map_err(|error| error.to_string())?;
+                let mut failures = Vec::new();
+                for (index, scenario) in dismissals
+                    .into_iter()
+                    .chain(extra.iter().copied())
+                    .enumerate()
+                {
+                    eprintln!("{kind:?} scenario {}: {scenario:?}", index + 1);
+                    between_scenarios(hwnd).map_err(|error| {
+                        format!(
+                            "scenario {} {scenario:?}: {error}; prior failures: {failures:?}",
+                            index + 1
+                        )
+                    })?;
+                    let baseline = gdi_count();
                     TICKS.set(0);
                     RUN.set(Some(Run {
+                        kind,
                         scenario,
+                        first: index == 0,
                         input_count: 0,
                         expected_input_count: 0,
                         observed_menu: false,
@@ -352,9 +536,16 @@ fn interactive_dark_menu_tracking() {
                             "{scenario:?}: could not start the desktop input driver"
                         ));
                     }
-                    let selected = track_dark(hwnd, anchor, &rows);
+                    let selected = match kind {
+                        MenuKind::Plain => Popup::from_rows(&rows)
+                            .ok()
+                            .map(|menu| track(hwnd, anchor, &menu, TRACK_POPUP_MENU_FLAGS(0))),
+                        MenuKind::Dark => track_dark(hwnd, anchor, &rows),
+                    };
                     let _ = KillTimer(hwnd, timer);
                     let run = RUN.replace(None).expect("active fixture");
+                    assert!(GdiFlush().as_bool());
+                    eprintln!("{kind:?} {scenario:?}: GDI {baseline}->{}", gdi_count());
                     let expected = if matches!(scenario, Scenario::Open) {
                         1
                     } else {
@@ -368,22 +559,38 @@ fn interactive_dark_menu_tracking() {
                         || !IsWindow(hwnd).as_bool()
                         || (matches!(scenario, Scenario::Capture) && !run.reached_nested_menu)
                     {
-                        return Err(format!(
-                            "{scenario:?}: selected={selected:?}, menu observed={}, input sent={}/{}, popup count={}, timeout={}",
+                        failures.push(format!(
+                            "scenario {} {scenario:?}: selected={selected:?}, menu observed={}, input sent={}/{}, popup count={}, timeout={}",
+                            index + 1,
                             run.observed_menu,
                             run.input_count,
                             run.expected_input_count,
                             run.count,
                             run.timed_out
                         ));
+                        eprintln!("{kind:?} failure: {}", failures.last().unwrap());
+                    } else {
+                        eprintln!("{kind:?} scenario {} passed", index + 1);
                     }
                 }
-                Ok(())
-            })();
+                if failures.is_empty() {
+                    Ok(())
+                } else {
+                    Err(failures.join("\n"))
+                }
+            };
+            let plain = run_cases(MenuKind::Plain, &[]);
+            let dark = run_cases(
+                MenuKind::Dark,
+                &[Scenario::Escape, Scenario::Open, Scenario::Capture],
+            );
             drop(dpi_scope);
             DestroyWindow(hwnd).unwrap();
             UnregisterClassW(class, instance).unwrap();
-            result.unwrap_or_else(|error| panic!("Native desktop scenario incomplete: {error}"));
+            assert!(
+                plain.is_ok() && dark.is_ok(),
+                "Native desktop scenarios incomplete:\nplain={plain:?}\ndark={dark:?}"
+            );
             return;
         }
 
