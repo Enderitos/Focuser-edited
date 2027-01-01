@@ -3,6 +3,10 @@ name: Windows native prototype test installer
 on:
   workflow_call:
     inputs:
+      approve_public_artifacts:
+        type: boolean
+        required: false
+        default: false
       variant:
         type: string
         required: true
@@ -54,11 +58,14 @@ jobs:
             'refs/heads/codex/stage-6e-packaging-hardening'
           )
           $personalException = $env:PERSONAL_EXCEPTION -ceq 'true'
+          if ($personalException -and '${{ github.event.repository.visibility }}' -ceq 'public' -and '${{ inputs.approve_public_artifacts }}' -cne 'true') {
+            throw 'Explicit approval is required for public artifact exposure.'
+          }
           $final = $personalException -or $env:GITHUB_REF -ceq 'refs/heads/codex/focuser-1.0-final'
           if ($final) {
             if ($env:GITHUB_REPOSITORY -cne 'Enderitos/Focuser-edited' -or
                 $env:NATIVE_VARIANT -cne 'native-slint' -or
-                ($personalException -and $env:SOURCE_SHA -cne '9779b351f5ed3386a9aca995a3795ceb628410b9') -or
+                ($personalException -and $env:SOURCE_SHA -cne '0033dec8c10e89bfe33f55bd3127ba5ca1649cc7') -or
                 (!$personalException -and $env:SOURCE_SHA -cne $env:GITHUB_SHA) -or
                 $env:GITHUB_SHA -cne $env:PACKAGING_WORKFLOW_SHA) {
               throw 'Personal 1.0 setup requires the exact upstream Slint source and workflow revision.'
@@ -193,7 +200,7 @@ jobs:
               $validation = Find-ValidatedRun 'windows-tray-dashboard-checks.yml' 'focused' @(
                 'Verify Defender is active', 'Test native tray and protected Quit',
                 'Test Dashboard and Slint lifecycle', 'Compile the classic native fallback'
-              ) $env:SOURCE_SHA 52990508298
+              ) $env:SOURCE_SHA 53113794245
               if (-not $validation) { throw 'Missing successful Windows validation for the pinned application commit.' }
               "EXACT_SOURCE_WINDOWS_CI=$($validation.id)" >> $env:GITHUB_ENV
               "ORDINARY_CI=$($preview.id)" >> $env:GITHUB_ENV

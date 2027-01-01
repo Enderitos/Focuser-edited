@@ -4,6 +4,11 @@ on:
   push:
     branches: [native-win32-website-management, codex/slint-websites-ci, native-win32-watchdog, codex/stage-6a-windows-reliability, codex/stage-6b-native-recovery, codex/stage-6c-extension-reliability, codex/stage-6d-scheduling-startup, codex/focuser-1.0-final]
   workflow_dispatch:
+    inputs:
+      approve_public_artifacts:
+        description: Approve public exposure of personal-use payload artifacts
+        type: boolean
+        default: false
 
 concurrency:
   group: windows-slint-preview-${{ github.event_name == 'push' && github.run_attempt == '1' && github.ref || github.run_id }}
@@ -13,7 +18,7 @@ permissions:
   contents: read
 
 env:
-  SOURCE_SHA: ${{ github.repository == 'Enderitos/Focuser-edited' && github.ref_name == 'codex/focuser-1.0-personal-4833de2' && github.event_name == 'workflow_dispatch' && '9779b351f5ed3386a9aca995a3795ceb628410b9' || github.sha }}
+  SOURCE_SHA: ${{ github.repository == 'Enderitos/Focuser-edited' && github.ref_name == 'codex/focuser-1.0-personal-4833de2' && github.event_name == 'workflow_dispatch' && '0033dec8c10e89bfe33f55bd3127ba5ca1649cc7' || github.sha }}
   PERSONAL_EXCEPTION: ${{ github.repository == 'Enderitos/Focuser-edited' && github.ref_name == 'codex/focuser-1.0-personal-4833de2' && github.event_name == 'workflow_dispatch' }}
   SOURCE_BRANCH: ${{ github.ref_name }}
   PREVIEW_CI: ${{ github.run_id }}
@@ -51,6 +56,10 @@ jobs:
           env-vars: ImageOS ImageVersion
           cache-bin: 'false'
           cache-workspace-crates: 'false'
+      - name: Require public artifact exposure approval
+        if: env.PERSONAL_EXCEPTION == 'true' && github.event.repository.visibility == 'public' && inputs.approve_public_artifacts != true
+        run: throw "Explicit approval is required for public artifact exposure."
+        shell: pwsh
       - name: Pin the approved payload signer
         if: env.PERSONAL_EXCEPTION == 'true'
         shell: pwsh
@@ -65,7 +74,7 @@ jobs:
           $actual = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0 -or $actual -cne $env:SOURCE_SHA) { throw 'Unexpected personal source commit.' }
           $tree = git rev-parse 'HEAD^{tree}'
-          if ($LASTEXITCODE -ne 0 -or $tree -cne 'afb0194ed20f2acdffdec0b502e02ec67a0d12bc') { throw 'Unexpected personal source tree.' }
+          if ($LASTEXITCODE -ne 0 -or $tree -cne 'b6ed14dbc5aaef0d2b145f7d0fa9a3a384a5c6d4') { throw 'Unexpected personal source tree.' }
           if (git status --porcelain) { throw 'Personal source is dirty.' }
       - name: Check native runtime dependencies
         shell: pwsh

@@ -3,6 +3,10 @@ name: Windows x64 test build
 on:
   workflow_dispatch:
     inputs:
+      approve_public_artifacts:
+        description: Approve public exposure of personal-use installer artifacts
+        type: boolean
+        default: false
       variant:
         description: Installer variant or the existing security comparison
         type: choice
@@ -48,6 +52,7 @@ jobs:
       variant: ${{ inputs.variant }}
       source_sha: ${{ inputs.source_sha }}
       payload_run_id: ${{ inputs.payload_run_id }}
+      approve_public_artifacts: ${{ inputs.approve_public_artifacts }}
 
   compare:
     if: inputs.variant == 'security-comparison'
