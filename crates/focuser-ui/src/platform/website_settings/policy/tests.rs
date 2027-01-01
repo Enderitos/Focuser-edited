@@ -246,14 +246,25 @@ fn daily_and_shared_allowance_edits_use_engine_validation() {
         )
         .is_err()
     );
-    assert!(execute(&state, shared_command(id, "10").unwrap()).is_err());
+    assert!(matches!(
+        execute(&state, shared_command(id, "0").unwrap()),
+        Err(CommandError::Validation(_))
+    ));
+    // A list without weekly hours is All Time and can have a shared budget.
+    execute(&state, shared_command(id, "10").unwrap()).unwrap();
+    let list = read_list(&state, id).unwrap();
+    assert!(list.schedule.is_none());
+    assert_eq!(list.shared_allowance.unwrap().minutes, 10);
     execute(
         &state,
         schedule_command(id, "Tue 14:30 15:45", false).unwrap(),
     )
     .unwrap();
-    execute(&state, shared_command(id, "10").unwrap()).unwrap();
-    assert!(execute(&state, schedule_command(id, "", true).unwrap()).is_err());
+    execute(&state, shared_command(id, "15").unwrap()).unwrap();
+    execute(&state, schedule_command(id, "", true).unwrap()).unwrap();
+    let list = read_list(&state, id).unwrap();
+    assert!(list.schedule.is_none());
+    assert_eq!(list.shared_allowance.unwrap().minutes, 15);
     execute(
         &state,
         daily_command(allowance, UPDATE, "901", false, false).unwrap(),
