@@ -51,7 +51,9 @@ impl Drop for Object {
         if !self.0.is_invalid() {
             // SAFETY: This object is owned here and no longer selected into a DC.
             unsafe {
-                let _ = DeleteObject(self.0);
+                if !DeleteObject(self.0).as_bool() {
+                    tracing::warn!("Could not release a dark tray GDI object");
+                }
             }
         }
     }
@@ -169,10 +171,10 @@ impl Style {
     }
 
     pub(super) fn prepare(&mut self, menu: HMENU, rows: &[Row]) -> Option<()> {
-        // SAFETY: This DC is acquired and released here. The font is restored before release,
-        // including when preparing any row fails.
+        // SAFETY: A private memory DC is destroyed on this thread before the menu
+        // is tracked. The selected font cannot outlive this DC's preparation scope.
         unsafe {
-            let dc = GetDC(self.owner);
+            let dc = CreateCompatibleDC(None);
             if dc.is_invalid() {
                 return None;
             }
@@ -184,7 +186,9 @@ impl Style {
                 SelectObject(dc, old);
                 result
             };
-            ReleaseDC(self.owner, dc);
+            if !DeleteDC(dc).as_bool() {
+                return None;
+            }
             result
         }
     }

@@ -52,14 +52,19 @@ jobs:
       - name: Test native tray and protected Quit
         shell: pwsh
         run: |
-          if ('${{ steps.scope.outputs.tray_only }}' -eq 'true') {
-            $env:FOCUSER_TRAY_CAPTURE = Join-Path $env:RUNNER_TEMP 'focuser-tray-preview'
-          }
           $PSNativeCommandUseErrorActionPreference = $true
           $ErrorActionPreference = 'Stop'
           $cargoArgs = @('--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'focuser-ui', '--no-default-features', '--features', 'native-slint', '--bin', 'focuser-ui')
           cargo test @cargoArgs platform::tray:: -- --skip native_tray_dispatches_shell_and_http_events --test-threads=1 --show-output
           cargo test @cargoArgs -- platform::tray::tests::native_tray_dispatches_shell_and_http_events --exact
+      - name: Exercise the dark tray menu on the Windows desktop
+        if: ${{ !cancelled() && steps.defender.outcome == 'success' && steps.scope.outputs.tray_only == 'true' }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ErrorActionPreference = 'Stop'
+          $env:FOCUSER_TRAY_CAPTURE = Join-Path $env:RUNNER_TEMP 'focuser-tray-preview'
+          cargo test --locked --target x86_64-pc-windows-msvc -p focuser-ui --no-default-features --features native-slint --bin focuser-ui -- platform::tray::menu::dark::tests::interactive_dark_menu_tracking --exact --ignored --nocapture
       - name: Repeat the Allowances preview regression
         if: ${{ !cancelled() && steps.defender.outcome == 'success' && steps.scope.outputs.tray_only != 'true' }}
         shell: pwsh
@@ -119,7 +124,7 @@ jobs:
         shell: pwsh
         run: |
           $directory = Join-Path $env:RUNNER_TEMP 'focuser-tray-preview'
-          if (Test-Path (Join-Path $directory 'dark-tray-submenus.ppm')) {
+          if (Test-Path (Join-Path $directory 'dark-tray-*.ppm')) {
             python .github/scripts/convert_preview_png.py $directory
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             'available=true' >> $env:GITHUB_OUTPUT
@@ -131,5 +136,5 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: focuser-dark-tray-png
-          path: ${{ runner.temp }}/focuser-tray-preview/dark-tray-submenus.png
+          path: ${{ runner.temp }}/focuser-tray-preview/dark-tray-*.png
           if-no-files-found: error

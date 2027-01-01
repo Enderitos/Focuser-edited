@@ -84,19 +84,49 @@ fn dark_menu_resources_accessible_names_and_dpi() {
                 assert!(measure.itemHeight >= scale(24, dpi) as u32);
                 assert!(measure.itemHeight >= previous_height);
                 previous_height = measure.itemHeight;
+                let dc = CreateCompatibleDC(None);
+                assert!(!dc.is_invalid());
+                let initial_font = GetCurrentObject(dc, OBJ_FONT);
+                let draw = DRAWITEMSTRUCT {
+                    CtlType: ODT_MENU,
+                    hwndItem: HWND(leaf.0),
+                    hDC: dc,
+                    rcItem: RECT {
+                        right: measure.itemWidth as i32,
+                        bottom: measure.itemHeight as i32,
+                        ..Default::default()
+                    },
+                    itemData: info.dwItemData,
+                    ..Default::default()
+                };
+                let painted = message(owner, WM_DRAWITEM, 0, LPARAM((&raw const draw) as isize));
+                let final_font = GetCurrentObject(dc, OBJ_FONT);
+                let deleted = DeleteDC(dc);
+                assert_eq!(painted, Some(LRESULT(1)));
+                assert_eq!(
+                    final_font, initial_font,
+                    "painting must restore the caller's font"
+                );
+                assert!(deleted.as_bool());
                 drop(menu);
                 drop(active);
                 assert!(!IsMenu(submenu).as_bool());
                 assert!(!IsMenu(leaf).as_bool());
-                for object in resources {
-                    assert_eq!(GetObjectType(object), 0);
+                // DeleteObject can be batched on the calling thread. Inspect the
+                // handles only after GDI has executed queued operations.
+                assert!(GdiFlush().as_bool());
+                for (name, object) in ["font", "background", "highlight"]
+                    .into_iter()
+                    .zip(resources)
+                {
+                    assert_eq!(GetObjectType(object), 0, "{name} at {dpi} DPI");
                 }
             }
         }
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Scenario {
     Escape,
     ClickOutside,
@@ -107,7 +137,9 @@ enum Scenario {
 #[derive(Clone, Copy)]
 struct Run {
     scenario: Scenario,
-    acted: bool,
+    input_count: u32,
+    expected_input_count: u32,
+    observed_menu: bool,
     reached_nested_menu: bool,
     timed_out: bool,
     menus: [HMENU; 3],
@@ -133,54 +165,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     slot.set(Some(run));
                 }
             }
-            // SAFETY: A test action may only target the foreground fixture.
-            if msg == WM_ENTERIDLE
-                && wp.0 == MSGF_MENU as usize
-                && unsafe { GetForegroundWindow() } == hwnd
-            {
-                if !run.acted {
-                    run.acted = true;
-                    slot.set(Some(run));
-                    match run.scenario {
-                        Scenario::Escape => keys(&[VK_ESCAPE]),
-                        Scenario::Open => keys(&[VK_O]),
-                        Scenario::Capture => keys(&[VK_HOME, VK_DOWN, VK_RIGHT, VK_HOME, VK_RIGHT]),
-                        Scenario::ClickOutside => {
-                            // SAFETY: This opt-in runner test owns the foreground and restores the cursor.
-                            unsafe {
-                                let _ = SetCursorPos(30, 30);
-                                let mouse =
-                                    [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP].map(|flags| INPUT {
-                                        r#type: INPUT_MOUSE,
-                                        Anonymous: INPUT_0 {
-                                            mi: MOUSEINPUT {
-                                                dwFlags: flags,
-                                                ..Default::default()
-                                            },
-                                        },
-                                    });
-                                SendInput(&mouse, size_of::<INPUT>() as i32);
-                            }
-                        }
-                    }
-                } else if matches!(run.scenario, Scenario::Capture)
-                    && run.count == 3
-                    && !run.reached_nested_menu
-                {
-                    // SAFETY: The menus are open on this thread during this callback.
-                    unsafe { capture(&run.menus) };
-                    run.reached_nested_menu = true;
-                    slot.set(Some(run));
-                    keys(&[VK_ESCAPE, VK_ESCAPE, VK_ESCAPE]);
-                }
-            }
         }
     });
     // SAFETY: Standard default handling for the temporary fixture.
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
 
-fn keys(keys: &[VIRTUAL_KEY]) {
+fn keys(keys: &[VIRTUAL_KEY]) -> (u32, u32) {
     let input: Vec<_> = keys
         .iter()
         .flat_map(|key| {
@@ -197,22 +188,87 @@ fn keys(keys: &[VIRTUAL_KEY]) {
         })
         .collect();
     // SAFETY: The input array lives through the call and is only used by this opt-in fixture.
-    unsafe {
-        SendInput(&input, size_of::<INPUT>() as i32);
-    }
+    (
+        unsafe { SendInput(&input, size_of::<INPUT>() as i32) },
+        input.len() as u32,
+    )
 }
 
-unsafe extern "system" fn deadline(_: HWND, _: u32, _: usize, _: u32) {
+const DRIVER_INTERVAL_MS: u32 = 25;
+const DRIVER_TIMEOUT_TICKS: u32 = 80;
+thread_local! {
+    static TICKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+unsafe extern "system" fn drive_menu(hwnd: HWND, _: u32, _: usize, _: u32) {
+    // Timer messages are serviced by the native tracking loop. WM_ENTERIDLE is
+    // only an idle notification, and a popup may leave focus on a menu window.
     RUN.with(|slot| {
-        if let Some(mut run) = slot.get() {
-            run.timed_out = true;
+        let Some(mut run) = slot.get() else { return };
+        let ticks = TICKS.get() + 1;
+        TICKS.set(ticks);
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: The current foreground window and its thread ID are queried
+        // synchronously. Only inject input while our fixture owns the active menu.
+        unsafe {
+            let foreground = GetForegroundWindow();
+            let thread = GetWindowThreadProcessId(hwnd, None);
+            let owns_menu = GetGUIThreadInfo(thread, &mut info).is_ok()
+                && info.hwndMenuOwner == hwnd
+                && info.flags.0 & (GUI_INMENUMODE.0 | GUI_POPUPMENUMODE.0) != 0;
+            if ticks >= DRIVER_TIMEOUT_TICKS {
+                run.timed_out = true;
+                slot.set(Some(run));
+                if owns_menu {
+                    capture(&run.menus[..run.count], "dark-tray-failure.ppm");
+                }
+                let _ = EndMenu();
+                return;
+            }
+            if !owns_menu || GetWindowThreadProcessId(foreground, None) != thread {
+                return;
+            }
+            run.observed_menu = true;
+            if run.expected_input_count == 0 {
+                (run.input_count, run.expected_input_count) = match run.scenario {
+                    Scenario::Escape => keys(&[VK_ESCAPE]),
+                    Scenario::Open => keys(&[VK_O]),
+                    Scenario::Capture => keys(&[VK_HOME, VK_DOWN, VK_RIGHT, VK_HOME, VK_RIGHT]),
+                    Scenario::ClickOutside => {
+                        // The fixture is above and to the left of the popup anchor.
+                        let mouse = [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP].map(|flags| INPUT {
+                            r#type: INPUT_MOUSE,
+                            Anonymous: INPUT_0 {
+                                mi: MOUSEINPUT {
+                                    dwFlags: flags,
+                                    ..Default::default()
+                                },
+                            },
+                        });
+                        let sent = if SetCursorPos(30, 30).is_ok() {
+                            SendInput(&mouse, size_of::<INPUT>() as i32)
+                        } else {
+                            0
+                        };
+                        (sent, mouse.len() as u32)
+                    }
+                };
+            } else if matches!(run.scenario, Scenario::Capture)
+                && run.count == run.menus.len()
+                && !run.reached_nested_menu
+            {
+                capture(&run.menus, "dark-tray-submenus.ppm");
+                run.reached_nested_menu = true;
+                let (sent, expected) = keys(&[VK_ESCAPE, VK_ESCAPE, VK_ESCAPE]);
+                run.input_count += sent;
+                run.expected_input_count += expected;
+            }
             slot.set(Some(run));
         }
     });
-    // SAFETY: This test timer runs on the menu's own GUI thread.
-    unsafe {
-        let _ = EndMenu();
-    }
 }
 
 struct RestoreCursor(POINT);
@@ -227,10 +283,8 @@ impl Drop for RestoreCursor {
 }
 
 #[test]
+#[ignore = "requires the dedicated foreground Windows desktop fixture"]
 fn interactive_dark_menu_tracking() {
-    if std::env::var_os("FOCUSER_TRAY_CAPTURE").is_none() {
-        return;
-    }
     // SAFETY: All window, timer and menu objects in this fixture are local to the test thread.
     unsafe {
         let instance = HINSTANCE(GetModuleHandleW(None).unwrap().0);
@@ -271,7 +325,7 @@ fn interactive_dark_menu_tracking() {
                 bottom: 310,
             };
             let rows = sample_rows();
-            let result = (|| {
+            let result = (|| -> Result<(), String> {
                 for scenario in [
                     Scenario::Escape,
                     Scenario::ClickOutside,
@@ -280,52 +334,69 @@ fn interactive_dark_menu_tracking() {
                     Scenario::Open,
                     Scenario::Capture,
                 ] {
+                    eprintln!("Starting native dark tray scenario {scenario:?}");
+                    TICKS.set(0);
                     RUN.set(Some(Run {
                         scenario,
-                        acted: false,
+                        input_count: 0,
+                        expected_input_count: 0,
+                        observed_menu: false,
                         timed_out: false,
                         reached_nested_menu: false,
                         menus: [HMENU::default(); 3],
                         count: 0,
                     }));
-                    let timer = SetTimer(hwnd, 1, 2000, Some(deadline));
+                    let timer = SetTimer(hwnd, 1, DRIVER_INTERVAL_MS, Some(drive_menu));
                     if timer == 0 {
-                        return None;
+                        return Err(format!(
+                            "{scenario:?}: could not start the desktop input driver"
+                        ));
                     }
                     let selected = track_dark(hwnd, anchor, &rows);
                     let _ = KillTimer(hwnd, timer);
-                    let run = RUN.replace(None)?;
-                    let selected = selected?;
-                    assert!(!run.timed_out, "native menu did not respond to input");
-                    assert_eq!(
-                        selected,
-                        if matches!(scenario, Scenario::Open) {
-                            1
-                        } else {
-                            0
-                        }
-                    );
-                    assert!(IsWindow(hwnd).as_bool());
-                    assert!(run.acted);
-                    if matches!(scenario, Scenario::Capture) {
-                        assert!(run.reached_nested_menu, "nested submenu did not open");
+                    let run = RUN.replace(None).expect("active fixture");
+                    let expected = if matches!(scenario, Scenario::Open) {
+                        1
+                    } else {
+                        0
+                    };
+                    if !run.observed_menu
+                        || run.timed_out
+                        || run.input_count == 0
+                        || run.input_count != run.expected_input_count
+                        || selected != Some(expected)
+                        || !IsWindow(hwnd).as_bool()
+                        || (matches!(scenario, Scenario::Capture) && !run.reached_nested_menu)
+                    {
+                        return Err(format!(
+                            "{scenario:?}: selected={selected:?}, menu observed={}, input sent={}/{}, popup count={}, timeout={}",
+                            run.observed_menu,
+                            run.input_count,
+                            run.expected_input_count,
+                            run.count,
+                            run.timed_out
+                        ));
                     }
                 }
-                Some(())
+                Ok(())
             })();
-            if result.is_none() {
-                eprintln!("Dark popup capture unavailable on this Windows desktop");
-            }
-        } else {
-            eprintln!("Interactive menu capture requires an isolated foreground desktop");
+            drop(dpi_scope);
+            DestroyWindow(hwnd).unwrap();
+            UnregisterClassW(class, instance).unwrap();
+            result.unwrap_or_else(|error| panic!("Native desktop scenario incomplete: {error}"));
+            return;
         }
+
         drop(dpi_scope);
         DestroyWindow(hwnd).unwrap();
         UnregisterClassW(class, instance).unwrap();
+        panic!(
+            "Interactive scenarios were not executed: the fixture could not obtain the foreground desktop"
+        );
     }
 }
 
-unsafe fn capture(menus: &[HMENU]) {
+unsafe fn capture(menus: &[HMENU], filename: &str) {
     let Some(dir) = std::env::var_os("FOCUSER_TRAY_CAPTURE") else {
         return;
     };
@@ -412,9 +483,8 @@ unsafe fn capture(menus: &[HMENU]) {
                                 .flat_map(|pixel| [pixel[2], pixel[1], pixel[0]]),
                         );
                         let dir = std::path::PathBuf::from(dir);
-                        let _ = std::fs::create_dir_all(&dir).and_then(|()| {
-                            std::fs::write(dir.join("dark-tray-submenus.ppm"), frame)
-                        });
+                        let _ = std::fs::create_dir_all(&dir)
+                            .and_then(|()| std::fs::write(dir.join(filename), frame));
                     }
                     SelectObject(memory, old);
                 }
