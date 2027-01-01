@@ -342,7 +342,7 @@ impl Database {
             .conn
             .lock()
             .map_err(|e| FocuserError::Database(e.to_string()))?;
-        conn.query_row(
+        conn.query_one(
             "INSERT INTO unlock_challenges (block_list_id, challenge) VALUES (?1, ?2)
              ON CONFLICT(block_list_id) DO UPDATE SET challenge = CASE
                  WHEN length(challenge) = length(excluded.challenge) THEN challenge
@@ -365,7 +365,7 @@ impl Database {
             .conn
             .lock()
             .map_err(|e| FocuserError::Database(e.to_string()))?;
-        match conn.query_row(
+        match conn.query_one(
             "DELETE FROM unlock_challenges WHERE block_list_id = ?1 RETURNING challenge",
             rusqlite::params![list_id.to_string()],
             |row| row.get(0),
@@ -1344,6 +1344,31 @@ mod tests {
                 .unwrap(),
             (revision, None),
         );
+    }
+
+    #[test]
+    fn allowance_unlock_challenge_requires_committed_issue_and_consumption() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("challenge.db");
+        let db = Database::open(&path).unwrap();
+        let id = new_id();
+        db.conn_lock()
+            .unwrap()
+            .busy_timeout(std::time::Duration::ZERO)
+            .unwrap();
+        db.issue_unlock_challenge(id, "first").unwrap();
+        let reader = Connection::open(&path).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT * FROM unlock_challenges")
+            .unwrap();
+        assert!(db.issue_unlock_challenge(id, "longer").is_err());
+        assert!(db.take_unlock_challenge(id).is_err());
+        reader.execute_batch("COMMIT").unwrap();
+        assert_eq!(
+            db.take_unlock_challenge(id).unwrap().as_deref(),
+            Some("first")
+        );
+        assert_eq!(db.take_unlock_challenge(id).unwrap(), None);
     }
 
     #[test]
