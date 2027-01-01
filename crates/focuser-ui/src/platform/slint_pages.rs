@@ -2654,20 +2654,14 @@ mod tests {
 
     #[test]
     fn schedule_actions_keep_list_scope_and_exact_saved_boundaries() {
+        use super::super::slint_visual_tests::setup;
         use chrono::{NaiveTime, Weekday};
         use slint::{
             LogicalPosition, PhysicalSize,
             platform::{PointerEventButton, WindowEvent},
         };
 
-        let surface = MinimalSoftwareWindow::new(Default::default());
-        struct Surface(Rc<MinimalSoftwareWindow>);
-        impl Platform for Surface {
-            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
-                Ok(self.0.clone())
-            }
-        }
-        slint::platform::set_platform(Box::new(Surface(surface.clone()))).unwrap();
+        let (surface, tick) = setup();
         let state = Arc::new(AppState::new_headless(
             BlockEngine::new(Database::open_in_memory().unwrap()).unwrap(),
         ));
@@ -2777,6 +2771,13 @@ mod tests {
         assert_eq!(view.get_schedule_dialog(), 1);
         view.invoke_schedule_close_dialog();
         view.invoke_schedule_mode(false);
+
+        // Start the page entry at the current tick before advancing to its end.
+        tick(0);
+        tick(0);
+        assert_eq!(view.get_page_entry_opacity(), 0.0);
+        tick(250);
+        assert_eq!(view.get_page_entry_opacity(), 1.0);
 
         // Isolate each cell's painted span in the rendered frame. This accounts for
         // the sidebar, both scroll views, and the physical-to-logical scale.
