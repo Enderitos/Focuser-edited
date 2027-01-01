@@ -209,9 +209,9 @@ fn upcoming(eng: &BlockEngine, now: DateTime<Local>) -> Vec<Soon<'_>> {
         .filter(|l| l.applications.iter().any(|r| r.enabled));
     for list in lists {
         // Its hours start. A shared budget is full then, so nothing closes.
-        if !(list.shared_allowance.is_some() && measurable)
+        if list.enabled
+            && !(list.shared_allowance.is_some() && measurable)
             && !active_at(list, now)
-            && active_at(list, ahead)
             && let Some((start, _)) = list
                 .schedule
                 .as_ref()
@@ -251,9 +251,8 @@ fn upcoming(eng: &BlockEngine, now: DateTime<Local>) -> Vec<Soon<'_>> {
         && !active_at(list, now)
     {
         let at = now_utc + chrono::Duration::seconds(session.remaining_secs(now_utc).into());
-        let mut on = list.clone();
-        on.enabled = true;
-        if at <= ahead && active_at(&on, at.with_timezone(&Local)) {
+        // The work phase will re-enable the list. Only its hours matter here.
+        if at <= ahead && list.in_hours_at(at.with_timezone(&Local)) {
             soon.push(Soon {
                 key: format!("{}@{}", session.id, session.phase_started_at),
                 at,
@@ -263,20 +262,18 @@ fn upcoming(eng: &BlockEngine, now: DateTime<Local>) -> Vec<Soon<'_>> {
     }
 
     // An app's own daily limit runs out.
-    for a in db.list_allowances().unwrap_or_default() {
-        let AllowanceMatch::AppExecutable(exe) = &a.target else {
-            continue;
-        };
-        if !a.enabled || eng.shared_covers_app(exe) {
-            continue;
-        }
-        let used = db.get_allowance_used_today(a.id).unwrap_or(0);
-        let left = a.daily_limit_secs.saturating_sub(used);
-        if (1..=WARN_AHEAD_SECS).contains(&i64::from(left)) {
+    for status in db.list_allowance_statuses().unwrap_or_default() {
+        let a = status.allowance;
+        let left = i64::from(status.remaining_secs);
+        if a.enabled
+            && (1..=WARN_AHEAD_SECS).contains(&left)
+            && let AllowanceMatch::AppExecutable(exe) = a.target
+            && !eng.shared_covers_app(&exe)
+        {
             soon.push(Soon {
                 key: format!("{}@{}", a.id, now.date_naive()),
-                at: now_utc + chrono::Duration::seconds(left.into()),
-                closes: Closes::Program(exe.clone()),
+                at: now_utc + chrono::Duration::seconds(left),
+                closes: Closes::Program(exe),
             });
         }
     }

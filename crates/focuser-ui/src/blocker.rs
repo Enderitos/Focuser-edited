@@ -148,7 +148,7 @@ pub fn run_blocking_loop(
             // Sync hosts file — but skip if any browser extension is connected,
             // because the extension provides a better experience (custom block page)
             // while the hosts file just shows a connection error.
-            let any_extension_connected = !crate::api::get_connected_browsers(120).is_empty();
+            let any_extension_connected = crate::api::any_connected_browser(120);
             if any_extension_connected {
                 // Extension handles blocking — clear hosts file so extension can show block page
                 if was_using_hosts {
@@ -166,7 +166,12 @@ pub fn run_blocking_loop(
                 was_using_hosts = true;
                 let mut domains = eng.collect_blocked_domains();
                 // Add allowance-exhausted domains to the hosts set.
-                domains.extend(state.allowance_tracker.blocked_domains(eng.db()));
+                let spent = state.allowance_tracker.blocked_domains(eng.db());
+                if !spent.is_empty() {
+                    domains.extend(spent);
+                    domains.sort_unstable();
+                    domains.dedup();
+                }
                 // Remove domains that currently have an active (non-exhausted)
                 // allowance — they should be reachable until the daily quota
                 // runs out. Matches any subdomain too.
@@ -174,8 +179,6 @@ pub fn run_blocking_loop(
                 if !exceptions.is_empty() {
                     domains.retain(|d| !any_host_matches(&exceptions, d));
                 }
-                domains.sort();
-                domains.dedup();
                 sync_hosts_file(&domains);
             }
 
@@ -906,8 +909,11 @@ fn replace_section(content: &str, domains: &[String]) -> String {
         result.push_str(HOSTS_NOTE);
         result.push('\n');
         for domain in std::iter::once(first).chain(domains) {
-            result.push_str(&format!("127.0.0.1 {domain}\n"));
-            result.push_str(&format!("::1 {domain}\n"));
+            result.push_str("127.0.0.1 ");
+            result.push_str(domain);
+            result.push_str("\n::1 ");
+            result.push_str(domain);
+            result.push('\n');
         }
         result.push_str(HOSTS_END);
         result.push('\n');

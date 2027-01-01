@@ -149,26 +149,46 @@ static CONNECTED_BROWSERS: Mutex<Option<HashMap<BrowserType, BrowserHeartbeat>>>
 /// - Browser navigation events: onCommitted + onCompleted for the same URL
 /// - Service worker restarts: extension's local dedup state lost
 /// - Chrome retrying failed loads
-static RECENT_REPORTS: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
-const REPORT_DEDUP_WINDOW_SECS: u64 = 3;
+static RECENT_REPORTS: Mutex<Option<RecentReports>> = Mutex::new(None);
+const REPORT_WINDOW: Duration = Duration::from_secs(3);
 
-/// Returns true if this domain should be recorded (not a duplicate of a recent report).
+#[derive(Default)]
+struct RecentReports {
+    last_cleanup: Option<Instant>,
+    seen: HashMap<String, Instant>,
+}
+
+impl RecentReports {
+    fn record(&mut self, key: &str, now: Instant) -> bool {
+        // Expiry is checked on every lookup. Sweep unrelated keys only once
+        // per window, including when the next report follows an idle spell.
+        if self
+            .last_cleanup
+            .is_none_or(|at| now.duration_since(at) >= REPORT_WINDOW)
+        {
+            self.seen
+                .retain(|_, at| now.duration_since(*at) < REPORT_WINDOW);
+            self.last_cleanup = Some(now);
+        }
+        if let Some(last) = self.seen.get_mut(key) {
+            if now.duration_since(*last) < REPORT_WINDOW {
+                return false;
+            }
+            *last = now;
+        } else {
+            self.seen.insert(key.to_owned(), now);
+        }
+        true
+    }
+}
+
 fn should_record_blocked(tracking_key: &str) -> bool {
     let now = Instant::now();
-    let mut guard = RECENT_REPORTS.lock().unwrap();
-    let map = guard.get_or_insert_with(HashMap::new);
-
-    // Cleanup old entries (keep only recent ones)
-    let window = std::time::Duration::from_secs(REPORT_DEDUP_WINDOW_SECS * 4);
-    map.retain(|_, ts| now.duration_since(*ts) < window);
-
-    if let Some(last) = map.get(tracking_key)
-        && now.duration_since(*last) < std::time::Duration::from_secs(REPORT_DEDUP_WINDOW_SECS)
-    {
-        return false;
-    }
-    map.insert(tracking_key.to_string(), now);
-    true
+    RECENT_REPORTS
+        .lock()
+        .unwrap()
+        .get_or_insert_with(RecentReports::default)
+        .record(tracking_key, now)
 }
 
 /// Record that a browser's extension was seen (called from API request handler).
@@ -225,6 +245,16 @@ fn connection_time() -> Duration {
 /// [`get_safely_connected_browsers`].
 pub fn get_connected_browsers(timeout_secs: u64) -> std::collections::HashSet<BrowserType> {
     connected_browsers_matching(timeout_secs, |_, _, _| true)
+}
+
+/// Hosts fallback only needs to know whether any heartbeat is fresh.
+pub(crate) fn any_connected_browser(timeout_secs: u64) -> bool {
+    let guard = CONNECTED_BROWSERS.lock().unwrap();
+    let now = connection_time();
+    let cutoff = Duration::from_secs(timeout_secs);
+    guard
+        .as_ref()
+        .is_some_and(|map| map.values().any(|hb| hb.is_recent(now, cutoff)))
 }
 
 /// Get the set of browsers whose extension was seen within the timeout and
@@ -985,7 +1015,7 @@ fn api_report_blocked(body: &str, state: &AppState) -> (&'static str, String) {
     let tracking_key = parsed["tracking_key"].as_str().unwrap_or(domain);
 
     // Server-side dedup: only record if this exact tracking_key wasn't recorded
-    // within the last REPORT_DEDUP_WINDOW_SECS seconds. This handles multi-tab,
+    // within REPORT_WINDOW. This handles multi-tab,
     // navigation redirects, service worker restarts, and duplicate event sources.
     let recorded = should_record_blocked(tracking_key);
 
@@ -1215,6 +1245,21 @@ mod tests {
     use focuser_common::allowance::AllowanceMatch;
     use focuser_common::types::{BlockList, ExceptionRule, WebsiteRule};
     use focuser_core::{BlockEngine, Database};
+
+    #[test]
+    fn report_window_expires_per_key_even_between_sweeps() {
+        let mut reports = super::RecentReports::default();
+        let now = std::time::Instant::now();
+        let second = std::time::Duration::from_secs(1);
+        assert!(reports.record("a", now));
+        assert!(reports.record("b", now + second));
+        assert!(!reports.record("a", now + second * 2));
+        assert!(reports.record("a", now + second * 3));
+        assert!(!reports.record("b", now + second * 3));
+        assert!(reports.record("b", now + second * 4));
+        assert!(reports.record("c", now + second * 10));
+        assert_eq!(reports.seen.len(), 1);
+    }
 
     #[test]
     fn listener_reports_persistent_failure_after_bounded_retries() {
