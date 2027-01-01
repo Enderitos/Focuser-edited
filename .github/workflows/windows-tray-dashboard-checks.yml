@@ -2,7 +2,7 @@ name: Windows tray and Dashboard checks
 
 on:
   push:
-    branches: [codex/focuser-1.0-tray-dashboard-fixes, codex/focuser-1.0-ui-refinement]
+    branches: [codex/focuser-1.0-tray-dashboard-fixes, codex/focuser-1.0-ui-refinement, codex/focuser-1.0-optimization]
   workflow_dispatch:
 
 permissions:
@@ -49,6 +49,16 @@ jobs:
         id: defender
         shell: powershell
         run: ./.github/scripts/require_test_defender.ps1
+      # Manual verification stays cache-free. Keep test dependencies isolated
+      # from release, payload and packaging builds and exclude workspace binaries.
+      - name: Cache Windows test dependencies
+        if: github.repository == 'Enderitos/Focuser-edited' && github.event_name == 'push'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: tray-tests-${{ github.ref_name }}-windows-2025-x86_64-pc-windows-msvc-${{ hashFiles('Cargo.lock') }}
+          env-vars: ImageOS ImageVersion
+          cache-bin: 'false'
+          cache-workspace-crates: 'false'
       - name: Test native tray and protected Quit
         shell: pwsh
         run: |
@@ -98,13 +108,12 @@ jobs:
           $cargoArgs = @('--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'focuser-ui', '--no-default-features', '--features', 'native-slint', '--bin', 'focuser-ui')
           cargo test @cargoArgs platform::slint_websites
           cargo test @cargoArgs platform::slint_backend::tests::duplicate_block_list_ipc_keeps_verifiers_in_the_backend -- --exact
-          cargo test --locked --target x86_64-pc-windows-msvc -p focuser-core -p focuser-app --lib duplicate_block_list
-          cargo test @cargoArgs allowance -- --skip platform::slint_websites
-          cargo test @cargoArgs blocker::tests::
-          cargo test @cargoArgs foreground_watcher
-          cargo test --locked --target x86_64-pc-windows-msvc -p focuser-core --lib allowance
-          cargo test --locked --target x86_64-pc-windows-msvc -p focuser-common --lib windows_folder
-          cargo test --locked --target x86_64-pc-windows-msvc -p focuser-app --lib daily_allowance_lock
+          # Multiple libtest filters are alternatives. Keep process-global HTTP
+          # state in a separate, serial process as in the wire validation suite.
+          cargo test @cargoArgs -- allowance blocker::tests:: foreground_watcher closing::tests:: --skip platform::slint_websites --skip api::tests::
+          cargo test @cargoArgs -- api::tests:: --test-threads=1
+          cargo test --locked --target x86_64-pc-windows-msvc -p focuser-core -p focuser-app -p focuser-common --lib -- duplicate_block_list allowance windows_folder host:: schedule:: pomodoro:: intentional_override::
+          cargo test --locked --target x86_64-pc-windows-msvc -p focuser-native --bin focuser-native --test native_messaging
           cargo test @cargoArgs platform::slint_process::tests::repeated_opens_during_cleanup_wait_for_one_fresh_worker
           cargo test @cargoArgs platform::slint_process::tests::official_http_rules_survive_an_unresponsive_and_terminated_ui
       - name: Compile the classic native fallback

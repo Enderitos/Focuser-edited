@@ -6,6 +6,14 @@ on:
   pull_request:
     branches: [master, main]
 
+permissions:
+  contents: read
+
+# A replacement PR head supersedes the previous checks. Keep every mainline push.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
@@ -21,13 +29,18 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # Only master writes. Branch runs read the cache but do not fill it,
           # which is what kept a 10 GB repo quota at 8.8 GB.
@@ -42,7 +55,7 @@ jobs:
       - name: Build sidecar binaries
         shell: bash
         run: |
-          cargo build -p focuser-cli -p focuser-native
+          cargo build --locked -p focuser-cli -p focuser-native
           mkdir -p crates/focuser-ui/binaries
           host=$(rustc -vV | awk '/^host:/ {print $2}')
           ext=""
@@ -51,56 +64,27 @@ jobs:
             cp "target/debug/$bin$ext" "crates/focuser-ui/binaries/$bin-$host$ext"
           done
 
+      # Build, binding export and tests share the same checkout, sidecars
+      # and dependency graph on each runner. No binaries cross job boundaries.
+      - name: Build all crates
+        id: build
+        run: cargo build --locked --workspace
+
       - name: Run tests
-        run: cargo test --workspace --verbose
+        run: cargo test --locked --workspace
 
       - name: Run clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-  build-check:
-    name: Build check (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          # Only master writes. Branch runs read the cache but do not fill it,
-          # which is what kept a 10 GB repo quota at 8.8 GB.
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libasound2-dev
-
-      - name: Build sidecar binaries
+      - name: Check generated bindings for drift
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.build.outcome == 'success' }}
         shell: bash
         run: |
-          cargo build -p focuser-cli -p focuser-native
-          mkdir -p crates/focuser-ui/binaries
-          host=$(rustc -vV | awk '/^host:/ {print $2}')
-          ext=""
-          [ "${{ runner.os }}" = "Windows" ] && ext=".exe"
-          for bin in focuser-cli focuser-native; do
-            cp "target/debug/$bin$ext" "crates/focuser-ui/binaries/$bin-$host$ext"
-          done
-
-      - name: Build all crates
-        run: cargo build --workspace
+          cargo run --locked -p focuser-ui -- --export-bindings
+          git diff --exit-code -- crates/focuser-ui/frontend/src/bindings.ts
 
   frontend:
     name: Frontend
@@ -110,21 +94,18 @@ jobs:
         working-directory: crates/focuser-ui/frontend
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: crates/focuser-ui/frontend/package-lock.json
 
-      - name: Install
+      - name: Install and compile messages via postinstall
         run: npm ci
-
-      # `postinstall` already does this, but nothing else compiles without it,
-      # so make the dependency visible rather than implicit in a lifecycle hook.
-      - name: Compile messages
-        run: npm run paraglide
 
       - name: Lint and format
         run: npx biome check .
@@ -138,40 +119,6 @@ jobs:
       - name: Build
         run: npx vite build
 
-  bindings:
-    name: Bindings are up to date
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Linux dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libasound2-dev
-
-      # focuser-ui declares these as Tauri sidecars, so its build script
-      # refuses to run until they exist — even though exporting bindings does
-      # not use them.
-      - name: Build sidecar binaries
-        shell: bash
-        run: |
-          cargo build -p focuser-cli -p focuser-native
-          mkdir -p crates/focuser-ui/binaries
-          host=$(rustc -vV | awk '/^host:/ {print $2}')
-          for bin in focuser-cli focuser-native; do
-            cp "target/debug/$bin" "crates/focuser-ui/binaries/$bin-$host"
-          done
-
-      # Generated from Rust, so a stale committed copy means the frontend is
-      # typechecking against a backend that no longer exists.
-      - name: Regenerate
-        run: cargo run -p focuser-ui -- --export-bindings
-
-      - name: Check for drift
-        run: git diff --exit-code -- crates/focuser-ui/frontend/src/bindings.ts
-
   extension:
     name: Extension
     runs-on: ubuntu-latest
@@ -180,9 +127,11 @@ jobs:
         working-directory: extension
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
