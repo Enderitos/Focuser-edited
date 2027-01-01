@@ -313,7 +313,7 @@ pub(super) fn cell_index(index: i32) -> Option<usize> {
     (0..WEEK as i32).contains(&index).then_some(index as usize)
 }
 
-pub(super) fn ending_hours(list: &BlockList) -> bool {
+pub(crate) fn ending_hours(list: &BlockList) -> bool {
     list.schedule.as_ref().is_some_and(|schedule| {
         let total = Week::from_slots(&schedule.time_slots).total();
         schedule.enabled && total > 0 && total < DAY * 7

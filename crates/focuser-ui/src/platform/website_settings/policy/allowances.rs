@@ -71,13 +71,19 @@ impl AllowanceForm {
                 self.shared,
                 &list
                     .shared_allowance
+                    .as_ref()
                     .map(|config| config.minutes.to_string())
                     .unwrap_or_default(),
             );
-            let CommandResult::SharedAllowanceStatus(statuses) =
-                execute(state, Command::GetSharedAllowanceStatus)?
-            else {
-                anyhow::bail!("Unexpected shared allowance response.");
+            let statuses = if list.shared_allowance.is_some() {
+                let CommandResult::SharedAllowanceStatus(statuses) =
+                    execute(state, Command::GetSharedAllowanceStatus)?
+                else {
+                    anyhow::bail!("Unexpected shared allowance response.");
+                };
+                statuses
+            } else {
+                Vec::new()
             };
             let message = match statuses.iter().find(|status| status.block_list_id == id) {
                 Some(status) if status.active => format!(

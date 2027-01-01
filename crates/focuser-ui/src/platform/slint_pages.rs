@@ -14,7 +14,7 @@ mod override_settings;
 #[path = "slint_pages/protection.rs"]
 mod protection;
 #[path = "slint_pages/schedule.rs"]
-mod schedule;
+pub(crate) mod schedule;
 #[path = "slint_pages/settings.rs"]
 mod settings;
 fn format_usage_duration(seconds: u64) -> String {
@@ -1517,6 +1517,22 @@ fn publish_countdown(
     current: ModelRc<slint::SharedString>,
     set: impl FnOnce(ModelRc<slint::SharedString>),
 ) {
+    // A tick usually changes just the last digit. Keep the model and the
+    // other strings intact, including across pauses and repeated refreshes.
+    if let Some(rows) = current
+        .as_any()
+        .downcast_ref::<VecModel<slint::SharedString>>()
+        && rows.row_count() == text.chars().count()
+    {
+        for (index, ch) in text.chars().enumerate() {
+            let mut buf = [0; 4];
+            let digit: &str = ch.encode_utf8(&mut buf);
+            if rows.row_data(index).as_deref() != Some(digit) {
+                rows.set_row_data(index, digit.into());
+            }
+        }
+        return;
+    }
     dashboard::publish_rows(
         current,
         set,
@@ -1578,6 +1594,17 @@ mod tests {
     impl Platform for Offscreen {
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
             Ok(MinimalSoftwareWindow::new(Default::default()))
+        }
+    }
+
+    #[test]
+    fn countdown_reuses_digits_across_ticks_and_hour_boundaries() {
+        let mut digits = ModelRc::default();
+        publish_countdown("1:00:00", digits.clone(), |rows| digits = rows);
+        for text in ["1:00:00", "59:59", "59:58", ""] {
+            publish_countdown(text, digits.clone(), |_| panic!("replaced the digit model"));
+            let rendered: String = digits.iter().map(|digit| digit.to_string()).collect();
+            assert_eq!(rendered, text);
         }
     }
 

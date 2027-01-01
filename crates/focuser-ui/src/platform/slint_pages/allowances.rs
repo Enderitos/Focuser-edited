@@ -1,9 +1,9 @@
-use super::{Page, WebsitesWindow, schedule, tile_tint};
-use crate::platform::slint_backend::{Request, execute};
+use super::{Page, WebsitesWindow, tile_tint};
+use crate::platform::slint_backend::{AllowancePage, Request, execute};
 use focuser_app::{Command, CommandResult, command::AllowanceProtectionStatus};
 use focuser_common::{
     allowance::{AllowanceMatch, AllowanceStatus},
-    types::{BlockList, EntityId},
+    types::EntityId,
 };
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
@@ -60,7 +60,6 @@ pub(super) enum Edit {
     Minutes(i32),
     Enabled(bool),
     Focused(bool),
-    Reset,
     Delete,
 }
 
@@ -98,100 +97,55 @@ impl Page {
     }
 
     fn publish_allowances(&self, view: &WebsitesWindow) -> anyhow::Result<()> {
-        let rows = self.daily_allowances()?;
-        let protections: HashMap<_, _> = self
-            .daily_protection_statuses()?
+        let AllowancePage {
+            rows,
+            protections,
+            lists,
+            website_warning,
+            app_warning,
+        } = self
+            .state
+            .call(Request::AllowanceLists)
+            .map_err(anyhow::Error::msg)?;
+        let protections: HashMap<_, _> = protections
             .into_iter()
             .map(|scope| (scope.id, scope))
             .collect();
-        let (mut shared, shared_sites, shared_apps) = {
-            let lists: Vec<(BlockList, bool)> = self
-                .state
-                .call(Request::AllowanceLists)
-                .map_err(anyhow::Error::msg)?;
-            let mut websites = false;
-            let mut applications = false;
-            let shared: Vec<_> = lists
-                .iter()
-                .map(|(list, protected)| {
-                    let protected = *protected;
-                    if list.shared_allowance.is_some() {
-                        websites |= list.websites.iter().any(|rule| rule.enabled);
-                        applications |= list.applications.iter().any(|rule| rule.enabled);
-                    }
-                    (
-                        list.id,
-                        SharedAllowanceRow {
-                            id: list.id.to_string().into(),
-                            name: list.name.as_str().into(),
-                            locked: protected,
-                            has_hours: schedule::ending_hours(list),
-                            minutes: list
-                                .shared_allowance
-                                .as_ref()
-                                .map_or(0, |cfg| cfg.minutes as i32),
-                            status: "".into(),
-                            progress: 0.0,
-                        },
-                    )
-                })
-                .collect();
-            (shared, websites, applications)
-        };
-        if shared.iter().any(|(_, row)| row.minutes > 0)
-            && let CommandResult::SharedAllowanceStatus(statuses) =
-                execute(&self.state, Command::GetSharedAllowanceStatus)?
-        {
-            let remaining: HashMap<_, _> = statuses
-                .into_iter()
-                .filter(|status| status.active)
-                .map(|status| (status.block_list_id, status.remaining_secs))
-                .collect();
-            for (id, row) in &mut shared {
-                if row.minutes > 0 {
-                    row.progress = remaining.get(id).map_or(0.0, |secs| {
-                        (1.0 - *secs as f32 / (row.minutes as f32 * 60.0)).clamp(0.0, 1.0)
+        let shared = lists
+            .into_iter()
+            .map(|list| {
+                let minutes = list.minutes as i32;
+                let mut row = SharedAllowanceRow {
+                    id: list.id.to_string().into(),
+                    name: list.name.as_str().into(),
+                    locked: list.locked,
+                    has_hours: list.has_hours,
+                    minutes,
+                    status: "".into(),
+                    progress: 0.0,
+                };
+                if minutes > 0 {
+                    row.progress = list.remaining.map_or(0.0, |secs| {
+                        (1.0 - secs as f32 / (minutes as f32 * 60.0)).clamp(0.0, 1.0)
                     });
-                    row.status = match remaining.get(id) {
+                    row.status = match list.remaining {
                         Some(0) => "Used up".into(),
                         Some(secs) => {
-                            format!("{} left", super::format_usage_duration(u64::from(*secs)))
-                                .into()
+                            format!("{} left", super::format_usage_duration(u64::from(secs))).into()
                         }
                         None => "Outside scheduled hours".into(),
                     };
                 }
-            }
-        }
-
-        let website_warning = (shared_sites
-            || rows
-                .iter()
-                .any(|row| matches!(row.allowance.target, AllowanceMatch::Domain(_))))
-            && matches!(
-                execute(&self.state, Command::GetBrowserStatus)?,
-                CommandResult::BrowserStatus(browsers)
-                    if !browsers.iter().any(|browser| browser.extension_connected)
-            );
-        let app_warning = (shared_apps
-            || rows
-                .iter()
-                .any(|row| !matches!(row.allowance.target, AllowanceMatch::Domain(_))))
-            && matches!(
-                execute(&self.state, Command::GetBlockingHealth)?,
-                CommandResult::BlockingHealth(health) if !health.app_usage_measurable
-            );
+                row
+            })
+            .collect();
 
         *self.allowances.all_rows.borrow_mut() = rows
             .iter()
             .map(|row| daily_row(row, protections.get(&row.allowance.id)))
             .collect();
         self.allowances.filter(view.get_allowance_filter());
-        publish_rows(
-            &self.allowances.shared_rows,
-            shared.into_iter().map(|(_, row)| row).collect(),
-            |a, b| a.id == b.id,
-        );
+        publish_rows(&self.allowances.shared_rows, shared, |a, b| a.id == b.id);
         view.set_allowance_protected_edit_limit(
             self.allowances
                 .all_rows
@@ -288,7 +242,6 @@ impl Page {
         let result = (|| {
             let id = id.parse()?;
             let command = match edit {
-                Edit::Reset => Command::AllowanceResetToday { id },
                 Edit::Delete => Command::AllowanceDelete { id },
                 edit => {
                     let mut allowance = self
@@ -303,7 +256,7 @@ impl Page {
                         }
                         Edit::Enabled(enabled) => allowance.enabled = enabled,
                         Edit::Focused(focused) => allowance.strict_mode = focused,
-                        Edit::Reset | Edit::Delete => unreachable!(),
+                        Edit::Delete => unreachable!(),
                     }
                     Command::AllowanceUpdate {
                         id,

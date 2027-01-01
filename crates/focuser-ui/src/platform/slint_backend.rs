@@ -2,8 +2,9 @@
 use super::{slint_process::Client, slint_websites::pages::focus_preferences, tray};
 use crate::{AppState, autostart, sound};
 use chrono::NaiveDate;
-use focuser_app::{Command, CommandResult};
+use focuser_app::{Command, CommandResult, command::AllowanceProtectionStatus};
 use focuser_common::{
+    allowance::{AllowanceMatch, AllowanceStatus},
     pomodoro::PomodoroStatus,
     types::{AppMatchType, BlockList, EntityId, ExceptionRule, Lock, UsageStat, WebsiteRule},
 };
@@ -224,6 +225,87 @@ pub(super) struct DashboardOverview {
     pub statistics: Result<DashboardStatistics, String>,
 }
 
+// Keep rule collections, paths and lock verifiers out of the worker. The
+// allowance editor only needs list identity, display flags and current usage.
+#[derive(Serialize, Deserialize)]
+pub(super) struct AllowanceListRow {
+    pub id: EntityId,
+    pub name: String,
+    pub locked: bool,
+    pub has_hours: bool,
+    pub minutes: u32,
+    pub remaining: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct AllowancePage {
+    pub rows: Vec<AllowanceStatus>,
+    pub protections: Vec<AllowanceProtectionStatus>,
+    pub lists: Vec<AllowanceListRow>,
+    pub website_warning: bool,
+    pub app_warning: bool,
+}
+
+fn allowance_page(state: &AppState) -> Result<AllowancePage, String> {
+    let run = |command| focuser_app::execute(state, command).map_err(|error| error.to_string());
+    let CommandResult::Allowances(rows) = run(Command::AllowanceList)? else {
+        return Err("Unexpected allowance response.".into());
+    };
+    let CommandResult::AllowanceProtectionStatus(protections) =
+        run(Command::GetAllowanceProtectionStatus)?
+    else {
+        return Err("Unexpected allowance protection response.".into());
+    };
+
+    let mut websites = rows
+        .iter()
+        .any(|row| matches!(row.allowance.target, AllowanceMatch::Domain(_)));
+    let mut applications = rows
+        .iter()
+        .any(|row| !matches!(row.allowance.target, AllowanceMatch::Domain(_)));
+    let engine = state.engine.lock().map_err(|_| "engine lock poisoned")?;
+    let focus_lock = engine.locked_focus_session().map(|(id, _)| id);
+    let now = focuser_common::blocking_time::local_now();
+    let mut lists = Vec::with_capacity(engine.block_lists().len());
+    for list in engine.block_lists() {
+        if list.shared_allowance.is_some() {
+            websites |= list.websites.iter().any(|rule| rule.enabled);
+            applications |= list.applications.iter().any(|rule| rule.enabled);
+        }
+        let remaining = engine
+            .db()
+            .shared_status_at(list, now)
+            .map_err(|error| error.to_string())?
+            .filter(|status| status.active)
+            .map(|status| status.remaining_secs);
+        lists.push(AllowanceListRow {
+            id: list.id,
+            name: list.name.clone(),
+            locked: focus_lock == Some(list.id) || list.is_modification_protected(),
+            has_hours: super::slint_websites::pages::schedule::ending_hours(list),
+            minutes: list.shared_allowance.as_ref().map_or(0, |cfg| cfg.minutes),
+            remaining,
+        });
+    }
+    drop(engine);
+
+    // The warning depends only on known extension heartbeats. No running
+    // process inventory, hosts-file probe or extension rule compilation.
+    let website_warning = websites && {
+        let connected = state.connected_browsers();
+        !focuser_common::browser::KNOWN_BROWSERS
+            .iter()
+            .any(|info| connected.contains(&format!("{:?}", info.browser_type)))
+    };
+    Ok(AllowancePage {
+        rows,
+        protections,
+        lists,
+        website_warning,
+        app_warning: applications && !focuser_common::session::app_usage_measurable(),
+    })
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct DashboardLive {
     pub grants: Result<Vec<(String, i64)>, String>,
@@ -253,6 +335,15 @@ fn dashboard_statistics(
         .db()
         .dashboard_history_if_changed(Some((from, to)), known)
         .map_err(|error| error.to_string())?;
+    finish_statistics(engine, revision, rows, ranking_known)
+}
+
+fn finish_statistics(
+    engine: &focuser_core::BlockEngine,
+    revision: (i64, u64),
+    rows: Option<Vec<UsageStat>>,
+    ranking_known: Option<(i64, u64)>,
+) -> Result<DashboardStatistics, String> {
     let (ranking_revision, ranking) = engine
         .db()
         .dashboard_history_if_changed(None, ranking_known)
@@ -399,11 +490,11 @@ pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
                 .checked_sub_days(chrono::Days::new(6))
                 .ok_or("Invalid dashboard activity range.")?;
             let engine = state.engine.lock().map_err(|_| "engine lock poisoned")?;
-            let (activity_revision, activity) = engine
+            let (activity_revision, days) = engine
                 .db()
                 .dashboard_history_if_changed(Some((start, date)), known)
                 .map_err(|error| error.to_string())?;
-            let activity = activity.map(|days| {
+            let activity = days.as_ref().map(|days| {
                 let mut week = [(0, 0); 7];
                 for row in days {
                     if let Some(day) = week.get_mut((row.date - start).num_days() as usize) {
@@ -421,13 +512,20 @@ pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
                 next_unlock_secs: None,
                 activity_revision,
                 activity,
-                statistics: dashboard_statistics(
-                    &engine,
-                    statistics_from,
-                    date,
-                    statistics_known,
-                    ranking_known,
-                ),
+                // Only share the result when both readers requested the same
+                // week and revision. A range change may need rows even when
+                // the activity summary is already current.
+                statistics: if statistics_from == start && statistics_known == known {
+                    finish_statistics(&engine, activity_revision, days, ranking_known)
+                } else {
+                    dashboard_statistics(
+                        &engine,
+                        statistics_from,
+                        date,
+                        statistics_known,
+                        ranking_known,
+                    )
+                },
             };
             let now = focuser_common::blocking_time::local_now();
             let focus_lock = engine.locked_focus_session().map(|(list_id, _)| list_id);
@@ -466,6 +564,7 @@ pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
             let focus = focuser_core::pomodoro::build_status(engine.db())
                 .map_err(|error| error.to_string());
             let history_revision = engine.db().focus_history_revision().ok();
+            drop(engine);
             reply(DashboardLive {
                 grants,
                 focus,
@@ -481,6 +580,7 @@ pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
                 .db()
                 .focus_history(from, to)
                 .map_err(|error| error.to_string())?;
+            drop(engine);
             reply(records)
         }
         Request::DashboardStatistics {
@@ -531,18 +631,11 @@ pub(super) fn dispatch(state: &AppState, request: Request) -> Reply {
                 .iter()
                 .find(|l| l.id == id)
                 .ok_or("This block list no longer exists.")?;
-            reply(list.applications.clone())
-        }
-        Request::AllowanceLists => {
-            let engine = state.engine.lock().map_err(|_| "engine lock poisoned")?;
-            let lists: Vec<(BlockList, bool)> = engine
-                .block_lists()
-                .iter()
-                .map(|list| (list.clone(), engine.is_block_list_protected(list.id)))
-                .collect();
+            let rules = list.applications.clone();
             drop(engine);
-            reply(lists)
+            reply(rules)
         }
+        Request::AllowanceLists => reply(allowance_page(state)?),
         Request::Settings => {
             let (locked, startup_locked, restore_locked) = {
                 let engine = state.engine.lock().map_err(|_| "engine lock poisoned")?;
@@ -785,11 +878,16 @@ mod tests {
                 include_rules: false,
             },
             Request::Command(Box::new(Command::ListBlockLists)),
+            Request::AllowanceLists,
         ] {
             let response = dispatch(&state, request).unwrap().to_string();
             assert!(!response.contains("private-answer-verifier"));
             assert!(!response.contains("private-lock-verifier"));
         }
+        let page = allowance_page(&state).unwrap();
+        assert_eq!(page.lists.len(), 2);
+        assert!(page.lists[0].locked);
+        assert!(!page.lists[1].locked);
         let engine = state.engine.lock().unwrap();
         assert!(engine.block_lists()[0].has_active_protection());
         assert!(!engine.block_lists()[1].has_active_protection());

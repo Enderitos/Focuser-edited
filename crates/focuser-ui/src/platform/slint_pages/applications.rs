@@ -67,6 +67,11 @@ impl Applications {
     }
 
     fn publish(&self, view: &WebsitesWindow) {
+        self.publish_rules();
+        self.publish_discovery(view);
+    }
+
+    fn publish_rules(&self) {
         let rows = self
             .rules
             .iter()
@@ -127,6 +132,9 @@ impl Applications {
             })
             .collect();
         super::sync_rows(&self.rows, rows, |a, b| a.id == b.id);
+    }
+
+    fn publish_discovery(&self, view: &WebsitesWindow) {
         if self.discovered.is_empty() {
             if self.discovery_rows.row_count() > 0 {
                 self.discovery_rows.set_vec(Vec::new());
@@ -193,12 +201,16 @@ impl Applications {
     }
 
     pub(super) fn search(&mut self, view: &WebsitesWindow, query: &str, discovery: bool) {
+        let query = query.trim().to_lowercase();
         if discovery {
-            self.discovery_query = query.trim().to_lowercase();
-        } else {
-            self.query = query.trim().to_lowercase();
+            if self.discovery_query != query {
+                self.discovery_query = query;
+                self.publish_discovery(view);
+            }
+        } else if self.query != query {
+            self.query = query;
+            self.publish_rules();
         }
-        self.publish(view);
     }
 
     pub(super) fn discover(&mut self, view: &WebsitesWindow) {
