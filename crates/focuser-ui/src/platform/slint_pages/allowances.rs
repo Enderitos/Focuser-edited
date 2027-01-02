@@ -331,6 +331,7 @@ fn daily_row(row: &AllowanceStatus, scope: Option<&AllowanceProtectionStatus>) -
     let allowance = &row.allowance;
     let target = allowance.target.display();
     let limit = allowance.daily_limit_secs;
+    let usage_unavailable = row.usage_unavailable();
     AllowanceRow {
         id: allowance.id.to_string().into(),
         target: target.into(),
@@ -358,7 +359,8 @@ fn daily_row(row: &AllowanceStatus, scope: Option<&AllowanceProtectionStatus>) -
         minutes: limit.div_ceil(60) as i32,
         focused: allowance.strict_mode,
         enabled: allowance.enabled,
-        spent: row.exhausted,
+        spent: row.exhausted && !usage_unavailable,
+        usage_unavailable,
         protected: scope.is_some(),
         can_unlock: scope.is_some_and(|scope| scope.can_unlock),
         protection_status: scope
@@ -371,7 +373,14 @@ fn daily_row(row: &AllowanceStatus, scope: Option<&AllowanceProtectionStatus>) -
             })
             .into(),
         shared_pause: row.paused_by_shared,
-        usage: if row.exhausted {
+        usage: if usage_unavailable {
+            if allowance.enabled {
+                "Usage unavailable · Allowance blocked"
+            } else {
+                "Usage unavailable"
+            }
+            .into()
+        } else if row.exhausted {
             format!(
                 "Used all {}, blocked for the rest of today",
                 duration(limit)
@@ -390,4 +399,30 @@ fn daily_row(row: &AllowanceStatus, scope: Option<&AllowanceProtectionStatus>) -
 
 fn duration(seconds: u32) -> String {
     super::format_usage_duration(u64::from(seconds))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daily_allowance_row_distinguishes_unavailable_usage_from_exhaustion() {
+        let allowance = focuser_common::allowance::Allowance::new(
+            AllowanceMatch::Domain("example.com".into()),
+            60,
+            false,
+        );
+        let mut denied = AllowanceStatus::new(allowance.clone(), 0);
+        denied.exhausted = true;
+        denied.remaining_secs = 0;
+        let row = daily_row(&denied, None);
+        assert!(row.usage_unavailable);
+        assert!(!row.spent);
+        assert_eq!(row.usage, "Usage unavailable · Allowance blocked");
+
+        let row = daily_row(&AllowanceStatus::new(allowance, 60), None);
+        assert!(!row.usage_unavailable);
+        assert!(row.spent);
+        assert_eq!(row.progress, 1.0);
+    }
 }

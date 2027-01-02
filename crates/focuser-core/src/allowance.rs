@@ -431,8 +431,21 @@ impl AllowanceTracker {
     }
 
     pub fn blocked_apps(&self, db: &Database) -> Vec<String> {
+        let day = local_now().date_naive();
+        if let Ok(statuses) = db.app_allowance_statuses_on(day) {
+            return statuses
+                .iter()
+                .filter(|status| status.exhausted)
+                .filter_map(|status| match &status.allowance.target {
+                    AllowanceMatch::AppExecutable(name) => Some(name.to_lowercase()),
+                    _ => None,
+                })
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect();
+        }
         let mut inner = self.inner.lock().expect("tracker mutex poisoned");
-        let _ = self.sync_day(&mut inner, db, local_now().date_naive(), false);
+        let _ = self.sync_day(&mut inner, db, day, false);
         inner.blocked_apps.iter().cloned().collect()
     }
 
@@ -648,6 +661,37 @@ mod tests {
             90
         );
         assert_eq!(db.get_allowance_used_on(allowance.id, today).unwrap(), 5);
+    }
+
+    #[test]
+    fn blocked_app_reporting_recovers_after_external_usage_repair() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("allowances.db");
+        let db = Database::open(&path).unwrap();
+        let other = Database::open(&path).unwrap();
+        let app = Allowance::new(
+            AllowanceMatch::AppExecutable("Editor.exe".into()),
+            60,
+            false,
+        );
+        db.create_allowance(&app).unwrap();
+        db.increment_allowance_usage(app.id, 60).unwrap();
+        let tracker = AllowanceTracker::new();
+        tracker.rebuild_from_db(&db).unwrap();
+        assert_eq!(tracker.blocked_apps(&db), ["editor.exe"]);
+
+        let conn = other.conn_lock().unwrap();
+        conn.execute_batch("ALTER TABLE allowance_usage RENAME TO unavailable")
+            .unwrap();
+        assert_eq!(tracker.blocked_apps(&db), ["editor.exe"]);
+        conn.execute_batch("ALTER TABLE unavailable RENAME TO allowance_usage; UPDATE allowance_usage SET used_secs = 5").unwrap();
+        assert!(tracker.blocked_apps(&db).is_empty());
+        conn.execute_batch("UPDATE allowance_usage SET used_secs = 'invalid'")
+            .unwrap();
+        assert_eq!(tracker.blocked_apps(&db), ["editor.exe"]);
+        conn.execute_batch("UPDATE allowance_usage SET used_secs = 5")
+            .unwrap();
+        assert!(tracker.blocked_apps(&db).is_empty());
     }
 
     #[test]

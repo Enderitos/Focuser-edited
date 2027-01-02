@@ -13,6 +13,7 @@ export struct AllowanceRow {
     focused: bool,
     enabled: bool,
     spent: bool,
+    usage-unavailable: bool,
     protected: bool,
     can-unlock: bool,
     protection-status: string,
@@ -249,7 +250,7 @@ export component DailyCard inherits Card {
                 }
             }
         }
-        Rectangle {
+        if !root.item.usage-unavailable: Rectangle {
             height: 4px;
             border-radius: 2px;
             background: #22222e;

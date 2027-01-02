@@ -53,9 +53,7 @@ export function Allowances() {
   // let anyone ask about. Same rule as above: say so rather than show a timer
   // that will never move.
   const health = useBlockingHealth();
-  const hasAppAllowance = (allowances.data ?? []).some(
-    (a) => a.allowance.target.kind !== "Domain",
-  );
+  const hasAppAllowance = (allowances.data ?? []).some((a) => a.allowance.target.kind !== "Domain");
   const appTimingBlind = hasAppAllowance && health.data?.app_usage_measurable === false;
 
   // An allowance with time left opens its site on every list, so the backend
@@ -189,6 +187,7 @@ function AllowanceRow({ status, locked }: { status: AllowanceStatus; locked: boo
   const remove = useDeleteAllowance();
 
   const { allowance: a, used_today_secs: used, remaining_secs: left, exhausted } = status;
+  const usageUnavailable = exhausted && used === 0 && a.daily_limit_secs > 0;
   const target = a.target.kind === "AppFolder" ? a.target.value.path : a.target.value;
   const ratio = a.daily_limit_secs > 0 ? used / a.daily_limit_secs : 0;
 
@@ -213,7 +212,9 @@ function AllowanceRow({ status, locked }: { status: AllowanceStatus; locked: boo
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <p className="truncate font-medium text-foreground text-sm">{target}</p>
-                {exhausted && <Badge tone="destructive">{m.allowances_badge_spent()}</Badge>}
+                {exhausted && !usageUnavailable && (
+                  <Badge tone="destructive">{m.allowances_badge_spent()}</Badge>
+                )}
                 {!a.enabled && <Badge tone="neutral">{m.allowances_badge_paused()}</Badge>}
               </div>
               <p className="mt-0.5 text-faint-foreground text-xs">
@@ -264,16 +265,22 @@ function AllowanceRow({ status, locked }: { status: AllowanceStatus; locked: boo
           </div>
         </div>
 
-        <Progress
-          className="mt-3"
-          value={ratio}
-          tone={exhausted ? "destructive" : ratio > 0.75 ? "warning" : "success"}
-          label={m.allowances_usage_for({ target: target })}
-        />
+        {!usageUnavailable && (
+          <Progress
+            className="mt-3"
+            value={ratio}
+            tone={exhausted ? "destructive" : ratio > 0.75 ? "warning" : "success"}
+            label={m.allowances_usage_for({ target: target })}
+          />
+        )}
         <p id={`allowance-${a.id}-usage`} className="mt-1.5 text-faint-foreground text-xs">
-          {exhausted
-            ? m.allowances_used_all({ limit: formatDuration(a.daily_limit_secs) })
-            : m.allowances_used_left({ used: formatDuration(used), left: formatDuration(left) })}
+          {usageUnavailable
+            ? a.enabled
+              ? m.allowances_usage_unavailable_blocked()
+              : m.allowances_usage_unavailable()
+            : exhausted
+              ? m.allowances_used_all({ limit: formatDuration(a.daily_limit_secs) })
+              : m.allowances_used_left({ used: formatDuration(used), left: formatDuration(left) })}
         </p>
 
         <InlineError error={update.error ?? reset.error ?? remove.error} />

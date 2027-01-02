@@ -923,6 +923,18 @@ mod tests {
         let editor = db.list_allowance_statuses().unwrap();
         assert_eq!(editor[0].allowance.id, bad.id);
         assert!(!editor[0].allowance.enabled);
+        assert!(editor[0].usage_unavailable());
+        assert!(editor[0].exhausted);
+        assert_eq!(editor[0].remaining_secs, 0);
+        for (used, exhausted) in [(0, false), (60, true)] {
+            db.conn_lock()
+                .unwrap()
+                .execute("UPDATE allowance_usage SET used_secs = ?1", [used])
+                .unwrap();
+            let editor = db.list_allowance_statuses().unwrap();
+            assert!(!editor[0].usage_unavailable());
+            assert_eq!(editor[0].exhausted, exhausted);
+        }
     }
 
     #[test]

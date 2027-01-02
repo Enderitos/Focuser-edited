@@ -389,6 +389,8 @@
   "allowances_reset_for": "Reset today's usage for {target}",
   "allowances_delete_for": "Delete allowance for {target}",
   "allowances_usage_for": "Usage for {target}",
+  "allowances_usage_unavailable": "Usage unavailable",
+  "allowances_usage_unavailable_blocked": "Usage unavailable · Allowance blocked",
   "allowances_used_all": "Used all {limit}, blocked for the rest of today",
   "allowances_used_left": "{used} used · {left} left",
   "allowances_extension_needed_title": "Website allowances need the browser extension",

@@ -155,6 +155,12 @@ pub struct AllowanceStatus {
 }
 
 impl AllowanceStatus {
+    /// A denied editor row can have no usable measurement. With a positive
+    /// limit, a real zero cannot exhaust the allowance.
+    pub fn usage_unavailable(&self) -> bool {
+        self.exhausted && self.used_today_secs == 0 && self.allowance.daily_limit_secs > 0
+    }
+
     pub fn new(allowance: Allowance, used_today_secs: u32) -> Self {
         let remaining_secs = allowance.daily_limit_secs.saturating_sub(used_today_secs);
         let exhausted = used_today_secs >= allowance.daily_limit_secs;
