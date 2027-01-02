@@ -545,13 +545,26 @@ export component DashboardPage inherits VerticalLayout {
                                     HorizontalLayout {
                                         height: 26px;
                                         spacing: 12px;
-                                        Copy { text: row.rank; width: 20px; color: Theme.muted; vertical-alignment: center; }
-                                        Image {
-                                            source: row.application ? @image-url("app-window.svg") : @image-url("globe.svg");
-                                            width: Theme.icon-size;
-                                            height: Theme.icon-size;
-                                            y: (parent.height - self.height) / 2;
-                                            colorize: Theme.muted;
+                                        HorizontalLayout {
+                                            horizontal-stretch: 0;
+                                            spacing: 8px;
+                                            Copy {
+                                                text: row.rank;
+                                                width: 24px;
+                                                color: Theme.muted;
+                                                horizontal-alignment: right;
+                                                vertical-alignment: center;
+                                            }
+                                            Rectangle {
+                                                width: Theme.icon-size;
+                                                Image {
+                                                    source: row.application ? @image-url("app-window.svg") : @image-url("globe.svg");
+                                                    width: Theme.icon-size;
+                                                    height: Theme.icon-size;
+                                                    y: (parent.height - self.height) / 2;
+                                                    colorize: Theme.muted;
+                                                }
+                                            }
                                         }
                                         Copy {
                                             text: row.name;

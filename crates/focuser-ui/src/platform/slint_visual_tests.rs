@@ -1192,7 +1192,7 @@ fn dashboard_card_previews_cover_lock_states_and_ranked_columns() {
         .enumerate()
         .map(
             |(index, (name, attempts, recorded, application, share))| DashboardRank {
-                rank: (index + 1).to_string().into(),
+                rank: (if index == 3 { 10 } else { index + 1 }).to_string().into(),
                 name: name.into(),
                 attempts: attempts.into(),
                 recorded: recorded.into(),

@@ -182,12 +182,13 @@ export component DailyCard inherits Card {
                 x: parent.width - self.width;
                 y: parent.stacked ? summary.height + Theme.control-gap : (parent.height - self.height) / 2;
                 width: min(parent.width, self.preferred-group-width);
-                height: self.wrapped ? actions.height + Theme.control-gap + preferences.height : max(actions.height, preferences.height);
+                property <length> heading-height: limit-label.preferred-height + 4px;
+                height: preferences.y + preferences.height;
                 actions := HorizontalLayout {
                     x: parent.wrapped ? parent.width - self.width : 0px;
-                    y: parent.wrapped ? 0px : (parent.height - self.height) / 2;
+                    y: parent.wrapped ? 0px : preferences.y;
                     width: self.preferred-width;
-                    height: self.preferred-height;
+                    height: Theme.control-height;
                     spacing: Theme.control-gap;
                     lock-button := ContentButton {
                         width: Theme.control-height;
@@ -219,18 +220,24 @@ export component DailyCard inherits Card {
                     x: actions.width + Theme.card-gap;
                     width: 1px;
                     height: Theme.compact-control-height;
+                    y: preferences.y + (preferences.height - self.height) / 2;
                     background: Theme.border;
                 }
                 preferences := HorizontalLayout {
                     x: parent.width - self.width;
-                    y: parent.wrapped ? actions.height + Theme.control-gap : (parent.height - self.height) / 2;
+                    y: parent.heading-height + (parent.wrapped ? actions.height + Theme.control-gap : 0px);
                     width: self.preferred-width;
-                    height: self.preferred-height;
+                    height: Theme.control-height;
                     spacing: Theme.card-gap;
-                    VerticalLayout {
-                        spacing: 4px;
-                        Caption { text: "Daily limit"; }
-                        Minutes {
+                    Rectangle {
+                        width: daily-limit.width;
+                        limit-label := Caption {
+                            text: "Daily limit";
+                            height: self.preferred-height;
+                            y: daily-limit.y - self.height - 4px;
+                        }
+                        daily-limit := Minutes {
+                            y: (parent.height - self.height) / 2;
                             value: root.item.minutes;
                             label: "Daily limit for " + root.item.target;
                             maximum: root.item.protected ? root.item.minutes : 1440;
@@ -240,12 +247,16 @@ export component DailyCard inherits Card {
                         }
                     }
                     Caption { text: "Only while focused"; color: Theme.ink; vertical-alignment: center; }
-                    Toggle {
-                        checked: root.item.focused;
-                        enabled: !root.edit-locked;
-                        hint: root.edit-locked ? root.locked-hint : "Only while focused for " + root.item.target;
-                        if root.edit-locked: Tooltip { text: @markdown("\{root.locked-hint}"); }
-                        clicked => { root.toggle-focused(); }
+                    Rectangle {
+                        width: focused-toggle.width;
+                        focused-toggle := Toggle {
+                            y: (parent.height - self.height) / 2;
+                            checked: root.item.focused;
+                            enabled: !root.edit-locked;
+                            hint: root.edit-locked ? root.locked-hint : "Only while focused for " + root.item.target;
+                            if root.edit-locked: Tooltip { text: @markdown("\{root.locked-hint}"); }
+                            clicked => { root.toggle-focused(); }
+                        }
                     }
                 }
             }
