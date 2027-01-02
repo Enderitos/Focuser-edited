@@ -25,7 +25,7 @@ component MetricGrid inherits HorizontalLayout {
         horizontal-stretch: 1;
         min-width: 0px;
         preferred-width: 1px;
-        height: root.compact ? 76px : 112px;
+        height: root.compact ? 94px : 112px;
         border-width: root.compact ? 0px : 1px;
         background: root.compact ? transparent : index == 0
             ? @linear-gradient(180deg, Theme.accent-surface, Theme.card-surface)
@@ -35,7 +35,9 @@ component MetricGrid inherits HorizontalLayout {
         VerticalLayout {
             padding: root.compact ? 8px : Theme.card-inset;
             spacing: root.compact ? 3px : 6px;
+            alignment: start;
             HorizontalLayout {
+                min-height: root.compact ? 19px : 0px;
                 spacing: 7px;
                 Image {
                     source: root.icons[index];
@@ -55,11 +57,15 @@ component MetricGrid inherits HorizontalLayout {
             MetricValue {
                 text: metric.value;
                 font-size: root.compact ? 23px : 29px;
+                min-height: root.compact ? 33px : 0px;
+                vertical-alignment: root.compact ? center : top;
                 font-weight: 650;
                 tint: index == 0 ? Theme.accent-text : Theme.ink;
             }
             if metric.hint != "" && (!root.compact || index == 3): Copy {
                 text: metric.hint;
+                min-height: root.compact ? 18px : 0px;
+                vertical-alignment: center;
                 color: Theme.muted;
                 font-size: Theme.caption-size;
                 overflow: elide;
@@ -77,7 +83,6 @@ component MetricGrid inherits HorizontalLayout {
                     background: Theme.accent-text;
                 }
             }
-            Rectangle { vertical-stretch: 1; }
         }
     }
 }
@@ -437,7 +442,7 @@ export component DashboardPage inherits VerticalLayout {
                         chart := VerticalLayout {
                             x: 0px;
                             y: 0px;
-                            width: parent.stacked ? parent.width : min((parent.width - Theme.card-gap) * 0.70, parent.width - Theme.card-gap - 304px);
+                            width: parent.stacked ? parent.width : min((parent.width - Theme.card-gap) * 0.70, parent.width - Theme.card-gap - 368px);
                             height: self.preferred-height;
                             spacing: Theme.control-gap;
                             if root.dashboard-chart != 0 && root.dashboard-target-count == 0: Copy {
@@ -514,53 +519,65 @@ export component DashboardPage inherits VerticalLayout {
                                 for row in root.dashboard-ranked: Copy { text: row.recorded; accessible-role: none; }
                             }
                         }
-                        ranking := VerticalLayout {
+                        ranking := Card {
+                            border-color: Theme.ink.mix(Theme.border, 0.11);
                             x: parent.stacked ? 0px : chart.width + Theme.card-gap;
                             y: parent.stacked ? chart.height + Theme.card-gap : 0px;
                             width: parent.stacked ? parent.width : parent.width - self.x;
-                            height: self.preferred-height;
-                            spacing: 4px;
-                            SectionTitle { text: "Most blocked · All time"; wrap: word-wrap; }
-                            if root.dashboard-ranked.length == 0: EmptyState {
-                                icon: @image-url("ban.svg");
-                                heading: "No blocked activity";
-                                description: "Blocked attempts will appear here as they are recorded.";
-                            }
-                            if root.dashboard-ranked.length > 0: HorizontalLayout {
-                                spacing: Theme.control-gap;
-                                Rectangle { horizontal-stretch: 1; }
-                                Copy { text: "Attempts"; width: attempt-column.preferred-width; font-size: Theme.caption-size; color: Theme.muted; horizontal-alignment: right; }
-                                Copy { text: "Time recorded"; width: time-column.preferred-width; font-size: Theme.caption-size; color: Theme.muted; horizontal-alignment: right; }
-                            }
-                            for row in root.dashboard-ranked: VerticalLayout {
-                                spacing: 2px;
-                                HorizontalLayout {
-                                    height: 24px;
-                                    spacing: Theme.control-gap;
-                                    Copy { text: row.rank; width: 20px; color: Theme.muted; vertical-alignment: center; }
-                                    Image {
-                                        source: row.application ? @image-url("app-window.svg") : @image-url("globe.svg");
-                                        width: Theme.icon-size; height: Theme.icon-size;
-                                        colorize: Theme.muted;
-                                    }
-                                    Copy {
-                                        text: row.name;
-                                        horizontal-stretch: 1;
-                                        overflow: elide;
-                                        vertical-alignment: center;
-                                        if self.preferred-width > self.width: Tooltip { text: @markdown("\{row.name}"); }
-                                    }
-                                    Copy { text: row.attempts; width: attempt-column.preferred-width; horizontal-alignment: right; vertical-alignment: center; }
-                                    Copy { text: row.recorded; width: time-column.preferred-width; horizontal-alignment: right; vertical-alignment: center; }
+                            height: ranking-content.preferred-height;
+                            ranking-content := VerticalLayout {
+                                padding: 12px;
+                                spacing: 6px;
+                                SectionTitle { text: "Most blocked · All time"; wrap: word-wrap; }
+                                if root.dashboard-ranked.length == 0: EmptyState {
+                                    icon: @image-url("ban.svg");
+                                    heading: "No blocked activity";
+                                    description: "Blocked attempts will appear here as they are recorded.";
                                 }
-                                Rectangle {
-                                    height: 2px;
-                                    background: Theme.border;
+                                if root.dashboard-ranked.length > 0: HorizontalLayout {
+                                    spacing: 12px;
+                                    Rectangle { horizontal-stretch: 1; }
+                                    Copy { text: "Attempts"; width: attempt-column.preferred-width; font-size: Theme.caption-size; color: Theme.muted; horizontal-alignment: right; }
+                                    Copy { text: "Time recorded"; width: time-column.preferred-width; font-size: Theme.caption-size; color: Theme.muted; horizontal-alignment: right; }
+                                }
+                                for row[index] in root.dashboard-ranked: VerticalLayout {
+                                    spacing: 4px;
+                                    HorizontalLayout {
+                                        height: 26px;
+                                        spacing: 12px;
+                                        Copy { text: row.rank; width: 20px; color: Theme.muted; vertical-alignment: center; }
+                                        Image {
+                                            source: row.application ? @image-url("app-window.svg") : @image-url("globe.svg");
+                                            width: Theme.icon-size;
+                                            height: Theme.icon-size;
+                                            y: (parent.height - self.height) / 2;
+                                            colorize: Theme.muted;
+                                        }
+                                        Copy {
+                                            text: row.name;
+                                            min-width: 0px;
+                                            horizontal-stretch: 1;
+                                            overflow: elide;
+                                            vertical-alignment: center;
+                                            if self.preferred-width > self.width: Tooltip { text: @markdown("\{row.name}"); }
+                                        }
+                                        Copy { text: row.attempts; width: attempt-column.preferred-width; horizontal-alignment: right; vertical-alignment: center; }
+                                        Copy { text: row.recorded; width: time-column.preferred-width; horizontal-alignment: right; vertical-alignment: center; }
+                                    }
                                     Rectangle {
-                                        x: 0px;
-                                        width: parent.width * row.share;
-                                        height: parent.height;
-                                        background: Theme.accent-text.with-alpha(0.55);
+                                        height: 2px;
+                                        background: Theme.border;
+                                        Rectangle {
+                                            x: 0px;
+                                            width: parent.width * row.share;
+                                            height: parent.height;
+                                            background: Theme.accent-text.with-alpha(0.55);
+                                        }
+                                    }
+                                    Rectangle {
+                                        height: 1px;
+                                        background: index + 1 < root.dashboard-ranked.length
+                                            ? Theme.ink.mix(Theme.border, 0.07) : transparent;
                                     }
                                 }
                             }

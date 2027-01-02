@@ -1161,6 +1161,104 @@ fn allowance_card_wraps_controls_as_a_group() {
 }
 
 #[test]
+fn dashboard_card_previews_cover_lock_states_and_ranked_columns() {
+    use super::{DashboardLayoutTestWindow, DashboardRank, DashboardStat};
+    use slint::{ModelRc, VecModel};
+
+    let (surface, tick) = setup();
+    let view = DashboardLayoutTestWindow::new().unwrap();
+    view.global::<Theme>().set_reduced_motion(true);
+    view.global::<Theme>().set_desktop_acrylic(true);
+    view.set_ranking(ModelRc::new(VecModel::from(
+        [
+            (
+                "very-long-website-name-that-needs-to-truncate.example",
+                "123456",
+                "3h 21m",
+                false,
+                1.0,
+            ),
+            (
+                "Long application executable name for dashboard alignment.exe",
+                "45678",
+                "52m 31s",
+                true,
+                0.37,
+            ),
+            ("editor.exe", "9", "9s", true, 0.000073),
+            ("example.net", "0", "0s", false, 0.0),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(
+            |(index, (name, attempts, recorded, application, share))| DashboardRank {
+                rank: (index + 1).to_string().into(),
+                name: name.into(),
+                attempts: attempts.into(),
+                recorded: recorded.into(),
+                application,
+                share,
+            },
+        )
+        .collect::<Vec<_>>(),
+    )));
+    view.show().unwrap();
+    for (index, (width, scale, locked, light)) in [
+        (1200, 1.0, false, false),
+        (1200, 1.0, true, true),
+        (760, 1.5, false, true),
+        (760, 1.5, true, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        view.set_locked(locked);
+        view.set_light_backdrop(light);
+        view.set_stats(ModelRc::new(VecModel::from(
+            [
+                ("Blocked today", "4", ""),
+                ("Active lists", "2", ""),
+                ("Rules", "23", ""),
+                (
+                    "Protected lists",
+                    if locked { "1" } else { "0" },
+                    if locked {
+                        "Next unlock in 32s"
+                    } else {
+                        "No lists locked"
+                    },
+                ),
+            ]
+            .map(|(label, value, hint)| DashboardStat {
+                label: label.into(),
+                value: value.into(),
+                hint: hint.into(),
+            })
+            .to_vec(),
+        )));
+        view.window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+            });
+        let physical_width = (width as f32 * scale) as u32;
+        let physical_height = (1000.0 * scale) as u32;
+        surface.set_size(PhysicalSize::new(physical_width, physical_height));
+        tick(index as u64);
+        view.window().request_redraw();
+        if let Some(directory) = std::env::var_os("FOCUSER_DASHBOARD_PREVIEW") {
+            save_frame(
+                std::path::Path::new(&directory),
+                &format!("dashboard-cards-{index}.ppm"),
+                physical_width as usize,
+                physical_height as usize,
+                draw(&surface, physical_width as usize, physical_height as usize),
+            );
+        }
+        assert_eq!(view.get_ranking_offset() > 0.0, width == 760);
+    }
+}
+
+#[test]
 fn statistics_panel_stacks_ranking_at_narrow_widths() {
     let (surface, tick) = setup();
     let view = super::DashboardLayoutTestWindow::new().unwrap();

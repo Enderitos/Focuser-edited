@@ -328,7 +328,17 @@ export component LineTraceTestWindow inherits Window {
 
 export component DashboardLayoutTestWindow inherits Window {
     out property <length> ranking-offset: dashboard.ranking-offset;
-    dashboard := DashboardPage {}
+    in property <[DashboardStat]> stats;
+    in property <[DashboardRank]> ranking;
+    in property <bool> locked;
+    in property <bool> light-backdrop;
+    default-font-family: "Inter Variable";
+    background: root.light-backdrop ? #b2bece : Theme.canvas;
+    dashboard := DashboardPage {
+        overview-stats: root.stats;
+        dashboard-ranked: root.ranking;
+        dashboard-has-locks: root.locked;
+    }
 }
 
 export component FocusRingTestWindow inherits Window {
