@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  SOURCE_SHA: fdda47de4d8eede96d3646ba275e3d8faad44939
+  SOURCE_SHA: 880761efb87eb247f0492004588f03f85fece3e0
   RUST_VERSION: 1.100.1
   TARGET: x86_64-pc-windows-msvc
   CARGO_INCREMENTAL: '0'
@@ -30,6 +30,9 @@ jobs:
         with:
           toolchain: ${{ env.RUST_VERSION }}
           targets: ${{ env.TARGET }}
+      - name: Verify Defender is active
+        shell: powershell
+        run: ./.github/scripts/require_test_defender.ps1
       - name: Compile and stage only the strict test executable
         id: stage
         shell: pwsh
@@ -109,6 +112,13 @@ jobs:
               } finally {
                   if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
               }
+          }
+      - name: Confirm Defender stayed active
+        shell: powershell
+        run: |
+          $status = Get-MpComputerStatus -ErrorAction Stop
+          if (!$status.AMServiceEnabled -or !$status.AntivirusEnabled -or !$status.RealTimeProtectionEnabled) {
+            throw 'Microsoft Defender and real-time protection must remain enabled.'
           }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         id: upload
